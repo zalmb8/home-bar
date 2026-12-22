@@ -1,0 +1,60 @@
+# Local development only; these credentials are not secrets.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: homebar
+      POSTGRES_PASSWORD: homebar
+      POSTGRES_DB: homebar
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U homebar -d homebar"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  postgres_test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: homebar
+      POSTGRES_PASSWORD: homebar
+      POSTGRES_DB: homebar_test
+    ports:
+      - "5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      # -h forces TCP so the init-time socket-only server does not report healthy.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U homebar -d homebar_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  app:
+    profiles: ["container"]
+    build: .
+    mem_limit: 512m
+    ports:
+      - "3000:3000"
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
+      DATABASE_URL: postgresql://homebar:homebar@postgres:5432/homebar
+      APP_SIGNING_SECRET: ${APP_SIGNING_SECRET:-}
+      COHOST_ALLOWLIST: ${COHOST_ALLOWLIST:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      MEDIA_STORE_MODE: local
+      LOCAL_MEDIA_DIR: /var/lib/homebar/media
+      TRUSTED_PROXY_IP_HEADER: x-forwarded-for
+    volumes:
+      - ./.local-media:/var/lib/homebar/media
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pg_data:
