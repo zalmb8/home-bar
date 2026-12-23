@@ -26,6 +26,8 @@ import {
 import { ingestGoogleAvatar } from "@/modules/media/avatar-ingest";
 import { triggerOutboxDrain } from "@/modules/media/outbox";
 import { createEphemeralDb, type EphemeralDb, withClient } from "../foundation/helpers/pg-fixtures";
+import { createLeakAudit } from "./support/leak-scanner";
+import { policies } from "./support/test-routes";
 
 vi.mock("@/modules/media/avatar-ingest", () => ({ ingestGoogleAvatar: vi.fn() }));
 vi.mock("@/modules/media/outbox", async (original) => ({
@@ -168,9 +170,17 @@ const cookieFrom = (response: Response, name: string) =>
   response.headers.getSetCookie().find((value) => value.startsWith(`${name}=`));
 const pairOf = (setCookie: string) => setCookie.split(";")[0]!;
 
+const audit = createLeakAudit();
+const { logs } = audit;
+
+/** Runs a real route handler and hands its response to the shared audit. */
+async function run(handler: (req: Request) => Promise<Response>, req: Request) {
+  return audit.capture(req, await handler(req));
+}
+
 async function begin(returnTo?: string) {
   const query = returnTo === undefined ? "" : `?returnTo=${encodeURIComponent(returnTo)}`;
-  const response = await start(request(`/auth/google/start${query}`));
+  const response = await run(start, request(`/auth/google/start${query}`));
   const location = new URL(response.headers.get("location")!);
   const setCookie = cookieFrom(response, "hb_oidc_tx")!;
   return {
@@ -184,7 +194,7 @@ async function begin(returnTo?: string) {
 }
 
 async function finish(query: string, cookie: string[]) {
-  const response = await callback(request(`/auth/google/callback?${query}`, cookie));
+  const response = await run(callback, request(`/auth/google/callback?${query}`, cookie));
   const identity = cookieFrom(response, "hb_identity");
   return {
     status: response.status,
@@ -222,7 +232,6 @@ function expectSessionCookie(setCookie: string | undefined) {
 // The database.
 
 let database: EphemeralDb;
-const logs: string[] = [];
 
 const profile = async (sub: unknown) =>
   (await getDb().select().from(schema.userProfiles).where(eq(schema.userProfiles.googleSub, sub as string)))[0];
@@ -302,16 +311,17 @@ beforeAll(async () => {
   };
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
+  audit.forbid("Google access token", ACCESS_TOKEN);
+  audit.forbid("Google refresh token", REFRESH_TOKEN);
+  audit.forbid("Google client secret", CLIENT_SECRET);
+  audit.forbid("Google picture URL", PICTURE);
   await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
 });
 
 beforeEach(async () => {
-  logs.length = 0;
-  for (const method of ["log", "info", "warn", "error"] as const) {
-    vi.spyOn(console, method).mockImplementation((...args) => void logs.push(args.join(" ")));
-  }
+  audit.captureConsole();
   provider.keys = [rsa, ec];
   provider.hits = { discovery: 0, jwks: 0, token: 0 };
   provider.discoveryStatus = [];
@@ -327,8 +337,9 @@ beforeEach(async () => {
   await getDb().delete(schema.mediaDeletionOutbox);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
+  await audit.assertClean();
 });
 
 afterAll(async () => {
@@ -339,6 +350,7 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   resetEnvForTest();
   resetOidcCachesForTest();
+  expect(audit.captured()).toBeGreaterThan(0);
 });
 
 describe("T8: returnTo, PKCE and the failure matrix", () => {
@@ -516,7 +528,7 @@ describe("T8: returnTo, PKCE and the failure matrix", () => {
 
     resetOidcCachesForTest();
     provider.discoveryStatus = [503, 503];
-    const response = await start(request("/auth/google/start", [await guestPass()]));
+    const response = await run(start, request("/auth/google/start", [await guestPass()]));
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/?authError=unavailable");
     expect(response.headers.getSetCookie()).toEqual([]);
@@ -586,6 +598,11 @@ describe("T8: returnTo, PKCE and the failure matrix", () => {
       const result = await signIn(claims, { returnTo: "/cocktails/1" });
       expect(result.location).toBe("/gate?signedIn=1");
       expect((await profile(claims.sub))!.verifiedEmail).toBeNull();
+      const admin = await authenticateRequest(
+        request("/api/v1/access/house-code", [pairOf(result.identity!)]),
+        policies.houseCodeView,
+      );
+      expect(admin).toMatchObject({ ok: false, code: "FORBIDDEN_COHOST_REQUIRED" });
     }
   });
 
@@ -643,7 +660,7 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
       checkedOut = pool.totalCount - pool.idleCount;
       openTransactions = await withClient(database.url, async (client) => {
         const { rows } = await client.query(
-          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start IS NOT NULL",
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend' AND xact_start IS NOT NULL",
         );
         return rows[0].n as number;
       });
@@ -849,7 +866,7 @@ describe("T10: locked Bar Guests and zero raw token persistence", () => {
     const restore = await failInserts("user_profiles");
     let response: Response;
     try {
-      response = await callback(request(`/auth/google/callback?code=abc&state=${flow.state}`, [flow.tx]));
+      response = await run(callback, request(`/auth/google/callback?code=abc&state=${flow.state}`, [flow.tx]));
     } finally {
       await restore();
     }
@@ -863,7 +880,10 @@ describe("T10: locked Bar Guests and zero raw token persistence", () => {
     ingest.mockResolvedValue({ avatarHash16: HASH_A });
     const flow = await begin();
     provider.idToken = await sign(claimsFor(flow.nonce, person({ picture: PICTURE })));
-    const response = await callback(request(`/auth/google/callback?code=test-auth-code&state=${flow.state}`, [flow.tx]));
+    const response = await run(
+      callback,
+      request(`/auth/google/callback?code=test-auth-code&state=${flow.state}`, [flow.tx]),
+    );
     expect(response.status).toBe(303);
 
     const stored = await withClient(database.url, async (client) => {

@@ -1,4 +1,4 @@
-// VER-002 T11-T16, T27-T29, T34, T35 and the fail-closed outage check.
+// VER-002 T11-T16 and the fail-closed outage check, with further T27-T29, T34 and T35 cases.
 import { randomUUID } from "node:crypto";
 
 import { eq, sql } from "drizzle-orm";
@@ -14,6 +14,7 @@ import { guardedTransaction, lookupIdempotencyKey, withIdempotencyKey } from "@/
 import { authenticatePage } from "@/modules/access/page-auth";
 import * as limits from "@/modules/access/rate-limit";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createLeakAudit } from "./support/leak-scanner";
 import { handle, policies } from "./support/test-routes";
 
 const pageRequest = vi.hoisted(() => ({ headers: new Headers() }));
@@ -29,7 +30,8 @@ const hostId = "01930000-0000-7000-8000-000000000001";
 const guestId = "01930000-0000-7000-8000-000000000002";
 
 let database: EphemeralDb;
-const logs: string[] = [];
+const audit = createLeakAudit();
+const { logs } = audit;
 
 function env(name: string, value: string) {
   vi.stubEnv(name, value);
@@ -98,7 +100,9 @@ function request({ method = "GET", cookie = [], headers = {}, path = "/api/v1/te
 }
 
 async function call(policy: keyof typeof policies, options?: Options) {
-  const outcome = await handle(policies[policy], request(options));
+  const req = request(options);
+  const outcome = await handle(policies[policy], req);
+  await audit.capture(req, outcome.response, outcome.auth !== null);
   const isJson = outcome.response.headers.get("content-type")?.startsWith("application/json");
   const body = isJson ? await outcome.response.clone().json() : null;
   if (body?.error) {
@@ -162,16 +166,14 @@ beforeEach(async () => {
   env("API_TOKEN_GENERATION", "1");
   limits.resetRateLimitStateForTest();
   await getDb().delete(schema.rateLimitBuckets);
-  logs.length = 0;
-  for (const method of ["log", "warn", "error"] as const) {
-    vi.spyOn(console, method).mockImplementation((...args) => void logs.push(args.join(" ")));
-  }
+  audit.captureConsole();
 });
 
 afterEach(async () => {
   vi.useRealTimers();
-  vi.restoreAllMocks();
   await limits.flushThrottledWritesForTest();
+  vi.restoreAllMocks();
+  await audit.assertClean();
 });
 
 afterAll(async () => {
@@ -179,6 +181,7 @@ afterAll(async () => {
   await database?.drop();
   vi.unstubAllEnvs();
   resetEnvForTest();
+  expect(audit.captured()).toBeGreaterThan(0);
 });
 
 describe("T11 zero credential mixing", () => {
@@ -229,6 +232,9 @@ describe("T12 route-aware multi-cookie precedence", () => {
     const locked = await call("media", { cookie: [guest.cookie, guestPass({ epoch: 2 }), tv.cookie] });
     expect(locked.auth?.principalType).toBe("DISPLAY_SESSION");
     expect(locked.cleared).toEqual(["hb_guest_pass"]);
+
+    const noPass = await call("media", { cookie: [guest.cookie, tv.cookie] });
+    expect([noPass.auth?.principalType, noPass.cleared]).toEqual(["DISPLAY_SESSION", []]);
   });
 
   it("clears an expired identity beside a valid pass", async () => {
@@ -398,6 +404,8 @@ describe("T16 persistence, bounds and throttling", () => {
     const first = await stored();
     expect(first).not.toBeNull();
     for (let i = 0; i < 4; i++) await call("catalogRead", { headers: token.headers });
+    await limits.flushThrottledWritesForTest();
+    expect(await stored()).toEqual(first);
     limits.resetRateLimitStateForTest();
     await limits.touchApiTokenLastUsed(token.id, null, new Date(first!.getTime() + 299_000));
     expect(await stored()).toEqual(first);
@@ -477,6 +485,7 @@ describe("T16 idempotency", () => {
   });
 
   it("never persists a secret that the serializer strips", async () => {
+    audit.houseCode("VESPER-42");
     const key = randomUUID();
     const first = run(base(key), { houseCode: "VESPER-42" as string | null }, {
       sanitizeForCache: () => ({ houseCode: null }),
@@ -666,7 +675,9 @@ describe("T29 quotas and client IP", () => {
     const policy = { ...policies.catalogRead, rateLimitBucket: "api_read" as const };
     for (const cookie of [host.cookie, guestPass()]) {
       for (let i = 0; i < 31; i++) {
-        const { response, auth } = await handle(policy, request({ cookie: [cookie] }));
+        const req = request({ cookie: [cookie] });
+        const { response, auth } = await handle(policy, req);
+        await audit.capture(req, response, auth !== null);
         expect(response.status).toBe(200);
         expect(auth?.rateLimitHeaders).toEqual({});
       }
@@ -686,10 +697,9 @@ describe("T29 quotas and client IP", () => {
     vi.stubEnv("NODE_ENV", "production");
     try {
       expect(() => limits.extractClientIp(new Headers())).toThrow(expect.objectContaining({ status: 503 }));
-      const res = await handle(
-        policies.catalogRead,
-        new Request(`${ORIGIN}/api/v1/test`, { headers: { authorization: "Bearer hb_tok_bad" } }),
-      );
+      const req = new Request(`${ORIGIN}/api/v1/test`, { headers: { authorization: "Bearer hb_tok_bad" } });
+      const res = await handle(policies.catalogRead, req);
+      await audit.capture(req, res.response);
       expect(res.response.status).toBe(503);
     } finally {
       vi.stubEnv("NODE_ENV", "test");
@@ -742,6 +752,7 @@ describe("T35 locked guests and page adapter", () => {
     const refused = await authenticatePage(policies.catalogRead);
     expect(refused).toMatchObject({ ok: false, setCookieHeaders: [] });
     expect(!refused.ok && refused.response.headers.getSetCookie()).toEqual([]);
+    if (!refused.ok) await audit.capture(request(), refused.response);
   });
 });
 
@@ -771,7 +782,7 @@ describe("PostgreSQL outage", () => {
   });
 
   it("fails closed in the bucket and idempotency services", async () => {
-    const unavailable = { status: 503 };
+    const unavailable = { status: 503, code: "SERVICE_UNAVAILABLE", retryable: true };
     await expect(limits.checkDbBucket("hc:x", 10, 900)).rejects.toMatchObject(unavailable);
     await expect(limits.recordDbBucketFailure("hc:x", 10, 900)).rejects.toMatchObject(unavailable);
     await expect(

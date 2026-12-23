@@ -61,7 +61,7 @@ export function AppHeader() {
 
   return (
     <header className="border-b border-neutral-800 px-4 py-2">
-      <nav aria-label="Co-Host" className="mx-auto flex max-w-3xl flex-wrap items-center gap-1">
+      <nav aria-label="Co-Host" className="mx-auto flex max-w-3xl md:max-w-5xl flex-wrap items-center gap-1">
         {LINKS.map(([href, label]) => (
           <Link
             key={href}

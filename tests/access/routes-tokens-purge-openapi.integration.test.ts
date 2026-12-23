@@ -17,6 +17,7 @@ import { getUserProfilesForExport } from "@/modules/access/projections";
 import * as limits from "@/modules/access/rate-limit";
 import { enqueueMediaDeletions, triggerOutboxDrain } from "@/modules/media/outbox";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createLeakAudit } from "./support/leak-scanner";
 
 // The real drain would remove the outbox row under the assertions.
 vi.mock("@/modules/media/outbox", async (original) => {
@@ -35,7 +36,8 @@ const cocktailId = "01930000-0000-7000-8000-0000000000c1";
 const AVATAR = "0123456789abcdef";
 
 let database: EphemeralDb;
-const logs: string[] = [];
+const audit = createLeakAudit();
+const { logs } = audit;
 
 const ago = (ms: number) => new Date(Date.now() - ms);
 
@@ -53,9 +55,12 @@ async function send(handler: (req: Request) => Promise<Response>, path: string, 
     all.set("cookie", cookie.join("; "));
     if (method !== "GET" && !all.has("origin")) all.set("origin", ORIGIN);
   }
-  const response = await handler(
-    new Request(`${ORIGIN}${path}`, { method, headers: all, body: body === undefined ? undefined : JSON.stringify(body) }),
-  );
+  const request = new Request(`${ORIGIN}${path}`, {
+    method,
+    headers: all,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const response = await audit.capture(request, await handler(request));
   const text = await response.text();
   const parsed = JSON.parse(text);
   return {
@@ -160,15 +165,13 @@ beforeEach(async () => {
   await getDb().delete(schema.apiTokens);
   await getDb().delete(schema.mediaDeletionOutbox);
   vi.mocked(triggerOutboxDrain).mockClear();
-  logs.length = 0;
-  for (const method of ["log", "info", "warn", "error"] as const) {
-    vi.spyOn(console, method).mockImplementation((...args) => void logs.push(args.join(" ")));
-  }
+  audit.captureConsole();
 });
 
 afterEach(async () => {
-  vi.restoreAllMocks();
   await limits.flushThrottledWritesForTest();
+  vi.restoreAllMocks();
+  await audit.assertClean();
 });
 
 afterAll(async () => {
@@ -176,6 +179,7 @@ afterAll(async () => {
   await database?.drop();
   vi.unstubAllEnvs();
   resetEnvForTest();
+  expect(audit.captured()).toBeGreaterThan(0);
 });
 
 describe("T21 API Token management", () => {
