@@ -90,6 +90,7 @@ beforeEach(async () => {
     schema.reviewHides,
     schema.reviews,
     schema.promotionCocktailOverrides,
+    schema.promotionModeSettings,
     schema.cocktailPhotos,
     schema.recipeItems,
     schema.cocktails,
@@ -241,6 +242,12 @@ async function seedHousehold() {
   await db
     .insert(schema.promotionCocktailOverrides)
     .values([{ cocktailId: negroni, overrideType: "pinned", pinOrder: 0 }]);
+
+  const settings = { slideDurationSeconds: 42, rotateCommentsWithinSlide: false, commentRotationSeconds: 7 };
+  await db
+    .insert(schema.promotionModeSettings)
+    .values(settings)
+    .onConflictDoUpdate({ target: schema.promotionModeSettings.id, set: settings });
 
   const sealed = encryptHouseCode(HOUSE_CODE);
   await db.insert(schema.guestAccessPolicy).values({
@@ -426,6 +433,11 @@ describe("T22 archive contents", () => {
     expect(data.userProfiles.every((user: { googleSub: string }) => user.googleSub.startsWith("sub-"))).toBe(true);
     expect(data.reviews).toHaveLength(2);
     expect(data.reviewHides).toHaveLength(2);
+    expect(data.promotionModeSettings).toMatchObject({
+      slideDurationSeconds: 42,
+      rotateCommentsWithinSlide: false,
+      commentRotationSeconds: 7,
+    });
     expect(data.reviewHides.some((hide: { cocktailId: string }) => hide.cocktailId === seed.sour)).toBe(true);
     const first = data.cocktailPhotos[0];
     expect(Object.keys(first.variants.thumb)).toEqual(["path", "width", "height", "byteSize"]);
@@ -436,7 +448,7 @@ describe("T22 archive contents", () => {
     const json = `${entries[0]!.body}\n${entries.at(-1)!.body}`;
     expect(leaksIn(json)).toEqual([]);
     for (const value of seed.forbidden) expect(text).not.toContain(value);
-    expect(json).not.toMatch(/accessEpoch|tokenHash|verifiedEmail|googleusercontent|r2\.cloudflarestorage/);
+    expect(json).not.toMatch(/accessEpoch|houseCode|codeHash|pollSecretHash|tokenHash|verifiedEmail|googleusercontent|r2\.cloudflarestorage/);
   });
 
   it("exports an empty household", async () => {
@@ -783,6 +795,8 @@ describe("OpenAPI single-owner boundary", () => {
     expect(paths["/api/v1/media/cocktails/{photoId}/{variant}"]).toHaveProperty("get");
     expect(paths["/api/v1/media/avatars/{userId}/{avatarHash16}"]).toHaveProperty("get");
     expect(Object.keys(paths).filter((name) => name.startsWith("/api/v1/cocktails/{cocktailId}/photos"))).toEqual([]);
+
+    expect(Object.keys(paths).filter((name) => /^\/api\/v1\/(media|admin)\//.test(name))).toHaveLength(3);
 
     const operation = paths["/api/v1/admin/export"].post;
     expect(operation.security).toEqual([{ CoHostCookie: [] }]);

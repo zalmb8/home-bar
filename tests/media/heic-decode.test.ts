@@ -17,6 +17,8 @@ const NAMES = ["thumb", "detail", "display"] as const;
 const MAX_EDGE = { thumb: 640, detail: 1200, display: 2048 };
 
 const sample = await readFile(new URL("../fixtures/sample.heic", import.meta.url));
+/** A flat-colour 3000x2000 HEIC with EXIF, written by macOS `sips`. */
+const large = await readFile(new URL("../fixtures/sample-3000x2000.heic", import.meta.url));
 /** The ftyp box's brands: major first, then the compatible ones (bytes 12-15 are a version). */
 const brands = (buf: Buffer) => {
   const found = [buf.toString("latin1", 8, 12)];
@@ -95,6 +97,37 @@ describe("HEIC decoding (T1)", () => {
       expect(Math.max(variants[name].width, variants[name].height)).toBeLessThanOrEqual(MAX_EDGE[name]);
       const meta = await sharp(out).metadata();
       expect(meta).toMatchObject({ format: "webp", space: "srgb", width: 64, height: 64 });
+      expect(meta.exif).toBeUndefined();
+      expect(meta.xmp).toBeUndefined();
+      expect(meta.iptc).toBeUndefined();
+    }
+  });
+
+  it("downscales a 3000x2000 HEIC into each bounding box", async () => {
+    const source = await sharp(large).metadata();
+    expect(source).toMatchObject({ format: "heif", compression: "hevc", width: 3000, height: 2000 });
+    expect(source.exif).toBeDefined();
+
+    const { variants } = await upload(large);
+
+    const keys = NAMES.map((name) => `cocktails/${COCKTAIL}/${PHOTO}/${name}.webp`);
+    expect(puts.map((put) => put.key)).toEqual(keys);
+    expect(puts.every((put) => put.contentType === "image/webp")).toBe(true);
+    expect(await storedKeys()).toEqual([...keys].sort());
+
+    const sizes = { thumb: [640, 427], detail: [1200, 800], display: [2048, 1365] } as const;
+    for (const name of NAMES) {
+      const out = await readFile(path.join(mediaDir, `cocktails/${COCKTAIL}/${PHOTO}/${name}.webp`));
+      const [width, height] = sizes[name];
+      expect(variants[name]).toEqual({
+        url: `/api/v1/media/cocktails/${PHOTO}/${name}`,
+        width,
+        height,
+        byteSize: out.length,
+        mimeType: "image/webp",
+      });
+      const meta = await sharp(out).metadata();
+      expect(meta).toMatchObject({ format: "webp", space: "srgb", width, height });
       expect(meta.exif).toBeUndefined();
       expect(meta.xmp).toBeUndefined();
       expect(meta.iptc).toBeUndefined();
