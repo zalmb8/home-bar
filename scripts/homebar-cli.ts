@@ -132,6 +132,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
       query_timeout: timeout + 250,
     });
     pool.on("error", () => {});
+    // A checked-out client has no listener of its own: a dropped connection would crash Node.
+    pool.on("connect", (client) => client.on("error", () => {}));
 
     if (subcommand === "signout-all-cohosts") {
       const result = await runSignoutAllCohosts(pool);

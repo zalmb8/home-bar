@@ -37,6 +37,9 @@ stop_holder() {
 
 cleanup() {
   local status=$?
+  # A second signal must not interrupt the removal of the staging directory.
+  trap '' HUP INT TERM
+  set +e
   stop_holder
   if [ -n "$PARTIAL" ]; then rm -f -- "$PARTIAL" "$PARTIAL.age"; fi
   if [ -n "$WORK" ]; then rm -rf -- "$WORK"; fi
@@ -48,6 +51,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 # A holder that died early must surface as an error message, not as a silent SIGPIPE.
 trap '' PIPE
+# An unresponsive database endpoint must not hang the backup.
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-10}"
 
 OUTPUT_DIR="./backups"
 SKIP_MEDIA=0
@@ -66,6 +71,8 @@ while [ $# -gt 0 ]; do
     --encrypt-recipient)
       [ $# -ge 2 ] && [ -n "$2" ] || { usage; die 2 "--encrypt-recipient needs an age public key"; }
       RECIPIENT="$2"
+      # The value is not echoed: a private key must not end up in logs.
+      case "$RECIPIENT" in AGE-SECRET-KEY-*) die 2 "--encrypt-recipient needs a public key" ;; esac
       shift 2
       ;;
     *)
@@ -130,6 +137,7 @@ fail_db() {
 
 SERVER_VERSION_NUM="$(psql "$DATABASE_URL" -XAtq -v ON_ERROR_STOP=1 -c 'SHOW server_version_num' 2>"$ERRLOG")" ||
   fail_db "could not connect to the database (check DATABASE_URL)"
+case "$SERVER_VERSION_NUM" in '' | *[!0-9]*) die 1 "unexpected server version" ;; esac
 SERVER_MAJOR=$((SERVER_VERSION_NUM / 10000))
 DUMP_MAJOR="$(pg_dump --version | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]/) { print $i + 0; exit } }')"
 DUMP_MAJOR="${DUMP_MAJOR%%.*}"
@@ -178,6 +186,7 @@ export_copy() {
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID';
 SET LOCAL statement_timeout = 0;
+SET LOCAL lock_timeout = '60s';
 SET LOCAL DateStyle = ISO;
 COPY (SELECT $select_list FROM public.$table ORDER BY id ASC) TO STDOUT WITH (FORMAT text);
 COMMIT;
@@ -192,6 +201,7 @@ export_copy 01-user-profiles.sql user_profiles "$PROFILE_COLUMNS" "$PROFILE_COLU
 pg_dump "$DATABASE_URL" \
   --snapshot="$SNAPSHOT_ID" \
   --data-only --no-owner --no-privileges --format=plain --encoding=UTF8 --strict-names \
+  --lock-wait-timeout=60000 \
   --table=public.canonical_ingredients \
   --table=public.stocked_bottles \
   --table=public.cocktails \
@@ -321,13 +331,17 @@ if [ -n "$RECIPIENT" ]; then FINAL="$ARCHIVE.age"; else FINAL="$ARCHIVE"; fi
 
 # Built under a temporary name, so a failure never leaves a half-written archive behind.
 PARTIAL="$(mktemp "$OUTPUT_DIR/.home-bar-raw-backup.XXXXXX")"
-COPYFILE_DISABLE=1 tar --no-xattrs -czf "$PARTIAL" -C "$STAGING" sql media CHECKSUMS.sha256 || die 1 "creating the archive failed"
+# tar must not add macOS metadata files. With a recipient, the archive is streamed straight into
+# age, so no plaintext archive is ever written to the output directory.
+export COPYFILE_DISABLE=1
 if [ -n "$RECIPIENT" ]; then
-  age -r "$RECIPIENT" -o "$PARTIAL.age" "$PARTIAL" || die 1 "age encryption failed"
+  tar --no-xattrs -czf - -C "$STAGING" sql media CHECKSUMS.sha256 |
+    age -r "$RECIPIENT" -o "$PARTIAL.age" || die 1 "creating the encrypted archive failed"
   chmod 600 "$PARTIAL.age"
   mv -- "$PARTIAL.age" "$FINAL"
   rm -f -- "$PARTIAL"
 else
+  tar --no-xattrs -czf "$PARTIAL" -C "$STAGING" sql media CHECKSUMS.sha256 || die 1 "creating the archive failed"
   chmod 600 "$PARTIAL"
   mv -- "$PARTIAL" "$FINAL"
 fi
