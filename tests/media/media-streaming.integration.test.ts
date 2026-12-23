@@ -200,7 +200,7 @@ async function avatar(userId: string, options: Options = {}, avatarHash16 = HASH
   return read(request, response);
 }
 
-const expectStreams = () => expect(getStream).not.toHaveBeenCalled();
+const expectNoStorageReads = () => expect(getStream).not.toHaveBeenCalled();
 const cleared = (cookies: string[], name: string) =>
   cookies.some((value) => value.startsWith(`${name}=;`) && value.includes("Max-Age=0"));
 
@@ -257,6 +257,7 @@ beforeAll(async () => {
   await addReview(ids.rater, negroni);
   await addReview(ids.hidden, negroni, "hidden");
   await addReview(ids.shunned, martini);
+  await addReview(ids.shunned, daiquiri);
 });
 
 beforeEach(() => {
@@ -319,7 +320,7 @@ describe("T17 auth before ETag", () => {
         if (code === "DISPLAY_SESSION_REVOKED") expect(cleared(res.cookies, "hb_display")).toBe(true);
       }
     }
-    expectStreams();
+    expectNoStorageReads();
   });
 
   it("never mixes an invalid Bearer token with a valid cookie", async () => {
@@ -328,7 +329,7 @@ describe("T17 auth before ETag", () => {
       cookie: [await guestPass()],
     });
     expect([res.status, res.code]).toEqual([401, "API_TOKEN_INVALID"]);
-    expectStreams();
+    expectNoStorageReads();
   });
 });
 
@@ -359,7 +360,7 @@ describe("T18 display scope before 404", () => {
       expect(res.headers.get("cache-control")).toBe("no-store");
       expect(res.cookies).toEqual([]);
     }
-    expectStreams();
+    expectNoStorageReads();
   });
 
   it("streams the eligible Hero Photo and High-Rater avatar", async () => {
@@ -392,7 +393,7 @@ describe("T19 display auth before scope", () => {
         expect(cleared(res.cookies, "hb_display")).toBe(true);
       }
     }
-    expectStreams();
+    expectNoStorageReads();
   });
 });
 
@@ -490,7 +491,7 @@ describe("T21 visibility, headers and revalidation", () => {
     expect((await avatar(ids.rater, { cookie, ifNoneMatch: `"a-${HASH}"` })).status).toBe(304);
     const head = await photo(eligible.photoId, "thumb", { cookie, method: "HEAD" });
     expect(head.status).toBe(200);
-    expectStreams();
+    expectNoStorageReads();
   });
 
   it("sends rate limit headers to API Tokens on 200, 304 and 404, then 429", async () => {
@@ -533,7 +534,7 @@ describe("path validation and existence for non-display callers", () => {
     ]) {
       expect([res.status, res.code]).toEqual([404, "NOT_FOUND"]);
     }
-    expectStreams();
+    expectNoStorageReads();
   });
 });
 
@@ -567,7 +568,7 @@ describe("storage failures", () => {
       },
     });
     expect([res.status, res.code]).toEqual([503, "SERVICE_UNAVAILABLE"]);
-    expectStreams();
+    expectNoStorageReads();
   });
 });
 
