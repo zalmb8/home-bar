@@ -183,6 +183,12 @@ export async function register(): Promise<void> {
             );
           }
         });
+        const { startOutboxRetrySweeper, startOrphanMediaSweeper } = await import("@/modules/media/outbox");
+        // Each hook returns its stop function, which runStartupHooks() registers as a shutdown hook.
+        registerStartupHook("startOutboxRetrySweeper", async () => startOutboxRetrySweeper({ intervalMs: 60_000 }));
+        registerStartupHook("startOrphanMediaSweeper", async () =>
+          startOrphanMediaSweeper({ intervalMs: 21_600_000, graceWindowMs: 86_400_000 }),
+        );
         await runStartupHooks();
       } catch (error) {
         // Only these two error types have messages known to be free of secrets.

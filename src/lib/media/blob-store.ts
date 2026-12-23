@@ -36,7 +36,8 @@ export interface MediaBlobListItem {
 export interface MediaBlobStore {
   put(input: MediaBlobPutInput): Promise<void>;
   getStream(key: string): Promise<MediaBlobGetResult | null>;
-  delete(key: string): Promise<void>;
+  /** Aborting `signal` cancels the delete and rejects. */
+  delete(key: string, opts?: { signal?: AbortSignal }): Promise<void>;
   listPrefix(prefix: string): AsyncIterable<MediaBlobListItem>;
 }
 
@@ -179,10 +180,12 @@ export class R2MediaBlobStore implements MediaBlobStore {
     }
   }
 
-  async delete(key: string): Promise<void> {
+  async delete(key: string, opts?: { signal?: AbortSignal }): Promise<void> {
     assertValidMediaKey(key);
     try {
-      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }), {
+        abortSignal: opts?.signal,
+      });
     } catch (error) {
       if (!isMissingObject(error)) throw error;
     }
@@ -278,9 +281,12 @@ export class LocalFsMediaBlobStore implements MediaBlobStore {
     }
   }
 
-  async delete(key: string): Promise<void> {
+  async delete(key: string, opts?: { signal?: AbortSignal }): Promise<void> {
     assertValidMediaKey(key);
-    await fs.rm(await this.resolveSafePath(key), { force: true });
+    const target = await this.resolveSafePath(key);
+    // The last point at which a local delete can be abandoned.
+    opts?.signal?.throwIfAborted();
+    await fs.rm(target, { force: true });
   }
 
   async *listPrefix(prefix: string): AsyncGenerator<MediaBlobListItem> {
