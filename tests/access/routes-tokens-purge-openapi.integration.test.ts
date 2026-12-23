@@ -564,6 +564,8 @@ describe("T24 gated OpenAPI discovery", () => {
     "post /api/v1/promotion/pairings/claim",
     "post /api/v1/tokens",
   ];
+  // Later epics add their own paths to the document; the exact assertion covers EPC-002's.
+  const EPC_002_PATHS = new Set(EXPECTED.map((operation) => operation.split(" ")[1]));
 
   it("serves the full static document to Co-Hosts and API Tokens only", async () => {
     vi.resetModules();
@@ -612,7 +614,7 @@ describe("T24 gated OpenAPI discovery", () => {
       const operations = Object.entries(doc.paths as Record<string, object>).flatMap(([path, item]) =>
         Object.keys(item).map((method) => `${method} ${path}`),
       );
-      expect(operations.sort()).toEqual(EXPECTED);
+      expect(operations.filter((operation) => EPC_002_PATHS.has(operation.split(" ")[1])).sort()).toEqual(EXPECTED);
       expect(doc.components.securitySchemes.BearerAuth).toMatchObject({ type: "http", scheme: "bearer" });
       expect(doc.components.securitySchemes.PairPollCookie).toMatchObject({ in: "cookie", name: "hb_pair_poll" });
       expect(doc.paths["/api/v1/promotion/pairings/claim"].post.security).toEqual([{ PairPollCookie: [] }]);
