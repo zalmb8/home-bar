@@ -96,6 +96,22 @@ function isMissingObject(error: unknown): boolean {
   return name === "NoSuchKey" || $metadata?.httpStatusCode === 404;
 }
 
+/** Validates the key and source before anything is written; a rejected stream is destroyed, not leaked. */
+function assertWritable(key: string, body: MediaBlobPutInput["body"]): void {
+  // A source can fail before anything reads it; without a listener that crashes the process.
+  if (body instanceof Readable) body.on("error", () => {});
+  try {
+    assertValidMediaKey(key);
+    // Reading a spent stream yields nothing, which would store an empty object.
+    if (body instanceof Readable && (body.readableEnded || body.destroyed)) {
+      throw new Error("media body stream is already consumed or destroyed");
+    }
+  } catch (error) {
+    if (body instanceof Readable) body.destroy();
+    throw error;
+  }
+}
+
 async function collect(stream: Readable): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -131,7 +147,7 @@ export class R2MediaBlobStore implements MediaBlobStore {
   }
 
   async put({ key, body, contentType }: MediaBlobPutInput): Promise<void> {
-    assertValidMediaKey(key);
+    assertWritable(key, body);
     const bytes = body instanceof Readable ? await collect(body) : body;
     // No ACL: the bucket is private and objects are only served through the app.
     await this.client.send(
@@ -223,13 +239,11 @@ export class LocalFsMediaBlobStore implements MediaBlobStore {
   }
 
   async put({ key, body }: MediaBlobPutInput): Promise<void> {
-    assertValidMediaKey(key);
-    // A source can fail while the directory is being prepared; pipeline() still reports it.
-    if (body instanceof Readable) body.on("error", () => {});
+    assertWritable(key, body);
     let temporary: string | undefined;
     try {
       const target = await this.resolveSafePath(key);
-      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
       temporary = path.join(path.dirname(target), `.tmp-${randomUUID()}`);
       if (body instanceof Readable) {
         await pipeline(body, createWriteStream(temporary, { flags: "wx", mode: 0o600 }));
