@@ -9,6 +9,7 @@ import sharp, { type Metadata } from "sharp";
 import { ServiceUnavailableError } from "@/lib/http/errors";
 import { assertValidMediaKey, getMediaBlobStore, type MediaBlobStore } from "@/lib/media/blob-store";
 
+import { countJpegScans, MAX_JPEG_SCANS } from "./jpeg-scans";
 import { isSharpTimeout, withSharpSlot } from "./semaphore";
 
 export type HttpsTransport = (
@@ -368,6 +369,9 @@ export async function ingestGoogleAvatar(
 
     stage = "image";
     const format = sniffFormat(input);
+    if (format === "jpeg" && countJpegScans(input, MAX_JPEG_SCANS) > MAX_JPEG_SCANS) {
+      throw new AvatarIngestError("excessive_jpeg_scans");
+    }
     // The slot covers only the sharp work, never the fetch or the upload.
     const output = await withSharpSlot(() => renderAvatar(input, format));
     const avatarHash16 = createHash("sha256").update(output).digest("hex").slice(0, 16);

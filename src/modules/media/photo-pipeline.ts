@@ -10,6 +10,7 @@ import {
 } from "@/lib/http/errors";
 import { assertValidMediaKey, getMediaBlobStore, type MediaBlobStore } from "@/lib/media/blob-store";
 
+import { countJpegScans, MAX_JPEG_SCANS } from "./jpeg-scans";
 import { isSharpTimeout, withSharpSlot } from "./semaphore";
 
 export { assertLibheifAvailable } from "@/instrumentation";
@@ -232,6 +233,9 @@ async function transform(input: Buffer, deep: boolean, seconds: number) {
 async function readAndTransform(fileStream: Readable, seconds: number) {
   const input = await readCapped(fileStream);
   const format = sniffFormat(input);
+  if (format === "jpeg" && countJpegScans(input, MAX_JPEG_SCANS) > MAX_JPEG_SCANS) {
+    throw invalidFile("excessive_jpeg_scans", "JPEG exceeds maximum scan count");
+  }
   // Header only, so it runs before a slot is taken and decides how many to take.
   const { width, height, depth, isProgressive } = await inspect(input, format);
   const exclusive = isProgressive === true && width! * height! > EXCLUSIVE_INTERLACED_PIXELS;

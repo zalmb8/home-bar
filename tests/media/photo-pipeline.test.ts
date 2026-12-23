@@ -17,6 +17,7 @@ import {
   QUEUE_TIMEOUT_MS,
   withSharpSlot,
 } from "@/modules/media/semaphore";
+import { progressiveJpeg, withDecoys, withScans } from "./jpeg-fixtures";
 import { assertLibheifAvailable as probe } from "@/instrumentation";
 
 const COCKTAIL = "019b31a4-7b20-7c10-9c42-1a2b3c4d5e6f";
@@ -516,6 +517,30 @@ describe("large progressive and interlaced input (#22)", () => {
     ["large baseline JPEG", () => canvas(4000, 3100).jpeg().toBuffer(), true],
   ])("%s", async (_name, make, beside) => {
     expect(await runsBesideAnotherJob(await make())).toBe(beside);
+  });
+});
+
+describe("JPEG scan limit (RES-1)", () => {
+  it("accepts a progressive JPEG with SOS bytes in metadata and after EOI", async () => {
+    const store = new MemoryStore();
+    await run(withDecoys(await progressiveJpeg()), store);
+    expect(store.puts).toHaveLength(3);
+  });
+
+  it("rejects too many scans without waiting for a busy pipeline", async () => {
+    const input = withScans(await progressiveJpeg(), 101);
+    await expectRejection(input, 422, "excessive_jpeg_scans");
+
+    let done!: () => void;
+    const held = withSharpSlot(() => new Promise<void>((resolve) => (done = resolve)), {
+      exclusive: true,
+    });
+    await expect(run(input)).rejects.toMatchObject({
+      status: 422,
+      details: { fields: [{ field: "file", code: "excessive_jpeg_scans" }] },
+    });
+    done();
+    await held;
   });
 });
 
