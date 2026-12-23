@@ -215,9 +215,28 @@ describe("T7: ADR-004 error envelope", () => {
   ])("does not log the unsafe error code %j", async (code) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     await render(Object.assign(new Error("m"), { code, cause: { code } }));
-    const logged = log.mock.calls.flat().join("\n");
+    // Stack frames carry the checkout path, which could contain any of these strings.
+    const logged = log.mock.calls
+      .flat()
+      .join("\n")
+      .split("\n")
+      .filter((line) => !/^\s+at /.test(line))
+      .join("\n");
     expect(logged).not.toContain("code=");
     expect(logged).not.toContain(String(code));
+  });
+
+  it.each(["code", "cause"])("still returns a sanitized 500 when the %s getter throws", async (property) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = Object.defineProperty(new Error("m"), property, {
+      get() {
+        throw new Error("getter");
+      },
+    });
+    const { response, body } = await render(error);
+    expect([response.status, body.code]).toEqual([500, "INTERNAL_ERROR"]);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls.flat().join("\n")).not.toContain("code=");
   });
 
   const zodErrorWith = (count: number) =>

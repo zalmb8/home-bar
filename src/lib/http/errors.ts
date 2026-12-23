@@ -256,10 +256,15 @@ export function fromZodError(zodError: z.core.$ZodError): ValidationError {
 const LOGGABLE_ERROR_CODE = /^[0-9A-Z_]{2,32}$/;
 
 function loggableCode(err: unknown): string | undefined {
-  const error = err as { code?: unknown; cause?: { code?: unknown } | null } | null | undefined;
-  return [error?.code, error?.cause?.code].find(
-    (code): code is string => typeof code === "string" && LOGGABLE_ERROR_CODE.test(code),
-  );
+  try {
+    const error = err as { code?: unknown; cause?: { code?: unknown } | null } | null | undefined;
+    return [error?.code, error?.cause?.code].find(
+      (code): code is string => typeof code === "string" && LOGGABLE_ERROR_CODE.test(code),
+    );
+  } catch {
+    // A throwing getter must not stop the sanitized 500.
+    return undefined;
+  }
 }
 
 /**
