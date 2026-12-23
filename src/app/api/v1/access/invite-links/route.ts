@@ -20,7 +20,7 @@ export const POST = (request: Request): Promise<Response> =>
       method: "POST",
       path: new URL(request.url).pathname,
       requestFingerprint: rawBody,
-      execute: async () => ({ statusCode: 201, body: await mintInviteLink(ttlSeconds) }),
+      execute: async (tx) => ({ statusCode: 201, body: await mintInviteLink(tx, ttlSeconds) }),
     });
     return { status: outcome.statusCode, body: outcome.body };
   });

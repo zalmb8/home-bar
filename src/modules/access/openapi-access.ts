@@ -1,5 +1,6 @@
 // Handler-free: request schemas, shared route policies and the OpenAPI registrations of STR-010.
-// Route handlers parse with these same schemas, so the published document cannot drift from them.
+// The exported schemas are what handlers parse with. Where a handler enforces a rule outside its
+// schema (lengths, ranges, confirmation), ROUTES states that rule separately: keep the two in step.
 import { z } from "zod";
 
 import { ApiErrorEnvelopeSchema, createPaginatedSchema, openApiRegistry } from "@/lib/openapi/registry";
@@ -49,7 +50,11 @@ export const approveBody = z.object({
   label: z
     .string()
     .trim()
-    .refine((value) => value.length > 0 && Array.from(value).length <= 80, "label must be 1 to 80 characters")
+    // PostgreSQL text cannot hold NUL.
+    .refine(
+      (value) => value.length > 0 && Array.from(value).length <= 80 && !value.includes("\u0000"),
+      "label must be 1 to 80 characters without NUL",
+    )
     .nullable()
     .optional(),
 });
@@ -91,6 +96,7 @@ interface Route {
   status?: 200 | 201;
   response: z.ZodType;
   body?: z.ZodType;
+  bodyRequired?: boolean;
   query?: z.ZodObject;
   params?: z.ZodObject;
   idempotent?: boolean;
@@ -135,6 +141,7 @@ const ROUTES: Route[] = [
     summary: "Unlock with the House Code." + BROWSER_ONLY,
     security: BROWSER,
     body: unlockBody,
+    bodyRequired: true,
     response: z.object({
       unlocked: z.boolean(),
       accessEpoch: z.int(),
@@ -156,6 +163,7 @@ const ROUTES: Route[] = [
     summary: "Rotate the House Code. Co-Host or admin scope. houseCode is null on idempotent replay.",
     security: ADMIN,
     body: z.object({ houseCode: z.string().min(6).max(64).nullable().optional(), confirmEpochRotation: z.literal(true) }),
+    bodyRequired: true,
     response: rotatedCode,
     idempotent: true,
   },
@@ -207,6 +215,7 @@ const ROUTES: Route[] = [
     security: ADMIN,
     status: 201,
     body: z.object({ pairingCode: z.string(), label: z.string().min(1).max(80).nullable().optional() }),
+    bodyRequired: true,
     response: z.object({
       displaySessionId: id,
       label: z.string().nullable(),
@@ -267,7 +276,7 @@ export function registerAccessRoutes(): void {
         headers,
         query: route.query,
         params: route.params,
-        body: route.body && { required: false, content: json(route.body) },
+        body: route.body && { required: route.bodyRequired ?? false, content: json(route.body) },
       },
       responses: {
         [route.status ?? 200]: { description: "Success", content: json(route.response) },

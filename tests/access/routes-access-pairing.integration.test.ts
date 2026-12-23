@@ -33,6 +33,7 @@ import {
   signRollingQrToken,
   verifyGuestPassToken,
 } from "@/modules/access/crypto";
+import { isTransientDbError } from "@/modules/access/access-service";
 import * as limits from "@/modules/access/rate-limit";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
@@ -478,6 +479,16 @@ describe("T19 Invite Links", () => {
     expect((await mint({ headers: read.headers, body: {} })).code).toBe("API_TOKEN_INSUFFICIENT_SCOPE");
   });
 
+  it("mints more links in parallel than the pool has connections", async () => {
+    const host = await session(hostId);
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        mint({ cookie: [host.cookie], headers: i % 2 ? { "idempotency-key": `parallel-${i}` } : {}, body: {} }),
+      ),
+    );
+    expect(results.map((r) => r.status)).toEqual(Array(20).fill(201));
+  });
+
   it("replays under an Idempotency-Key", async () => {
     const host = await session(hostId);
     const options = { cookie: [host.cookie], headers: { "idempotency-key": "invite-1" }, body: {} };
@@ -686,6 +697,17 @@ describe("T29 pairing rate limits", () => {
     exhausted(await approveWith("ABCD-EFGH", { headers: token.headers, ip }), "pair_approve_ip", "10");
   });
 
+  it("does not let a concurrent burst overshoot the approval limit", async () => {
+    const host = await session(hostId);
+    const ip = nextIp();
+    const burst = await Promise.all(
+      Array.from({ length: 15 }, () => approveWith("ABCD-EFGH", { cookie: [host.cookie], ip })),
+    );
+    expect(burst.filter((r) => r.code === "PAIRING_CODE_INVALID")).toHaveLength(10);
+    expect(burst.filter((r) => r.code === "RATE_LIMITED")).toHaveLength(5);
+    expect(await bucketCount(`pair_approve_ip:${ip}`)).toBe(10);
+  });
+
   it("returns 422 for a malformed code without spending the budget", async () => {
     const host = await session(hostId);
     const ip = nextIp();
@@ -707,6 +729,47 @@ describe("T29 pairing rate limits", () => {
   });
 });
 
+describe("label validation", () => {
+  it("rejects a NUL byte with 422", async () => {
+    const host = await session(hostId);
+    const pairing = await newPairing();
+    const res = await post(approve, "/api/v1/promotion/pairings/approve", {
+      cookie: [host.cookie],
+      body: { pairingCode: pairing.pairingCode, label: "TV\u0000" },
+    });
+    expect([res.status, res.code]).toEqual([422, "VALIDATION_ERROR"]);
+  });
+});
+
+describe("database outages", () => {
+  it("answers 503 when PostgreSQL is unreachable", async () => {
+    await closeDb();
+    vi.stubEnv("DATABASE_URL", "postgresql://homebar:hunter2@127.0.0.1:1/homebar_test");
+    resetEnvForTest();
+    try {
+      const res = await claimWith(`hb_pair_poll=${generateOpaqueToken()}`);
+      expect([res.status, res.code, res.body.error.retryable]).toEqual([503, "SERVICE_UNAVAILABLE", true]);
+      expect(logs.join("\n")).toContain("route_database_unavailable");
+      expect(logs.join("\n")).not.toContain("hunter2");
+    } finally {
+      await closeDb();
+      vi.stubEnv("DATABASE_URL", database.url);
+      resetEnvForTest();
+    }
+  });
+
+  it("classifies only transient driver errors", () => {
+    const coded = (code: string) => Object.assign(new Error("driver"), { code });
+    for (const code of ["08006", "57P01", "57P03", "57014", "ECONNRESET", "ENOTFOUND"]) {
+      expect(isTransientDbError(new Error("query failed", { cause: coded(code) }))).toBe(true);
+    }
+    expect(isTransientDbError(new Error("timeout exceeded when trying to connect"))).toBe(true);
+    for (const error of [coded("22021"), coded("23505"), new TypeError("boom"), "ECONNREFUSED"]) {
+      expect(isTransientDbError(error)).toBe(false);
+    }
+  });
+});
+
 describe("OpenAPI registrations", () => {
   it("documents every STR-010 operation", () => {
     const paths = buildOpenApiDocument().paths!;
@@ -714,5 +777,8 @@ describe("OpenAPI registrations", () => {
       Object.keys(item!).map((method) => `${method} ${path}`),
     );
     expect(operations).toHaveLength(13);
+    for (const path of ["auth/house-code", "access/house-code", "promotion/pairings/approve"]) {
+      expect(paths[`/api/v1/${path}`]!.post!.requestBody).toMatchObject({ required: true });
+    }
   });
 });

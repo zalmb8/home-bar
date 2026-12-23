@@ -1,11 +1,11 @@
 // CMP-001 access, House Code, Invite Link and Display Pairing services (CTR-002, DOM-002, STR-010),
 // plus the small HTTP helpers their route handlers share.
-import { createHmac } from "node:crypto";
+import { createHmac, hkdfSync } from "node:crypto";
 import { and, count, desc, eq, gt, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
 import { v7 as uuidv7 } from "uuid";
 import type { z } from "zod";
 
-import { getDb, type DbTransaction } from "@/db";
+import { getDb, type DbExecutor, type DbTransaction } from "@/db";
 import { displayPairingCodes, guestAccessPolicy, promotionDisplaySessions, userSessions } from "@/db/schema/access";
 import { getEnv } from "@/env";
 import {
@@ -36,7 +36,6 @@ import {
   canonicalizeHouseCode,
   CryptoDecryptionError,
   decryptHouseCode,
-  deriveSubkeys,
   encryptHouseCode,
   generateOpaqueToken,
   generateUnambiguousCode,
@@ -87,6 +86,25 @@ function appendCookies(headers: Headers, auth: AuthContext): Headers {
   return headers;
 }
 
+// Connection exceptions, server shutdown or startup, too many connections and statement timeout.
+const TRANSIENT_DB_CODE = /^(08[0-9A-Z]{3}|57P0[123]|53300|57014|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE)$/;
+// pg and pg-pool raise these without any code.
+const TRANSIENT_DB_MESSAGE =
+  /^(timeout exceeded when trying to connect|Connection terminated( unexpectedly| due to connection timeout)?|Query read timeout)$/;
+
+/** Drizzle wraps the driver error, so the cause chain is searched. */
+export function isTransientDbError(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; current instanceof Error && depth < 4; depth++) {
+    const { code } = current as { code?: unknown };
+    if (typeof code === "string" ? TRANSIENT_DB_CODE.test(code) : TRANSIENT_DB_MESSAGE.test(current.message)) {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
+}
+
 /**
  * Authenticates, runs the handler and renders JSON. Cookies the handler pushes onto
  * `auth.setCookieHeaders` are sent on success and on error.
@@ -103,7 +121,12 @@ export async function accessRoute(
     const { status = 200, body } = await handle(auth);
     const headers = appendCookies(buildApiJsonHeaders(auth.requestId, auth.rateLimitHeaders), auth);
     return new Response(JSON.stringify(body), { status, headers });
-  } catch (error) {
+  } catch (caught) {
+    let error = caught;
+    if (!(caught instanceof AppError) && isTransientDbError(caught)) {
+      logDbWarning("route_database_unavailable", caught, auth.requestId);
+      error = serviceUnavailable();
+    }
     // A 429 reports the bucket that refused it, not the caller's general quota.
     const exhausted = error instanceof AppError && error.status === 429;
     const headers = new Headers(exhausted ? {} : auth.rateLimitHeaders);
@@ -178,13 +201,14 @@ function decrypting<T>(operation: string, requestId: string, work: () => T): T {
 // Guest Access policy, Guest Pass and entry tokens
 // ---------------------------------------------------------------------------
 
-async function readPolicy() {
-  const [row] = await getDb().select().from(guestAccessPolicy).where(eq(guestAccessPolicy.id, 1));
+async function readPolicy(txOrDb: DbExecutor = getDb()) {
+  const [row] = await txOrDb.select().from(guestAccessPolicy).where(eq(guestAccessPolicy.id, 1));
   if (!row) throw serviceUnavailable();
   return row;
 }
 
-export const readAccessEpoch = async (): Promise<number> => (await readPolicy()).accessEpoch;
+export const readAccessEpoch = async (txOrDb: DbExecutor = getDb()): Promise<number> =>
+  (await readPolicy(txOrDb)).accessEpoch;
 
 export function issueGuestPass(accessEpoch: number, src: GuestPassPayload["src"]) {
   const iat = Math.floor(Date.now() / 1000);
@@ -217,8 +241,9 @@ export async function redeemInviteLink(token: string): Promise<EntryRedemption> 
     : { ok: false };
 }
 
-export async function mintInviteLink(ttlSeconds: number) {
-  const accessEpoch = await readAccessEpoch();
+/** Takes the caller's transaction: a second pool connection inside one could exhaust the pool. */
+export async function mintInviteLink(tx: DbExecutor, ttlSeconds: number) {
+  const accessEpoch = await readAccessEpoch(tx);
   const iat = Math.floor(Date.now() / 1000);
   const exp = iat + ttlSeconds;
   const token = signInviteLinkToken({ v: 1, ep: accessEpoch, iat, exp });
@@ -329,10 +354,8 @@ export function rotateHouseCodeIdempotent(input: {
   requested: string | undefined;
 }) {
   // Keyed, so a database dump cannot be used to guess the House Code from the stored fingerprint.
-  const fingerprint = createHmac("sha256", deriveSubkeys()["house-code-aead"])
-    .update("idempotency-fingerprint:")
-    .update(input.rawBody)
-    .digest();
+  const key = hkdfSync("sha256", getEnv().APP_SIGNING_SECRET_BYTES, "home-bar-hkdf-v1", "idempotency-fingerprint", 32);
+  const fingerprint = createHmac("sha256", Buffer.from(key)).update(input.rawBody).digest();
   return withIdempotencyKey({
     actorKey: actorOf(input.auth).key,
     idempotencyKey: input.idempotencyKey,
@@ -508,31 +531,42 @@ export async function approvePairing(input: {
   readInput: () => Promise<{ rawBody: string; pairingCode: string; label: string | null }>;
 }) {
   const actor = actorOf(input.auth);
-  const buckets = [
-    `pair_approve_actor:${actor.key}`,
-    `pair_approve_ip:${extractClientIp(input.headers)}`,
-  ];
-  for (const bucket of buckets) await assertDbBucket(bucket, PAIR_APPROVE_LIMIT);
+  const buckets = [`pair_approve_actor:${actor.key}`, `pair_approve_ip:${extractClientIp(input.headers)}`] as const;
+  const assertQuota = async () => {
+    for (const bucket of buckets) await assertDbBucket(bucket, PAIR_APPROVE_LIMIT);
+  };
+  await assertQuota();
 
+  // Read before queueing, so a slow body cannot stall the caller's other requests.
   const { rawBody, pairingCode, label } = await input.readInput();
   const normalized = normalizePairingCode(pairingCode);
-  await wipeElapsedApprovedPairings();
-  try {
-    return await withIdempotencyKey({
-      actorKey: actor.key,
-      idempotencyKey: input.idempotencyKey,
-      method: "POST",
-      path: input.path,
-      requestFingerprint: rawBody,
-      execute: async (tx) => ({ statusCode: 201, body: await approveInTransaction(tx, input.auth, normalized, label) }),
-    });
-  } catch (error) {
-    // The approval has rolled back by now, so these counts commit on their own.
-    if (error instanceof AppError && error.code === "PAIRING_CODE_INVALID") {
-      for (const bucket of buckets) await recordDbBucketFailure(bucket, PAIR_APPROVE_LIMIT, WINDOW_SECONDS);
+  const attempt = async () => {
+    // Checked again in the queue: every earlier failure has been counted by now.
+    await assertQuota();
+    await wipeElapsedApprovedPairings();
+    try {
+      return await withIdempotencyKey({
+        actorKey: actor.key,
+        idempotencyKey: input.idempotencyKey,
+        method: "POST",
+        path: input.path,
+        requestFingerprint: rawBody,
+        execute: async (tx) => ({
+          statusCode: 201,
+          body: await approveInTransaction(tx, input.auth, normalized, label),
+        }),
+      });
+    } catch (error) {
+      // The approval has rolled back by now, so these counts commit on their own.
+      if (error instanceof AppError && error.code === "PAIRING_CODE_INVALID") {
+        for (const bucket of buckets) await recordDbBucketFailure(bucket, PAIR_APPROVE_LIMIT, WINDOW_SECONDS);
+      }
+      throw error;
     }
-    throw error;
-  }
+  };
+  // Always actor then IP: a fixed order over two separate namespaces cannot deadlock.
+  const [actorBucket, ipBucket] = buckets;
+  return serialized(actorBucket, () => serialized(ipBucket, attempt));
 }
 
 // ---------------------------------------------------------------------------
