@@ -421,6 +421,7 @@ describe("startup hooks", () => {
       const { logs, exitCodes } = await boot(unmigrated.url);
       expect(exitCodes).toEqual([1]);
       expect(logs).toContain('[startup] hook "guest-access-policy-bootstrap" failed');
+      expect(logs).toContain("[startup] boot aborted: Error (42P01)");
       expect(logs).not.toMatch(/postgres(ql)?:\/\/|insert into/i);
     } finally {
       await unmigrated.drop();

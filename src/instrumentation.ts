@@ -146,6 +146,13 @@ async function shutDown(
   exit(0);
 }
 
+/** SQLSTATE or errno code only: driver messages can carry SQL and connection details. */
+function safeErrorCode(error: unknown): string | null {
+  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null | undefined;
+  const code = failure?.cause?.code ?? failure?.code;
+  return typeof code === "string" && /^[0-9A-Z_]{2,32}$/.test(code) ? code : null;
+}
+
 let registration: Promise<void> | undefined;
 
 export async function register(): Promise<void> {
@@ -171,14 +178,8 @@ export async function register(): Promise<void> {
           try {
             await reconcileApiTokenGeneration(getDb(), env.API_TOKEN_GENERATION);
           } catch (error) {
-            // Only the SQLSTATE or errno code: driver messages can carry SQL and connection details.
-            const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
-            const code = failure?.cause?.code ?? failure?.code;
             console.warn(
-              JSON.stringify({
-                event: "api_token_generation_reconcile_failed",
-                code: typeof code === "string" && /^[0-9A-Z_]{2,32}$/.test(code) ? code : null,
-              }),
+              JSON.stringify({ event: "api_token_generation_reconcile_failed", code: safeErrorCode(error) }),
             );
           }
         });
@@ -189,7 +190,8 @@ export async function register(): Promise<void> {
           error instanceof Error &&
           ["EnvValidationError", "LibheifUnavailableError"].includes(error.name);
         const reason = safe ? error.message : error instanceof Error ? error.name : "unknown error";
-        console.error(`[startup] boot aborted: ${reason}`);
+        const code = safeErrorCode(error);
+        console.error(`[startup] boot aborted: ${reason}${code ? ` (${code})` : ""}`);
         process.exit(1);
       }
     })();
