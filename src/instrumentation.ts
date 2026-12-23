@@ -89,6 +89,63 @@ async function runShutdownHooks(): Promise<void> {
   }
 }
 
+// Docker allows 10s between SIGTERM and SIGKILL.
+const DRAIN_TIMEOUT_MS = 5_000;
+const SHUTDOWN_TIMEOUT_MS = 9_000;
+
+type SignalListener = (signal: NodeJS.Signals) => void;
+
+/**
+ * Next's server installs SIGTERM/SIGINT listeners before register() runs, and they call
+ * process.exit(0) once the HTTP server has drained, without waiting for anything else. This takes
+ * over both signals so that one sequence runs: Next's drain, shutdown hooks, closeDb(), exit.
+ */
+function installShutdownHandlers(closeDb: () => Promise<void>): void {
+  let shuttingDown = false;
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    const inherited = process.rawListeners(signal) as SignalListener[];
+    process.removeAllListeners(signal);
+    // Stays registered: a repeated signal must not fall through to Node's default and kill us.
+    process.on(signal, () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      void shutDown(signal, inherited, closeDb);
+    });
+  }
+}
+
+/** Runs the inherited listeners and resolves when they ask to exit, or after DRAIN_TIMEOUT_MS. */
+function drain(signal: NodeJS.Signals, inherited: SignalListener[], exit: typeof process.exit) {
+  return new Promise<void>((resolve) => {
+    if (inherited.length === 0) return resolve();
+    const timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);
+    // Holds back the successful exit that ends Next's cleanup. Failure codes still exit at once.
+    process.exit = ((code?: number) => {
+      if (code) exit(code);
+      clearTimeout(timer);
+      resolve();
+    }) as typeof process.exit;
+    for (const listener of inherited) listener.call(process, signal);
+  });
+}
+
+async function shutDown(
+  signal: NodeJS.Signals,
+  inherited: SignalListener[],
+  closeDb: () => Promise<void>,
+): Promise<void> {
+  const exit = process.exit.bind(process);
+  setTimeout(() => {
+    console.error("[shutdown] timed out; forcing exit");
+    exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+
+  await drain(signal, inherited, exit);
+  await runShutdownHooks();
+  await closeDb().catch(() => console.error("[shutdown] closing the database pool failed"));
+  exit(0);
+}
+
 let registration: Promise<void> | undefined;
 
 export async function register(): Promise<void> {
@@ -102,14 +159,7 @@ export async function register(): Promise<void> {
         if (env.SKIP_STARTUP_CHECKS !== true) await assertLibheifAvailable();
         await runStartupHooks();
 
-        for (const signal of ["SIGTERM", "SIGINT"] as const) {
-          process.once(signal, async () => {
-            await runShutdownHooks();
-            await closeDb().catch(() => console.error("[shutdown] closing the database pool failed"));
-            // Next's own handler, when installed, closes the server and exits.
-            if (process.listenerCount(signal) === 0) process.exit(0);
-          });
-        }
+        installShutdownHandlers(closeDb);
       } catch (error) {
         // Only these two error types have messages known to be free of secrets.
         const safe =

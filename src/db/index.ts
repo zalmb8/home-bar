@@ -31,6 +31,16 @@ function connect(): Connection {
   pool.on("error", (error: Error & { code?: string }) => {
     console.error(`[db] idle connection error (${error.code ?? error.name})`);
   });
+  // query_timeout rejects a query without closing its socket, so a failed rollback can release a
+  // client that is still busy or inside a transaction. Ending it here makes pg-pool remove it.
+  pool.on("release", (error, client) => {
+    const state = client as pg.PoolClient & {
+      readyForQuery: boolean;
+      getTransactionStatus(): string | null;
+    };
+    const status = state.getTransactionStatus();
+    if (!error && (!state.readyForQuery || (status !== "I" && status !== null))) void state.end();
+  });
   return { pool, db: drizzle(pool, { schema }) };
 }
 
