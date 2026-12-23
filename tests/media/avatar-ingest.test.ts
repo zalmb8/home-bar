@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import https from "node:https";
@@ -146,13 +146,61 @@ describe("successful ingestion (T9)", () => {
     expect(Math.abs(b! - 60)).toBeLessThanOrEqual(4);
   });
 
-  it("keeps a high-entropy image within the byte budget", async () => {
-    const noise = await sharp(randomBytes(512 * 512 * 3), { raw: { width: 512, height: 512, channels: 3 } })
+  it("steps the quality down until the output fits the byte budget", async () => {
+    let seed = 1;
+    const random = () => (seed = (seed * 48271) % 2147483647) & 255;
+    const pixels = Buffer.alloc(128 * 128 * 4);
+    for (let i = 0; i < pixels.length; i += 1) {
+      pixels[i] = i % 4 === 3 && Math.floor(i / (128 * 4)) >= 112 ? 255 : random();
+    }
+    const raw = { width: 128, height: 128, channels: 4 as const };
+    const atFirstQuality = await sharp(pixels, { raw }).webp({ quality: 80 }).toBuffer();
+    expect(atFirstQuality.length).toBeGreaterThan(25_600);
+
+    const { store, opts } = setup([{ body: await sharp(pixels, { raw }).png().toBuffer() }]);
+    await ingestGoogleAvatar(USER, URL_OK, opts);
+
+    const out = store.puts[0]!.body as Buffer;
+    expect(out.length).toBeLessThanOrEqual(25_600);
+    expect(out.equals(atFirstQuality)).toBe(false);
+  });
+
+  const solid = (width: number, height: number, background: string) =>
+    sharp({ create: { width, height, channels: 3, background } }).png().toBuffer();
+
+  async function ingestPixels(body: Buffer) {
+    const { store, opts } = setup([{ body }]);
+    await ingestGoogleAvatar(USER, URL_OK, opts);
+    const data = await sharp(store.puts[0]!.body as Buffer).removeAlpha().raw().toBuffer();
+    /** The strongest channel at (x, y): 0 red, 1 green, 2 blue. */
+    return (x: number, y: number) => {
+      const rgb = [...data.subarray((y * 128 + x) * 3, (y * 128 + x) * 3 + 3)];
+      return rgb.indexOf(Math.max(...rgb));
+    };
+  }
+
+  it("applies EXIF orientation before encoding", async () => {
+    const source = await sharp(await solid(256, 256, "#ff0000"))
+      .composite([{ input: await solid(128, 256, "#0000ff"), left: 128, top: 0 }])
+      .withMetadata({ orientation: 6 })
+      .jpeg()
+      .toBuffer();
+    const channelAt = await ingestPixels(source);
+    // Stored left/right halves display as top/bottom.
+    expect([channelAt(10, 10), channelAt(117, 10)]).toEqual([0, 0]);
+    expect([channelAt(10, 117), channelAt(117, 117)]).toEqual([2, 2]);
+  });
+
+  it("crops a wide source to its centre", async () => {
+    const source = await sharp(await solid(384, 128, "#ff0000"))
+      .composite([
+        { input: await solid(128, 128, "#00ff00"), left: 128, top: 0 },
+        { input: await solid(128, 128, "#0000ff"), left: 256, top: 0 },
+      ])
       .png()
       .toBuffer();
-    const { store, opts } = setup([{ body: noise }]);
-    await ingestGoogleAvatar(USER, URL_OK, opts);
-    expect((store.puts[0]!.body as Buffer).length).toBeLessThanOrEqual(25_600);
+    const channelAt = await ingestPixels(source);
+    expect([channelAt(2, 64), channelAt(125, 64)]).toEqual([1, 1]);
   });
 
   it("has no database access", () => {
@@ -228,7 +276,7 @@ describe("address blocking (T11)", () => {
     "::", "::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1",
     "::ffff:a9fe:a9fe", "0:0:0:0:0:ffff:c0a8:101", "fe80::1", "febf::1", "fc00::1", "fd12:3456::1",
     "ff02::1", "64:ff9b::a00:1", "64:ff9b::8.8.8.8", "64:ff9b:1::1", "2002:0a00:0001::1", "100::1",
-    "2001:db8::1", "2001:0:4136:e378::1", "::127.0.0.1", "fec0::1", "fe80::1%en0",
+    "2001:db8::1", "2001:0:4136:e378::1", "2001:2::1", "2001:10::1", "2001:20::1", "3fff::1", "::127.0.0.1", "fec0::1", "fe80::1%en0",
     "", "localhost", "999.1.1.1",
   ])("blocks %j", (ip) => {
     expect(isBlockedIpAddress(ip)).toBe(true);
@@ -359,6 +407,38 @@ describe("limits and failures (T13)", () => {
     [4097, 10, "image_dimensions"],
   ])("rejects %i x %i", async (width, height, reason) => {
     await expectFailure([{ body: await png(width, height) }], reason);
+  });
+
+  it("accepts exactly 4096 x 4096", async () => {
+    const { store, opts } = setup([{ body: await png(4096, 4096) }]);
+    const result = await ingestGoogleAvatar(USER, URL_OK, opts);
+    expect(result.avatarHash16).toMatch(/^[0-9a-f]{16}$/);
+    expect(store.puts).toHaveLength(1);
+  });
+
+  it.each(["never settles", "rejects late"])("gives up after 5 s when the upload %s", async (mode) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let fail!: (error: Error) => void;
+    const blobStore = new MemoryStore();
+    let called!: () => void;
+    const putCalled = new Promise<void>((resolve) => (called = resolve));
+    vi.spyOn(blobStore, "put").mockImplementation(() => {
+      called();
+      return new Promise<void>((_, reject) => (fail = reject));
+    });
+    const remove = vi.spyOn(blobStore, "delete");
+    const { opts } = setup([{ body: await png() }], { blobStore });
+    let settled = false;
+    const result = ingestGoogleAvatar(USER, URL_OK, opts).finally(() => (settled = true));
+    await putCalled;
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toEqual(NONE);
+    expect(logged()).toContain("reason=store_timeout");
+    if (mode === "rejects late") fail(new Error("late R2 failure"));
+    expect(remove).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("returns null when the upload fails", async () => {

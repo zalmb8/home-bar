@@ -30,6 +30,7 @@ const MAX_URL_LENGTH = 2048;
 const ALLOWED_HOST = /^lh[3-6]\.googleusercontent\.com$/i;
 const CONNECT_TIMEOUT_MS = 2000;
 const TOTAL_TIMEOUT_MS = 5000;
+const STORE_PUT_TIMEOUT_MS = 5000;
 const MAX_BODY_BYTES = 2_097_152;
 const MAX_REDIRECTS = 1;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -76,8 +77,9 @@ for (const [network, prefix] of [
   ["64:ff9b::", 96],
   ["2002::", 16],
   ["100::", 64],
-  ["2001::", 32], // Teredo, which also embeds IPv4 addresses
+  ["2001::", 23], // IETF protocol assignments, including Teredo (which embeds IPv4)
   ["2001:db8::", 32],
+  ["3fff::", 20], // documentation
 ] as const) {
   blocked.addSubnet(network, prefix, "ipv6");
 }
@@ -307,6 +309,28 @@ async function renderAvatar(input: Buffer, format: string): Promise<Buffer> {
 const logSafe = (value: string | undefined) =>
   value === undefined ? "-" : /^[\w.-]{1,128}$/.test(value) ? value : "invalid";
 
+/** Bounds the upload so a stalled store cannot hold up sign-in. */
+async function putWithDeadline(
+  blobStore: MediaBlobStore,
+  input: Parameters<MediaBlobStore["put"]>[0],
+): Promise<void> {
+  const put = blobStore.put(input);
+  // An abandoned put may still reject. One that succeeds late is left in place: the key is
+  // content-addressed, so another sign-in may reference it, and the orphan sweeper covers the rest.
+  put.catch(() => {});
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      put,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new AvatarIngestError("store_timeout")), STORE_PUT_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Copies a Google `picture` URL into media storage and returns its content hash. It never
  * throws and never touches the database, so sign-in cannot be aborted by it. The caller
@@ -346,7 +370,7 @@ export async function ingestGoogleAvatar(
 
     stage = "store";
     if (opts.existingAvatarHash16 !== avatarHash16) {
-      await (opts.blobStore ?? getMediaBlobStore()).put({
+      await putWithDeadline(opts.blobStore ?? getMediaBlobStore(), {
         key: `avatars/${userId}/${avatarHash16}.webp`,
         body: output,
         contentType: "image/webp",
