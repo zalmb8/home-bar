@@ -42,8 +42,10 @@ function decodeSecret(value: string): Buffer | undefined {
     return value.length >= 64 ? Buffer.from(value, "hex") : undefined;
   }
   const unpadded = value.replace(/={1,2}$/, "");
-  const wellFormed = /^[A-Za-z0-9+/]+$/.test(unpadded) || /^[A-Za-z0-9_-]+$/.test(unpadded);
-  return wellFormed && unpadded.length % 4 !== 1 ? Buffer.from(unpadded, "base64") : undefined;
+  if (unpadded.length % 4 === 1) return undefined;
+  if (/^[A-Za-z0-9+/]+$/.test(unpadded)) return Buffer.from(unpadded, "base64");
+  if (/^[A-Za-z0-9_-]+$/.test(unpadded)) return Buffer.from(unpadded, "base64url");
+  return undefined;
 }
 
 const emailSchema = z.email();
