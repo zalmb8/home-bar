@@ -26,10 +26,14 @@ export const createTokenBody = z.object({
   label: z
     .string()
     .trim()
-    // Counted in code points. PostgreSQL text cannot hold NUL.
+    // Counted in code points. PostgreSQL text cannot hold NUL, and a lone surrogate would be stored altered.
     .refine(
-      (value) => value.length > 0 && Array.from(value).length <= 80 && !value.includes("\u0000"),
-      "label must be 1 to 80 characters without NUL",
+      (value) =>
+        value.length > 0 &&
+        Array.from(value).length <= 80 &&
+        !value.includes("\u0000") &&
+        !/\p{Surrogate}/u.test(value),
+      "label must be 1 to 80 well-formed characters without NUL",
     ),
   scope,
   // The range is checked by the service, which reports it as `out_of_range`.
@@ -94,8 +98,19 @@ const ROUTES: Route[] = [
     body: z.object({
       label: z.string().min(1).max(80),
       scope,
-      ttlSeconds: z.int().min(TOKEN_TTL.min).max(TOKEN_TTL.max).default(TOKEN_TTL.default).optional(),
-      expiresAt: z.iso.datetime().optional(),
+      ttlSeconds: z
+        .int()
+        .min(TOKEN_TTL.min)
+        .max(TOKEN_TTL.max)
+        .default(TOKEN_TTL.default)
+        .optional()
+        .describe("Do not send with expiresAt. The default applies only when expiresAt is also omitted."),
+      expiresAt: z.iso
+        .datetime()
+        .optional()
+        .describe(
+          `UTC with a Z suffix, ${TOKEN_TTL.min} to ${TOKEN_TTL.max} seconds from now. Do not send with ttlSeconds.`,
+        ),
     }),
     response: createdToken,
   },

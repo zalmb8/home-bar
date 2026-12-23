@@ -15,14 +15,14 @@ import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken 
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { getUserProfilesForExport } from "@/modules/access/projections";
 import * as limits from "@/modules/access/rate-limit";
-import { triggerOutboxDrain } from "@/modules/media/outbox";
+import { enqueueMediaDeletions, triggerOutboxDrain } from "@/modules/media/outbox";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 // The real drain would remove the outbox row under the assertions.
-vi.mock("@/modules/media/outbox", async (original) => ({
-  ...(await original<typeof import("@/modules/media/outbox")>()),
-  triggerOutboxDrain: vi.fn(),
-}));
+vi.mock("@/modules/media/outbox", async (original) => {
+  const actual = await original<typeof import("@/modules/media/outbox")>();
+  return { ...actual, enqueueMediaDeletions: vi.fn(actual.enqueueMediaDeletions), triggerOutboxDrain: vi.fn() };
+});
 
 const ORIGIN = "http://127.0.0.1:3000";
 const HOST_EMAIL = "cohost@example.com";
@@ -51,7 +51,7 @@ async function send(handler: (req: Request) => Promise<Response>, path: string, 
   const all = new Headers({ "x-forwarded-for": "10.0.0.1", ...headers });
   if (cookie.length) {
     all.set("cookie", cookie.join("; "));
-    if (method !== "GET") all.set("origin", ORIGIN);
+    if (method !== "GET" && !all.has("origin")) all.set("origin", ORIGIN);
   }
   const response = await handler(
     new Request(`${ORIGIN}${path}`, { method, headers: all, body: body === undefined ? undefined : JSON.stringify(body) }),
@@ -202,6 +202,9 @@ describe("T21 API Token management", () => {
     for (const extra of [
       { ttlSeconds: 3599 },
       { ttlSeconds: 31_536_001 },
+      { ttlSeconds: 1e13 },
+      { ttlSeconds: -1e13 },
+      { label: "a\ud800" },
       { ttlSeconds: 3600, expiresAt: at(2 * DAY) },
       { expiresAt: at(30 * 60_000) },
       { expiresAt: at(366 * DAY) },
@@ -291,6 +294,55 @@ describe("T21 API Token management", () => {
     for (const query of ["?limit=0", "?limit=101", "?offset=-1", "?status=gone"]) {
       expect((await list(host, query)).status, query).toBe(422);
     }
+  });
+});
+
+describe("refused callers", () => {
+  it("rejects anonymous, Guest Pass, display and cross-origin callers on every token and purge operation", async () => {
+    const guest = await profile();
+    const token = await apiToken("read");
+    const [access] = await getDb().select().from(schema.guestAccessPolicy);
+    const iat = Math.floor(Date.now() / 1000);
+    const pass = signGuestPassToken({ v: 1, ep: access!.accessEpoch, iat, exp: iat + 3600, src: "code" });
+    const displayToken = generateOpaqueToken();
+    await getDb().insert(schema.promotionDisplaySessions).values({
+      id: uuidv7(),
+      tokenHash: sha256Bytes(displayToken),
+      pairedByActorType: "cohost_browser",
+      pairedByLabel: "Host",
+    });
+    const host = await session(hostId);
+
+    const operations: [string, boolean, (options: Options) => ReturnType<typeof send>][] = [
+      [
+        "create",
+        true,
+        (options) =>
+          send(createToken, "/api/v1/tokens", { method: "POST", body: { label: "x", scope: "read" }, ...options }),
+      ],
+      ["list", false, (options) => send(listTokens, "/api/v1/tokens", options)],
+      ["revoke all", true, (options) => send(revokeAll, "/api/v1/tokens", { method: "DELETE", ...options })],
+      ["revoke one", true, (options) => revoke(token.id, options)],
+      ["purge", true, (options) => purgeUser(guest, options)],
+    ];
+    for (const [name, mutates, call] of operations) {
+      const callers: [Options, number, string][] = [
+        [{}, 401, "AUTH_REQUIRED"],
+        [{ cookie: [`hb_guest_pass=${pass}`] }, 403, "FORBIDDEN_COHOST_REQUIRED"],
+        [{ cookie: [`hb_display=${displayToken}`] }, 403, "FORBIDDEN_SCOPE"],
+      ];
+      if (mutates) {
+        callers.push([{ cookie: [host], headers: { origin: "https://evil.example" } }, 400, "BAD_REQUEST"]);
+      }
+      for (const [options, status, code] of callers) {
+        const res = await call(options);
+        expect([res.status, res.code], name).toEqual([status, code]);
+        if (status === 400) expect(res.body.error.details, name).toEqual({ reason: "csrf_origin_mismatch" });
+      }
+    }
+    expect(await getDb().select().from(schema.apiTokens)).toHaveLength(1);
+    expect((await tokenRow(token.id)).revokedAt).toBeNull();
+    expect((await getUserProfilesForExport()).some((row) => row.id === guest)).toBe(true);
   });
 });
 
@@ -411,6 +463,27 @@ describe("T23 guest purge", () => {
     expect((await list(host[0]!)).body.items[0].creatorIsFormerCoHost).toBe(true);
   });
 
+  it("rolls the whole purge back when the avatar cannot be queued", async () => {
+    const guest = await profile({ avatarHash16: AVATAR });
+    await session(guest);
+    const { enqueueMediaDeletions: enqueue } =
+      await vi.importActual<typeof import("@/modules/media/outbox")>("@/modules/media/outbox");
+    // Fails after the outbox insert, so that row has to roll back too.
+    vi.mocked(enqueueMediaDeletions).mockImplementationOnce(async (tx, keys) => {
+      await enqueue(tx, keys);
+      throw new Error("enqueue failed");
+    });
+
+    const res = await purgeUser(guest, { cookie: await cookie() });
+    expect([res.status, res.code]).toEqual([500, "INTERNAL_ERROR"]);
+    expect(await exists(guest)).toBe(true);
+    expect(
+      await getDb().select().from(schema.userSessions).where(eq(schema.userSessions.userProfileId, guest)),
+    ).toHaveLength(1);
+    expect(await getDb().select().from(schema.mediaDeletionOutbox)).toHaveLength(0);
+    expect(triggerOutboxDrain).not.toHaveBeenCalled();
+  });
+
   it("skips avatar cleanup when there is no avatar", async () => {
     const guest = await profile({ verifiedEmail: null });
     const res = await purgeUser(guest, { cookie: await cookie() });
@@ -436,7 +509,8 @@ describe("T23 guest purge", () => {
           sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
         );
         expect(rows.length).toBeGreaterThan(0);
-      });
+        // Above the 1s default for slow runners, below the 3s statement timeout.
+      }, { timeout: 2000 });
       await client.query("COMMIT");
       const res = await pending;
       expect([res.status, res.body.error.details.remainingReviews]).toEqual([409, 1]);

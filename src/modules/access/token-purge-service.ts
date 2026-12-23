@@ -33,7 +33,8 @@ function resolveExpiry(input: z.infer<typeof createTokenBody>, now: Date): Date 
     ? new Date(now.getTime() + (ttlSeconds ?? TOKEN_TTL.default) * 1000)
     : new Date(expiresAt);
   const lifetime = (expiry.getTime() - now.getTime()) / 1000;
-  if (lifetime < TOKEN_TTL.min || lifetime > TOKEN_TTL.max) {
+  // Negated so that NaN, from a ttlSeconds too large for a Date, is rejected too.
+  if (!(lifetime >= TOKEN_TTL.min && lifetime <= TOKEN_TTL.max)) {
     const field = expiresAt === undefined ? "ttlSeconds" : "expiresAt";
     throw validationError([{ field, code: "out_of_range", message: `${field} must give a lifetime ${range}` }]);
   }
