@@ -501,6 +501,36 @@ describe("limits and failures (T13)", () => {
   });
 });
 
+describe("processing deadline (#23)", () => {
+  it("degrades a sharp timeout to null and frees the slot", async () => {
+    const sharpProto = Object.getPrototypeOf(sharp()) as sharp.Sharp;
+    const input = await sharp({ create: { width: 64, height: 64, channels: 3, background: "red" } })
+      .png()
+      .toBuffer();
+    vi.spyOn(sharpProto, "toBuffer").mockImplementation((() =>
+      Promise.reject(new Error("timeout: 10% complete"))) as never);
+    const deadline = vi.spyOn(sharpProto, "timeout");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store = { put: vi.fn() };
+
+    const result = await ingestGoogleAvatar(
+      "019b31a4-7b20-7c10-9c42-1a2b3c4d5e6f",
+      "https://lh3.googleusercontent.com/a/photo",
+      {
+        blobStore: store as never,
+        dnsLookup: async () => [{ address: "142.250.72.1", family: 4 }],
+        httpsTransport: async () => ({ status: 200, headers: {}, body: Readable.from([input]) }),
+      },
+    );
+
+    expect(result).toEqual({ avatarHash16: null });
+    expect(deadline).toHaveBeenCalledWith({ seconds: 10 });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("reason=image_processing_timeout"));
+    expect(store.put).not.toHaveBeenCalled();
+    expect(getActiveSharpSlotCount()).toBe(0);
+  });
+});
+
 describe("default HTTPS transport", () => {
   function fakeRequest() {
     const request = Object.assign(new EventEmitter(), {

@@ -9,7 +9,7 @@ import sharp, { type Metadata } from "sharp";
 import { ServiceUnavailableError } from "@/lib/http/errors";
 import { assertValidMediaKey, getMediaBlobStore, type MediaBlobStore } from "@/lib/media/blob-store";
 
-import { withSharpSlot } from "./semaphore";
+import { isSharpTimeout, withSharpSlot } from "./semaphore";
 
 export type HttpsTransport = (
   pinnedIp: string,
@@ -37,6 +37,8 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_EDGE_PX = 4096;
 const AVATAR_EDGE_PX = 128;
 const MAX_AVATAR_BYTES = 25_600;
+/** Per sharp pipeline; libvips counts whole seconds. */
+const SHARP_TIMEOUT_SECONDS = 10;
 const QUALITY_LADDER = [80, 72, 65, 55];
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -293,6 +295,7 @@ async function renderAvatar(input: Buffer, format: string): Promise<Buffer> {
     .toColorspace("srgb")
     .resize(AVATAR_EDGE_PX, AVATAR_EDGE_PX, { fit: "cover", position: "centre" })
     .raw()
+    .timeout({ seconds: SHARP_TIMEOUT_SECONDS })
     .toBuffer({ resolveWithObject: true });
   const { channels } = pixels.info;
   for (const quality of QUALITY_LADDER) {
@@ -300,6 +303,7 @@ async function renderAvatar(input: Buffer, format: string): Promise<Buffer> {
       raw: { width: AVATAR_EDGE_PX, height: AVATAR_EDGE_PX, channels },
     })
       .webp({ quality })
+      .timeout({ seconds: SHARP_TIMEOUT_SECONDS })
       .toBuffer();
     if (output.length <= MAX_AVATAR_BYTES) return output;
   }
@@ -384,7 +388,9 @@ export async function ingestGoogleAvatar(
         ? error.reason
         : error instanceof ServiceUnavailableError
           ? "image_pipeline_busy"
-          : `${stage}_failed`;
+          : isSharpTimeout(error)
+            ? "image_processing_timeout"
+            : `${stage}_failed`;
     console.warn(
       `[media] avatar ingest failed requestId=${logSafe(opts.requestId)} userId=${logSafe(userId)} reason=${reason}`,
     );
