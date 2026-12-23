@@ -6,6 +6,7 @@ dist
 .env.*
 !.env.example
 .local-media
+backups/
 playwright-report
 test-results
 coverage

@@ -1,5 +1,6 @@
 // VER-001 T7, T8, T9 and T10.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import {
   appendSetCookie,
@@ -15,6 +16,8 @@ import {
   conflict,
   csrfOriginMismatchError,
   forbidden,
+  fromZodError,
+  MAX_VALIDATION_ISSUES,
   NotFoundError,
   PayloadTooLargeError,
   rateLimited,
@@ -188,6 +191,55 @@ describe("T7: ADR-004 error envelope", () => {
       expect(logged).not.toContain(fragment);
     }
     expect(text).not.toMatch(/\bat \S+:\d+/);
+  });
+
+  it.each([
+    ["57014", Object.assign(new Error("m"), { code: "57014" })],
+    ["ECONNREFUSED", new Error("m", { cause: { code: "ECONNREFUSED" } })],
+  ])("logs the validated error code %s without returning it", async (code, error) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, text } = await render(error);
+    expect(response.status).toBe(500);
+    expect(log.mock.calls.flat().join("\n")).toContain(` code=${code} `);
+    expect(text).not.toContain(code);
+  });
+
+  it.each([
+    "SELECT secret",
+    "postgres://user:password@host",
+    "a@b.com",
+    "57014\n",
+    "X",
+    "A".repeat(33),
+    57014,
+  ])("does not log the unsafe error code %j", async (code) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await render(Object.assign(new Error("m"), { code, cause: { code } }));
+    const logged = log.mock.calls.flat().join("\n");
+    expect(logged).not.toContain("code=");
+    expect(logged).not.toContain(String(code));
+  });
+
+  const zodErrorWith = (count: number) =>
+    new z.ZodError(
+      Array.from({ length: count }, (_, index) => ({
+        code: "custom" as const,
+        path: ["items", index],
+        message: "bad",
+      })),
+    );
+  const fieldIssues = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ field: `items.${index}`, code: "custom", message: "bad" }));
+
+  it.each([1, MAX_VALIDATION_ISSUES])("keeps the exact details shape for %i Zod issues", (count) => {
+    expect(fromZodError(zodErrorWith(count)).details).toStrictEqual({ fields: fieldIssues(count) });
+  });
+
+  it("caps Zod issues and reports the truncation", async () => {
+    expect(MAX_VALIDATION_ISSUES).toBe(50);
+    const { response, body } = await render(zodErrorWith(51));
+    expect(response.status).toBe(422);
+    expect(body.details).toStrictEqual({ fields: fieldIssues(50), truncated: true, totalIssues: 51 });
   });
 });
 
