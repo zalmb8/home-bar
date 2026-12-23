@@ -159,7 +159,7 @@ export async function GET(request: Request): Promise<Response> {
       serializeSetCookie(COOKIE_IDENTITY, sessionToken, COOKIE_IDENTITY_TTL_SECONDS, env),
     );
     const isCoHost = identity.verifiedEmail !== null && env.COHOST_ALLOWLIST.has(identity.verifiedEmail);
-    return redirect(isCoHost || (await hasActiveGuestPass(cookieHeader)) ? returnTo : "/gate?signedIn=1");
+    return redirect(isCoHost || (await hasActiveGuestPass(cookieHeader, requestId)) ? returnTo : "/gate?signedIn=1");
   } catch (error) {
     if (error instanceof OidcError) {
       // invalid_client means the deployment credentials are wrong, which an operator must fix.

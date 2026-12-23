@@ -17,7 +17,12 @@ import { resetEnvForTest } from "@/env";
 import { authenticateRequest } from "@/modules/access/auth-middleware";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { sha256Bytes, signGuestPassToken, signOidcTxToken, verifyOidcTxToken } from "@/modules/access/crypto";
-import { resetOidcCachesForTest, sanitizeReturnTo, setOidcDiscoveryUrlForTest } from "@/modules/access/oidc";
+import {
+  resetOidcCachesForTest,
+  sanitizeReturnTo,
+  setOidcDiscoveryUrlForTest,
+  setOidcTokenTimeoutForTest,
+} from "@/modules/access/oidc";
 import { ingestGoogleAvatar } from "@/modules/media/avatar-ingest";
 import { triggerOutboxDrain } from "@/modules/media/outbox";
 import { createEphemeralDb, type EphemeralDb, withClient } from "../foundation/helpers/pg-fixtures";
@@ -64,7 +69,7 @@ const provider = {
   hits: { discovery: 0, jwks: 0, token: 0 },
   discoveryStatus: [] as number[],
   jwksStatus: [] as number[],
-  tokenReply: null as null | { status: number; body: unknown } | "reset",
+  tokenReply: null as null | { status: number; body: unknown } | "reset" | "switch" | "stall",
   tokenEndpoint: undefined as string | undefined,
   idToken: "",
   tokensByCode: new Map<string, string>(),
@@ -107,6 +112,10 @@ function startProvider(): Promise<void> {
       provider.hits.token += 1;
       provider.forms.push(new URLSearchParams(form));
       if (provider.tokenReply === "reset") return req.socket.destroy();
+      if (provider.tokenReply === "stall") return;
+      if (provider.tokenReply === "switch") {
+        return req.socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n");
+      }
       if (provider.tokenReply) return send(provider.tokenReply.status, provider.tokenReply.body);
       send(200, {
         id_token: provider.tokensByCode.get(provider.forms.at(-1)!.get("code")!) ?? provider.idToken,
@@ -198,6 +207,18 @@ async function signIn(
   return finish(`code=test-auth-code&state=${flow.state}`, [flow.tx, ...(options.cookie ?? [])]);
 }
 
+function expectPrivacyHeaders(headers: Headers) {
+  expect(headers.get("x-robots-tag")).toBe("noindex, nofollow");
+  expect(headers.get("cache-control")).toBe("no-store");
+  expect(headers.get("referrer-policy")).toBe("no-referrer");
+}
+
+function expectSessionCookie(setCookie: string | undefined) {
+  for (const attribute of ["Max-Age=1209600", "HttpOnly", "SameSite=Lax", "Path=/"]) {
+    expect(setCookie).toContain(attribute);
+  }
+}
+
 // The database.
 
 let database: EphemeralDb;
@@ -220,6 +241,34 @@ async function guestPass(epochOffset = 0): Promise<string> {
     src: "code",
   });
   return `hb_guest_pass=${token}`;
+}
+
+/** Makes every insert into `table` fail until the returned function runs. */
+async function failInserts(table: "user_profiles" | "user_sessions") {
+  await withClient(database.url, (client) =>
+    client.query(`
+      CREATE OR REPLACE FUNCTION fail_insert() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE EXCEPTION 'forced failure'; END $$;
+      CREATE TRIGGER fail_insert BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION fail_insert();
+    `),
+  );
+  return () => withClient(database.url, (client) => client.query(`DROP TRIGGER fail_insert ON ${table}`));
+}
+
+/** Resolves once `count` separate statements have been seen waiting on a lock. */
+async function lockWaits(count: number) {
+  await withClient(database.url, async (client) => {
+    const seen = new Set<string>();
+    const deadline = Date.now() + 10_000;
+    while (seen.size < count) {
+      if (Date.now() > deadline) throw new Error(`saw ${seen.size} lock waits`);
+      const { rows } = await client.query(
+        "SELECT query_start::text AS at FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+      );
+      for (const row of rows) seen.add(row.at as string);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
 }
 
 /** Holds the lock an avatar delete takes on the profile row. */
@@ -285,6 +334,7 @@ afterEach(() => {
 afterAll(async () => {
   await closeDb();
   await database?.drop();
+  server?.closeAllConnections();
   server?.close();
   vi.unstubAllEnvs();
   resetEnvForTest();
@@ -306,6 +356,8 @@ describe("T8: returnTo, PKCE and the failure matrix", () => {
       "/.//evil.com",
       "/%2e%2e//evil.com",
       "/auth/google/start",
+      "/auth//google/start",
+      "/auth/%2Fgoogle/start",
       "/auth/google/callback?code=1",
       "/x/../auth/google/start",
       "/auth/%67oogle/start",
@@ -320,9 +372,7 @@ describe("T8: returnTo, PKCE and the failure matrix", () => {
   it("starts the flow with PKCE S256 and a signed ten-minute transaction cookie", async () => {
     const flow = await begin("//evil.com");
     expect(flow.response.status).toBe(302);
-    expect(flow.response.headers.get("cache-control")).toBe("no-store");
-    expect(flow.response.headers.get("referrer-policy")).toBe("no-referrer");
-    expect(flow.response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expectPrivacyHeaders(flow.response.headers);
     for (const attribute of ["Max-Age=600", "HttpOnly", "SameSite=Lax", "Path=/"]) {
       expect(flow.setCookie).toContain(attribute);
     }
@@ -363,7 +413,8 @@ describe("T8: returnTo, PKCE and the failure matrix", () => {
     const result = await signIn(claims, { returnTo: "/cocktails/1", key: alg === "RS256" ? rsa : ec });
     expect(result).toMatchObject({ status: 303, location: "/cocktails/1" });
     expect(result.cleared).toContain("Max-Age=0");
-    expect(result.identity).toContain("Max-Age=1209600");
+    expectSessionCookie(result.identity);
+    expectPrivacyHeaders(result.headers);
     expect((await profile(claims.sub))!.verifiedEmail).toBe(HOST_EMAIL);
     const [session] = await sessions();
     expect(session!.tokenHash.equals(sha256Bytes(pairOf(result.identity!).slice("hb_identity=".length)))).toBe(true);
@@ -377,9 +428,7 @@ describe("T8: returnTo, PKCE and the failure matrix", () => {
     expect(result.cleared).toContain("Max-Age=0");
     expect(result.identity).toBeUndefined();
     expect(result.cookies).toHaveLength(1);
-    expect(result.headers.get("x-robots-tag")).toBe("noindex, nofollow");
-    expect(result.headers.get("cache-control")).toBe("no-store");
-    expect(result.headers.get("referrer-policy")).toBe("no-referrer");
+    expectPrivacyHeaders(result.headers);
     expect(await sessions()).toHaveLength(0);
     expect(await getDb().select().from(schema.userProfiles)).toHaveLength(0);
   }
@@ -471,6 +520,7 @@ describe("T8: returnTo, PKCE and the failure matrix", () => {
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/?authError=unavailable");
     expect(response.headers.getSetCookie()).toEqual([]);
+    expectPrivacyHeaders(response.headers);
   });
 
   it.each([
@@ -489,6 +539,20 @@ describe("T8: returnTo, PKCE and the failure matrix", () => {
     provider.tokenReply = "reset";
     await expectRejected(await signIn(person()), "unavailable");
     expect(provider.hits.token).toBe(1);
+  });
+
+  it.each(["switch", "stall"] as const)("gives up on a token reply that is a %s", async (reply) => {
+    provider.tokenReply = reply;
+    // The 101 case must settle well inside the real limit, the stalled one only by it.
+    if (reply === "stall") setOidcTokenTimeoutForTest(300);
+    await expectRejected(await signIn(person()), "unavailable");
+    expect(provider.hits.token).toBe(1);
+  }, 5_000);
+
+  it("accepts a 255-character sub and a matching azp", async () => {
+    const claims = person({ sub: "s".repeat(255), azp: CLIENT_ID });
+    expect((await signIn(claims)).identity).toBeDefined();
+    expect(await profile(claims.sub)).toBeDefined();
   });
 
   it("retries once when the connection resets before the request is sent", async () => {
@@ -512,6 +576,7 @@ describe("T8: returnTo, PKCE and the failure matrix", () => {
     const flow = await begin("/cocktails/1?tab=reviews");
     const result = await finish(`error=access_denied&state=${flow.state}`, [flow.tx, pass]);
     expect(result.location).toBe("/cocktails/1?tab=reviews&authError=cancelled");
+    expectPrivacyHeaders(result.headers);
     expect(result.cookies).toHaveLength(1);
   });
 
@@ -594,6 +659,54 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
     expect(drain).toHaveBeenCalledTimes(1);
   });
 
+  it("drains only after the session has committed", async () => {
+    const claims = await returning();
+    ingest.mockResolvedValue({ avatarHash16: HASH_B });
+    const before = (await sessions()).length;
+    let checkedOut = -1;
+    let visible: Promise<number> | undefined;
+    drain.mockImplementation(() => {
+      const pool = (getDb() as unknown as { $client: pg.Pool }).$client;
+      checkedOut = pool.totalCount - pool.idleCount;
+      visible = withClient(database.url, async (client) => {
+        const { rows } = await client.query("SELECT count(*)::int AS n FROM user_sessions");
+        return rows[0].n as number;
+      });
+    });
+    await signIn(claims);
+    expect(checkedOut).toBe(0);
+    expect(await visible).toBe(before + 1);
+  });
+
+  it("rolls the avatar swap and outbox row back when the session insert fails", async () => {
+    const claims = await returning();
+    ingest.mockResolvedValue({ avatarHash16: HASH_B });
+    const restore = await failInserts("user_sessions");
+    try {
+      const result = await signIn(claims);
+      expect(result.location).toBe("/gate?authError=unavailable");
+      expect(result.identity).toBeUndefined();
+    } finally {
+      await restore();
+    }
+    expect((await profile(claims.sub))!.avatarHash16).toBe(HASH_A);
+    expect(await outbox()).toHaveLength(0);
+    expect(drain).not.toHaveBeenCalled();
+  });
+
+  it("issues no session when the profile is purged during ingestion", async () => {
+    const claims = await returning();
+    ingest.mockImplementation(async () => {
+      await getDb().delete(schema.userProfiles).where(eq(schema.userProfiles.googleSub, claims.sub as string));
+      return { avatarHash16: HASH_B };
+    });
+    const result = await signIn(claims);
+    expect(result.location).toBe("/gate?authError=unavailable");
+    expect(result.identity).toBeUndefined();
+    expect(await sessions()).toHaveLength(0);
+    expect(await outbox()).toHaveLength(0);
+  });
+
   it("stores a first avatar without queueing anything", async () => {
     ingest.mockResolvedValue({ avatarHash16: HASH_A });
     const claims = person({ picture: PICTURE });
@@ -666,16 +779,32 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
     expect(logs.join("\n")).toContain("oidc_avatar_swap_skipped");
   });
 
-  it("waits out a short avatar delete lock on the first upsert", async () => {
+  it("retries the first upsert while an avatar delete holds the row", async () => {
     const claims = await returning();
     const release = await shareLock(claims.sub);
-    const timer = setTimeout(() => void release(), 1000);
     try {
-      expect((await signIn(claims)).identity).toBeDefined();
+      const pending = signIn(claims);
+      // The second wait is the retry: releasing on sight of it cannot let the first attempt through.
+      await lockWaits(2);
+      await release();
+      expect((await pending).identity).toBeDefined();
     } finally {
-      clearTimeout(timer);
       await release();
     }
+  });
+
+  it("gives up when the row stays locked through both attempts", async () => {
+    const claims = await returning();
+    const before = (await sessions()).length;
+    const release = await shareLock(claims.sub);
+    try {
+      const result = await signIn(claims);
+      expect(result.location).toBe("/gate?authError=unavailable");
+      expect(result.identity).toBeUndefined();
+    } finally {
+      await release();
+    }
+    expect(await sessions()).toHaveLength(before);
   });
 });
 
@@ -683,6 +812,8 @@ describe("T10: locked Bar Guests and zero raw token persistence", () => {
   it("keeps a non-allowlisted user without a guest pass locked", async () => {
     const result = await signIn(person(), { returnTo: "/cocktails/1" });
     expect(result).toMatchObject({ status: 303, location: "/gate?signedIn=1" });
+    expectPrivacyHeaders(result.headers);
+    expectSessionCookie(result.identity);
     const gated = await authenticateRequest(request("/api/v1/cocktails", [pairOf(result.identity!)]), {
       allowedPrincipals: ["GUEST_PASS", "BAR_GUEST_AUTH_UNLOCKED", "COHOST_BROWSER"],
       isPromotionRoute: false,
@@ -695,6 +826,37 @@ describe("T10: locked Bar Guests and zero raw token persistence", () => {
     const options = async (offset: number) => ({ returnTo: "/cocktails/1", cookie: [await guestPass(offset)] });
     expect((await signIn(person(), await options(0))).location).toBe("/cocktails/1");
     expect((await signIn(person(), await options(1))).location).toBe("/gate?signedIn=1");
+  });
+
+  it("logs a failed guest pass lookup and treats it as no access", async () => {
+    const cookie = [await guestPass()];
+    const rename = (from: string, to: string) =>
+      withClient(database.url, (client) => client.query(`ALTER TABLE ${from} RENAME TO ${to}`));
+    await rename("guest_access_policy", "guest_access_policy_away");
+    try {
+      const result = await signIn(person(), { returnTo: "/cocktails/1", cookie });
+      expect(result.location).toBe("/gate?signedIn=1");
+      expect(result.identity).toBeDefined();
+    } finally {
+      await rename("guest_access_policy_away", "guest_access_policy");
+    }
+    expect(logs.join("\n")).toContain("oidc_guest_pass_check_failed");
+  });
+
+  it("keeps the email out of the response and logs when the profile write fails", async () => {
+    const flow = await begin();
+    provider.idToken = await sign(claimsFor(flow.nonce, person()));
+    const restore = await failInserts("user_profiles");
+    let response: Response;
+    try {
+      response = await callback(request(`/auth/google/callback?code=abc&state=${flow.state}`, [flow.tx]));
+    } finally {
+      await restore();
+    }
+    expect(response.headers.get("location")).toBe("/gate?authError=unavailable");
+    const exposed = [JSON.stringify([...response.headers]), await response.text(), logs.join("\n")].join("\n");
+    expect(exposed).toContain("oidc_sign_in_unavailable");
+    expect(exposed).not.toContain("guest@example.com");
   });
 
   it("never persists, returns or logs a raw OAuth token or the client secret", async () => {
@@ -713,7 +875,10 @@ describe("T10: locked Bar Guests and zero raw token persistence", () => {
       return JSON.stringify(dumps);
     });
     expect(stored).toContain("Alex Rivera");
-    const exposed = [stored, JSON.stringify([...response.headers]), await response.text(), logs.join("\n")].join("\n");
+    const outward = [JSON.stringify([...response.headers]), await response.text(), logs.join("\n")].join("\n");
+    // The database holds the verified email by design; nothing that leaves the server may.
+    expect(outward).not.toContain("guest@example.com");
+    const exposed = [stored, outward].join("\n");
     for (const secret of [ACCESS_TOKEN, REFRESH_TOKEN, provider.idToken, CLIENT_SECRET, "test-auth-code", PICTURE]) {
       expect(exposed).not.toContain(secret);
     }

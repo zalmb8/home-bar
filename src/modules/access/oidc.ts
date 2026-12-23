@@ -15,6 +15,7 @@ import { getEnv } from "@/env";
 import { COOKIE_GUEST_PASS, parseCookies } from "@/lib/http/cookies";
 import { authenticateRequest } from "./auth-middleware";
 import { timingSafeEqualString, verifyGuestPassToken } from "./crypto";
+import { logDbWarning } from "./rate-limit";
 
 const GOOGLE_DISCOVERY_URL = "https://accounts.google.com/.well-known/openid-configuration";
 const GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"];
@@ -56,7 +57,8 @@ export function sanitizeReturnTo(raw: string | null | undefined): string {
   let path: string;
   try {
     url = new URL(raw, PROBE_ORIGIN);
-    path = decodeURIComponent(url.pathname).toLowerCase();
+    // Next redirects repeated slashes to single ones, so the loop check reads the path that way.
+    path = decodeURIComponent(url.pathname).replace(/\/{2,}/g, "/").toLowerCase();
   } catch {
     return "/";
   }
@@ -67,7 +69,7 @@ export function sanitizeReturnTo(raw: string | null | undefined): string {
 }
 
 /** True for a valid `hb_guest_pass` of the current access epoch. Unreadable state counts as no access. */
-export async function hasActiveGuestPass(cookieHeader: string | null): Promise<boolean> {
+export async function hasActiveGuestPass(cookieHeader: string | null, requestId: string): Promise<boolean> {
   const raw = parseCookies(cookieHeader).get(COOKIE_GUEST_PASS);
   if (raw === undefined) return false;
   try {
@@ -76,7 +78,8 @@ export async function hasActiveGuestPass(cookieHeader: string | null): Promise<b
       .from(guestAccessPolicy)
       .where(eq(guestAccessPolicy.id, 1));
     return policy !== undefined && verifyGuestPassToken(raw, policy.accessEpoch).valid;
-  } catch {
+  } catch (error) {
+    logDbWarning("oidc_guest_pass_check_failed", error, requestId);
     return false;
   }
 }
@@ -100,6 +103,7 @@ export async function failureLocation(request: Request, returnTo: string, notice
 // Discovery and JWKS.
 
 let discoveryOverride: string | undefined;
+let tokenTotalTimeoutMs = TOKEN_TOTAL_TIMEOUT_MS;
 
 const discoverySchema = z.object({
   authorization_endpoint: z.url(),
@@ -126,6 +130,13 @@ export function resetOidcCachesForTest(): void {
   jwksCache = undefined;
   forcedRefresh = undefined;
   lastForcedRefreshAt = Number.NEGATIVE_INFINITY;
+  tokenTotalTimeoutMs = TOKEN_TOTAL_TIMEOUT_MS;
+}
+
+/** Test servers only. */
+export function setOidcTokenTimeoutForTest(milliseconds: number): void {
+  if (getEnv().APP_ENV !== "test") throw new Error("The token timeout can only be overridden in tests");
+  tokenTotalTimeoutMs = milliseconds;
 }
 
 /** Test servers only. Also lets the discovered endpoints use plain HTTP. */
@@ -273,7 +284,13 @@ function postOnce(url: URL, form: string, signal: AbortSignal): Promise<TokenRep
       }),
     );
     request.on("error", fail);
+    let answered = false;
+    // A 101 reply destroys the socket with neither "response" nor "error".
+    request.once("close", () => {
+      if (!answered) fail();
+    });
     request.once("response", (response) => {
+      answered = true;
       const chunks: Buffer[] = [];
       let size = 0;
       response.on("data", (chunk: Buffer) => {
@@ -311,7 +328,7 @@ async function exchangeCode(tokenEndpoint: string, code: string, codeVerifier: s
     client_secret: env.GOOGLE_CLIENT_SECRET,
     code_verifier: codeVerifier,
   }).toString();
-  const signal = AbortSignal.timeout(TOKEN_TOTAL_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(tokenTotalTimeoutMs);
 
   let reply: TokenReply;
   for (let attempt = 0; ; attempt += 1) {
