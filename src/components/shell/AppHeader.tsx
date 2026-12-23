@@ -1,0 +1,86 @@
+"use client";
+
+// Shared Co-Host navigation, sign-out and the client draft-cleanup registry.
+import Link from "next/link";
+import { useState } from "react";
+
+import { apiFetch, describeFailure, isAlreadySignedOut } from "@/components/access/api";
+import { buttonSecondary, errorClass, useHydrated } from "@/components/access/ui";
+
+const cleanups = new Set<() => void>();
+
+/** Runs `fn` when the Co-Host signs out. Returns a function that unregisters it. */
+export function registerDraftCleanup(fn: () => void): () => void {
+  cleanups.add(fn);
+  return () => {
+    cleanups.delete(fn);
+  };
+}
+
+function clearDrafts() {
+  for (const cleanup of [...cleanups]) {
+    try {
+      cleanup();
+    } catch {
+      console.warn("A draft cleanup failed during sign-out.");
+    }
+  }
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith("hb_draft:")) sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Storage can be blocked, in which case there are no drafts in it either.
+  }
+}
+
+const LINKS = [
+  ["/admin/access", "Access"],
+  ["/admin/displays", "Displays"],
+  ["/admin/tokens", "Tokens"],
+  ["/", "Home"],
+] as const;
+
+export function AppHeader() {
+  const hydrated = useHydrated();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function signOut() {
+    setBusy(true);
+    setError(null);
+    const result = await apiFetch("/api/v1/auth/logout", "POST", {});
+    // Unless the session is already gone, a failure leaves it alive, so say so.
+    if (!result.ok && !isAlreadySignedOut(result)) {
+      setBusy(false);
+      return setError(`Sign out failed. ${describeFailure(result)}`);
+    }
+    clearDrafts();
+    location.assign("/gate");
+  }
+
+  return (
+    <header className="border-b border-neutral-800 px-4 py-2">
+      <nav aria-label="Co-Host" className="mx-auto flex max-w-3xl flex-wrap items-center gap-1">
+        {LINKS.map(([href, label]) => (
+          <Link
+            key={href}
+            href={href}
+            prefetch={false}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-2 text-sm underline-offset-4 hover:underline"
+          >
+            {label}
+          </Link>
+        ))}
+        <button type="button" className={`${buttonSecondary} ml-auto`} disabled={!hydrated || busy} onClick={signOut}>
+          Sign out
+        </button>
+      </nav>
+      {error && (
+        <p role="alert" className={errorClass}>
+          {error}
+        </p>
+      )}
+    </header>
+  );
+}
