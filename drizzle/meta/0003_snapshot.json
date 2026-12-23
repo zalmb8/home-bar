@@ -1,0 +1,2287 @@
+{
+  "id": "82c473ce-3a40-4676-9042-e4429dfd68b5",
+  "prevId": "c71a9fad-5c56-4264-9c2d-e8d7c04febbe",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.api_tokens": {
+      "name": "api_tokens",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "token_prefix": {
+          "name": "token_prefix",
+          "type": "char(8)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "label": {
+          "name": "label",
+          "type": "varchar(80)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scope": {
+          "name": "scope",
+          "type": "varchar(16)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deployment_gen": {
+          "name": "deployment_gen",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by_display_name": {
+          "name": "created_by_display_name",
+          "type": "varchar(120)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_used_at": {
+          "name": "last_used_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_reason": {
+          "name": "revoked_reason",
+          "type": "varchar(32)",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_api_tokens_sort": {
+          "name": "idx_api_tokens_sort",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_api_tokens_creator": {
+          "name": "idx_api_tokens_creator",
+          "columns": [
+            {
+              "expression": "created_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_api_tokens_unrevoked_gen": {
+          "name": "idx_api_tokens_unrevoked_gen",
+          "columns": [
+            {
+              "expression": "deployment_gen",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"api_tokens\".\"revoked_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "api_tokens_created_by_user_id_user_profiles_id_fk": {
+          "name": "api_tokens_created_by_user_id_user_profiles_id_fk",
+          "tableFrom": "api_tokens",
+          "tableTo": "user_profiles",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "api_tokens_token_hash_unique": {
+          "name": "api_tokens_token_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "token_hash"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "api_tokens_token_hash_check": {
+          "name": "api_tokens_token_hash_check",
+          "value": "octet_length(\"api_tokens\".\"token_hash\") = 32"
+        },
+        "api_tokens_scope_check": {
+          "name": "api_tokens_scope_check",
+          "value": "\"api_tokens\".\"scope\" IN ('read', 'write', 'admin')"
+        },
+        "api_tokens_revoked_reason_check": {
+          "name": "api_tokens_revoked_reason_check",
+          "value": "\"api_tokens\".\"revoked_reason\" IS NULL OR \"api_tokens\".\"revoked_reason\" IN ('individual', 'revoke_all', 'deployment_kill_switch', 'cli_revoke_all')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.display_pairing_codes": {
+      "name": "display_pairing_codes",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "code_hash": {
+          "name": "code_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "poll_secret_hash": {
+          "name": "poll_secret_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "varchar(16)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "display_session_id": {
+          "name": "display_session_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "handoff_ciphertext": {
+          "name": "handoff_ciphertext",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "handoff_nonce": {
+          "name": "handoff_nonce",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "claimed_at": {
+          "name": "claimed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_display_pairing_codes_status_expires": {
+          "name": "idx_display_pairing_codes_status_expires",
+          "columns": [
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "display_pairing_codes_display_session_id_promotion_display_sessions_id_fk": {
+          "name": "display_pairing_codes_display_session_id_promotion_display_sessions_id_fk",
+          "tableFrom": "display_pairing_codes",
+          "tableTo": "promotion_display_sessions",
+          "columnsFrom": [
+            "display_session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "display_pairing_codes_code_hash_unique": {
+          "name": "display_pairing_codes_code_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "code_hash"
+          ]
+        },
+        "display_pairing_codes_poll_secret_hash_unique": {
+          "name": "display_pairing_codes_poll_secret_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "poll_secret_hash"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "display_pairing_codes_code_hash_check": {
+          "name": "display_pairing_codes_code_hash_check",
+          "value": "octet_length(\"display_pairing_codes\".\"code_hash\") = 32"
+        },
+        "display_pairing_codes_poll_secret_hash_check": {
+          "name": "display_pairing_codes_poll_secret_hash_check",
+          "value": "octet_length(\"display_pairing_codes\".\"poll_secret_hash\") = 32"
+        },
+        "display_pairing_codes_status_check": {
+          "name": "display_pairing_codes_status_check",
+          "value": "\"display_pairing_codes\".\"status\" IN ('pending', 'approved', 'claimed', 'expired')"
+        },
+        "display_pairing_codes_handoff_nonce_check": {
+          "name": "display_pairing_codes_handoff_nonce_check",
+          "value": "\"display_pairing_codes\".\"handoff_nonce\" IS NULL OR octet_length(\"display_pairing_codes\".\"handoff_nonce\") = 12"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.guest_access_policy": {
+      "name": "guest_access_policy",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "access_epoch": {
+          "name": "access_epoch",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "house_code_hash": {
+          "name": "house_code_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "house_code_ciphertext": {
+          "name": "house_code_ciphertext",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "house_code_nonce": {
+          "name": "house_code_nonce",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rotated_at": {
+          "name": "rotated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "rotated_by_actor_type": {
+          "name": "rotated_by_actor_type",
+          "type": "varchar(32)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rotated_by_actor_id": {
+          "name": "rotated_by_actor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rotated_by_label": {
+          "name": "rotated_by_label",
+          "type": "varchar(80)",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "guest_access_policy_id_check": {
+          "name": "guest_access_policy_id_check",
+          "value": "\"guest_access_policy\".\"id\" = 1"
+        },
+        "guest_access_policy_access_epoch_check": {
+          "name": "guest_access_policy_access_epoch_check",
+          "value": "\"guest_access_policy\".\"access_epoch\" >= 1"
+        },
+        "guest_access_policy_house_code_nonce_check": {
+          "name": "guest_access_policy_house_code_nonce_check",
+          "value": "octet_length(\"guest_access_policy\".\"house_code_nonce\") = 12"
+        },
+        "guest_access_policy_rotated_by_actor_type_check": {
+          "name": "guest_access_policy_rotated_by_actor_type_check",
+          "value": "\"guest_access_policy\".\"rotated_by_actor_type\" IN ('cohost_browser', 'api_token', 'bootstrap')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.idempotency_keys": {
+      "name": "idempotency_keys",
+      "schema": "",
+      "columns": {
+        "actor_key": {
+          "name": "actor_key",
+          "type": "varchar(128)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "varchar(128)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "method": {
+          "name": "method",
+          "type": "varchar(16)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "path": {
+          "name": "path",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "request_sha256": {
+          "name": "request_sha256",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status_code": {
+          "name": "status_code",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "response_body": {
+          "name": "response_body",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_idempotency_keys_expires_at": {
+          "name": "idx_idempotency_keys_expires_at",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "idempotency_keys_actor_key_idempotency_key_pk": {
+          "name": "idempotency_keys_actor_key_idempotency_key_pk",
+          "columns": [
+            "actor_key",
+            "idempotency_key"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "idempotency_keys_request_sha256_check": {
+          "name": "idempotency_keys_request_sha256_check",
+          "value": "octet_length(\"idempotency_keys\".\"request_sha256\") = 32"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.promotion_display_sessions": {
+      "name": "promotion_display_sessions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "label": {
+          "name": "label",
+          "type": "varchar(80)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "paired_by_actor_type": {
+          "name": "paired_by_actor_type",
+          "type": "varchar(32)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "paired_by_actor_id": {
+          "name": "paired_by_actor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "paired_by_label": {
+          "name": "paired_by_label",
+          "type": "varchar(80)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "last_check_in_at": {
+          "name": "last_check_in_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_reason": {
+          "name": "revoked_reason",
+          "type": "varchar(32)",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_promotion_display_sessions_sort": {
+          "name": "idx_promotion_display_sessions_sort",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_promotion_display_sessions_unrevoked": {
+          "name": "idx_promotion_display_sessions_unrevoked",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"promotion_display_sessions\".\"revoked_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "promotion_display_sessions_token_hash_unique": {
+          "name": "promotion_display_sessions_token_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "token_hash"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "promotion_display_sessions_token_hash_check": {
+          "name": "promotion_display_sessions_token_hash_check",
+          "value": "octet_length(\"promotion_display_sessions\".\"token_hash\") = 32"
+        },
+        "promotion_display_sessions_paired_by_actor_type_check": {
+          "name": "promotion_display_sessions_paired_by_actor_type_check",
+          "value": "\"promotion_display_sessions\".\"paired_by_actor_type\" IN ('cohost_browser', 'api_token')"
+        },
+        "promotion_display_sessions_revoked_reason_check": {
+          "name": "promotion_display_sessions_revoked_reason_check",
+          "value": "\"promotion_display_sessions\".\"revoked_reason\" IS NULL OR \"promotion_display_sessions\".\"revoked_reason\" IN ('individual', 'revoke_all')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.rate_limit_buckets": {
+      "name": "rate_limit_buckets",
+      "schema": "",
+      "columns": {
+        "bucket_key": {
+          "name": "bucket_key",
+          "type": "varchar(160)",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "count": {
+          "name": "count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "window_start": {
+          "name": "window_start",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "blocked_until": {
+          "name": "blocked_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_rate_limit_buckets_window_start": {
+          "name": "idx_rate_limit_buckets_window_start",
+          "columns": [
+            {
+              "expression": "window_start",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "rate_limit_buckets_count_check": {
+          "name": "rate_limit_buckets_count_check",
+          "value": "\"rate_limit_buckets\".\"count\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.user_profiles": {
+      "name": "user_profiles",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "google_sub": {
+          "name": "google_sub",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "varchar(120)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "verified_email": {
+          "name": "verified_email",
+          "type": "varchar(320)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "avatar_hash16": {
+          "name": "avatar_hash16",
+          "type": "char(16)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "user_profiles_google_sub_unique": {
+          "name": "user_profiles_google_sub_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "google_sub"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "user_profiles_avatar_hash16_check": {
+          "name": "user_profiles_avatar_hash16_check",
+          "value": "\"user_profiles\".\"avatar_hash16\" IS NULL OR \"user_profiles\".\"avatar_hash16\" ~ '^[0-9a-f]{16}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.user_sessions": {
+      "name": "user_sessions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "user_profile_id": {
+          "name": "user_profile_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deployment_gen": {
+          "name": "deployment_gen",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_seen_at": {
+          "name": "last_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_user_sessions_user_profile_id": {
+          "name": "idx_user_sessions_user_profile_id",
+          "columns": [
+            {
+              "expression": "user_profile_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_user_sessions_active_gen": {
+          "name": "idx_user_sessions_active_gen",
+          "columns": [
+            {
+              "expression": "deployment_gen",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"user_sessions\".\"revoked_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "user_sessions_user_profile_id_user_profiles_id_fk": {
+          "name": "user_sessions_user_profile_id_user_profiles_id_fk",
+          "tableFrom": "user_sessions",
+          "tableTo": "user_profiles",
+          "columnsFrom": [
+            "user_profile_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "user_sessions_token_hash_unique": {
+          "name": "user_sessions_token_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "token_hash"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "user_sessions_token_hash_check": {
+          "name": "user_sessions_token_hash_check",
+          "value": "octet_length(\"user_sessions\".\"token_hash\") = 32"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.media_deletion_outbox": {
+      "name": "media_deletion_outbox",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "object_key": {
+          "name": "object_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "next_retry_at": {
+          "name": "next_retry_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_media_deletion_outbox_next_retry_at": {
+          "name": "idx_media_deletion_outbox_next_retry_at",
+          "columns": [
+            {
+              "expression": "next_retry_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "media_deletion_outbox_object_key_unique": {
+          "name": "media_deletion_outbox_object_key_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "object_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "media_deletion_outbox_attempts_check": {
+          "name": "media_deletion_outbox_attempts_check",
+          "value": "\"media_deletion_outbox\".\"attempts\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.canonical_ingredients": {
+      "name": "canonical_ingredients",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "category": {
+          "name": "category",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "direct_in_stock": {
+          "name": "direct_in_stock",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "canonical_ingredients_name_lower_uniq": {
+          "name": "canonical_ingredients_name_lower_uniq",
+          "columns": [
+            {
+              "expression": "LOWER(BTRIM(\"name\"))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "canonical_ingredients_name_trgm_idx": {
+          "name": "canonical_ingredients_name_trgm_idx",
+          "columns": [
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "gin_trgm_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "canonical_ingredients_category_name_idx": {
+          "name": "canonical_ingredients_category_name_idx",
+          "columns": [
+            {
+              "expression": "category",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "canonical_ingredients_name_check": {
+          "name": "canonical_ingredients_name_check",
+          "value": "char_length(btrim(\"canonical_ingredients\".\"name\")) BETWEEN 1 AND 100"
+        },
+        "canonical_ingredients_category_check": {
+          "name": "canonical_ingredients_category_check",
+          "value": "\"canonical_ingredients\".\"category\" IN ('spirit', 'liqueur', 'fortified_wine', 'mixer', 'juice', 'syrup', 'bitters', 'garnish', 'other')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.cocktail_photos": {
+      "name": "cocktail_photos",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "cocktail_id": {
+          "name": "cocktail_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_hero": {
+          "name": "is_hero",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "display_order": {
+          "name": "display_order",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "alt_text": {
+          "name": "alt_text",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "mime_type": {
+          "name": "mime_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'image/webp'"
+        },
+        "thumb_width": {
+          "name": "thumb_width",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "thumb_height": {
+          "name": "thumb_height",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "thumb_byte_size": {
+          "name": "thumb_byte_size",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "detail_width": {
+          "name": "detail_width",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "detail_height": {
+          "name": "detail_height",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "detail_byte_size": {
+          "name": "detail_byte_size",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "display_width": {
+          "name": "display_width",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "display_height": {
+          "name": "display_height",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "display_byte_size": {
+          "name": "display_byte_size",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "cocktail_photos_one_hero_per_cocktail_uniq": {
+          "name": "cocktail_photos_one_hero_per_cocktail_uniq",
+          "columns": [
+            {
+              "expression": "cocktail_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"cocktail_photos\".\"is_hero\" = true",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "cocktail_photos_cocktail_order_tiebreak_idx": {
+          "name": "cocktail_photos_cocktail_order_tiebreak_idx",
+          "columns": [
+            {
+              "expression": "cocktail_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "display_order",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "cocktail_photos_cocktail_id_cocktails_id_fk": {
+          "name": "cocktail_photos_cocktail_id_cocktails_id_fk",
+          "tableFrom": "cocktail_photos",
+          "tableTo": "cocktails",
+          "columnsFrom": [
+            "cocktail_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "cocktail_photos_cocktail_display_order_uniq": {
+          "name": "cocktail_photos_cocktail_display_order_uniq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "cocktail_id",
+            "display_order"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "cocktail_photos_display_order_check": {
+          "name": "cocktail_photos_display_order_check",
+          "value": "\"cocktail_photos\".\"display_order\" >= 0"
+        },
+        "cocktail_photos_alt_text_check": {
+          "name": "cocktail_photos_alt_text_check",
+          "value": "\"cocktail_photos\".\"alt_text\" IS NULL OR char_length(btrim(\"cocktail_photos\".\"alt_text\")) BETWEEN 1 AND 200"
+        },
+        "cocktail_photos_mime_type_check": {
+          "name": "cocktail_photos_mime_type_check",
+          "value": "\"cocktail_photos\".\"mime_type\" = 'image/webp'"
+        },
+        "cocktail_photos_thumb_width_check": {
+          "name": "cocktail_photos_thumb_width_check",
+          "value": "\"cocktail_photos\".\"thumb_width\" > 0 AND \"cocktail_photos\".\"thumb_width\" <= 640"
+        },
+        "cocktail_photos_thumb_height_check": {
+          "name": "cocktail_photos_thumb_height_check",
+          "value": "\"cocktail_photos\".\"thumb_height\" > 0 AND \"cocktail_photos\".\"thumb_height\" <= 640"
+        },
+        "cocktail_photos_thumb_byte_size_check": {
+          "name": "cocktail_photos_thumb_byte_size_check",
+          "value": "\"cocktail_photos\".\"thumb_byte_size\" > 0"
+        },
+        "cocktail_photos_detail_width_check": {
+          "name": "cocktail_photos_detail_width_check",
+          "value": "\"cocktail_photos\".\"detail_width\" > 0 AND \"cocktail_photos\".\"detail_width\" <= 1200"
+        },
+        "cocktail_photos_detail_height_check": {
+          "name": "cocktail_photos_detail_height_check",
+          "value": "\"cocktail_photos\".\"detail_height\" > 0 AND \"cocktail_photos\".\"detail_height\" <= 1200"
+        },
+        "cocktail_photos_detail_byte_size_check": {
+          "name": "cocktail_photos_detail_byte_size_check",
+          "value": "\"cocktail_photos\".\"detail_byte_size\" > 0"
+        },
+        "cocktail_photos_display_width_check": {
+          "name": "cocktail_photos_display_width_check",
+          "value": "\"cocktail_photos\".\"display_width\" > 0 AND \"cocktail_photos\".\"display_width\" <= 2048"
+        },
+        "cocktail_photos_display_height_check": {
+          "name": "cocktail_photos_display_height_check",
+          "value": "\"cocktail_photos\".\"display_height\" > 0 AND \"cocktail_photos\".\"display_height\" <= 2048"
+        },
+        "cocktail_photos_display_byte_size_check": {
+          "name": "cocktail_photos_display_byte_size_check",
+          "value": "\"cocktail_photos\".\"display_byte_size\" > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.cocktails": {
+      "name": "cocktails",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "preparation_steps": {
+          "name": "preparation_steps",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "preparation_notes": {
+          "name": "preparation_notes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "attribution": {
+          "name": "attribution",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "base_spirit": {
+          "name": "base_spirit",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "flavor_profiles": {
+          "name": "flavor_profiles",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
+        "tags": {
+          "name": "tags",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "cocktails_name_lower_uniq": {
+          "name": "cocktails_name_lower_uniq",
+          "columns": [
+            {
+              "expression": "LOWER(BTRIM(\"name\"))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "cocktails_name_trgm_idx": {
+          "name": "cocktails_name_trgm_idx",
+          "columns": [
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "gin_trgm_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "cocktails_description_trgm_idx": {
+          "name": "cocktails_description_trgm_idx",
+          "columns": [
+            {
+              "expression": "description",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "gin_trgm_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "cocktails_attribution_trgm_idx": {
+          "name": "cocktails_attribution_trgm_idx",
+          "columns": [
+            {
+              "expression": "attribution",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "gin_trgm_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "cocktails_flavor_profiles_gin_idx": {
+          "name": "cocktails_flavor_profiles_gin_idx",
+          "columns": [
+            {
+              "expression": "flavor_profiles",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "cocktails_tags_gin_idx": {
+          "name": "cocktails_tags_gin_idx",
+          "columns": [
+            {
+              "expression": "tags",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "cocktails_base_spirit_idx": {
+          "name": "cocktails_base_spirit_idx",
+          "columns": [
+            {
+              "expression": "base_spirit",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "cocktails_name_check": {
+          "name": "cocktails_name_check",
+          "value": "char_length(btrim(\"cocktails\".\"name\")) BETWEEN 1 AND 120"
+        },
+        "cocktails_description_check": {
+          "name": "cocktails_description_check",
+          "value": "\"cocktails\".\"description\" IS NULL OR char_length(btrim(\"cocktails\".\"description\")) BETWEEN 1 AND 500"
+        },
+        "cocktails_preparation_steps_check": {
+          "name": "cocktails_preparation_steps_check",
+          "value": "cardinality(\"cocktails\".\"preparation_steps\") BETWEEN 1 AND 30"
+        },
+        "cocktails_preparation_notes_check": {
+          "name": "cocktails_preparation_notes_check",
+          "value": "\"cocktails\".\"preparation_notes\" IS NULL OR char_length(btrim(\"cocktails\".\"preparation_notes\")) BETWEEN 1 AND 1000"
+        },
+        "cocktails_attribution_check": {
+          "name": "cocktails_attribution_check",
+          "value": "\"cocktails\".\"attribution\" IS NULL OR char_length(btrim(\"cocktails\".\"attribution\")) BETWEEN 1 AND 200"
+        },
+        "cocktails_base_spirit_check": {
+          "name": "cocktails_base_spirit_check",
+          "value": "\"cocktails\".\"base_spirit\" IS NULL OR (char_length(\"cocktails\".\"base_spirit\") BETWEEN 1 AND 50 AND \"cocktails\".\"base_spirit\" = LOWER(BTRIM(\"cocktails\".\"base_spirit\")))"
+        },
+        "cocktails_flavor_profiles_check": {
+          "name": "cocktails_flavor_profiles_check",
+          "value": "cardinality(\"cocktails\".\"flavor_profiles\") <= 10"
+        },
+        "cocktails_tags_check": {
+          "name": "cocktails_tags_check",
+          "value": "cardinality(\"cocktails\".\"tags\") <= 15"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.recipe_items": {
+      "name": "recipe_items",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "cocktail_id": {
+          "name": "cocktail_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ingredient_id": {
+          "name": "ingredient_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pinned_bottle_id": {
+          "name": "pinned_bottle_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "quantity": {
+          "name": "quantity",
+          "type": "numeric(8, 3)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "unit": {
+          "name": "unit",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "preparation_note": {
+          "name": "preparation_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "is_required": {
+          "name": "is_required",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "display_order": {
+          "name": "display_order",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "recipe_items_cocktail_order_idx": {
+          "name": "recipe_items_cocktail_order_idx",
+          "columns": [
+            {
+              "expression": "cocktail_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "display_order",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "recipe_items_ingredient_id_idx": {
+          "name": "recipe_items_ingredient_id_idx",
+          "columns": [
+            {
+              "expression": "ingredient_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "recipe_items_pinned_bottle_id_idx": {
+          "name": "recipe_items_pinned_bottle_id_idx",
+          "columns": [
+            {
+              "expression": "pinned_bottle_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"recipe_items\".\"pinned_bottle_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "recipe_items_cocktail_id_cocktails_id_fk": {
+          "name": "recipe_items_cocktail_id_cocktails_id_fk",
+          "tableFrom": "recipe_items",
+          "tableTo": "cocktails",
+          "columnsFrom": [
+            "cocktail_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "recipe_items_ingredient_id_fkey": {
+          "name": "recipe_items_ingredient_id_fkey",
+          "tableFrom": "recipe_items",
+          "tableTo": "canonical_ingredients",
+          "columnsFrom": [
+            "ingredient_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "recipe_items_pinned_bottle_fk": {
+          "name": "recipe_items_pinned_bottle_fk",
+          "tableFrom": "recipe_items",
+          "tableTo": "stocked_bottles",
+          "columnsFrom": [
+            "pinned_bottle_id",
+            "ingredient_id"
+          ],
+          "columnsTo": [
+            "id",
+            "ingredient_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "recipe_items_unit_check": {
+          "name": "recipe_items_unit_check",
+          "value": "char_length(btrim(\"recipe_items\".\"unit\")) BETWEEN 1 AND 32"
+        },
+        "recipe_items_preparation_note_check": {
+          "name": "recipe_items_preparation_note_check",
+          "value": "\"recipe_items\".\"preparation_note\" IS NULL OR char_length(btrim(\"recipe_items\".\"preparation_note\")) BETWEEN 1 AND 150"
+        },
+        "recipe_items_display_order_check": {
+          "name": "recipe_items_display_order_check",
+          "value": "\"recipe_items\".\"display_order\" >= 0"
+        },
+        "recipe_items_quantity_unit_chk": {
+          "name": "recipe_items_quantity_unit_chk",
+          "value": "(\"recipe_items\".\"quantity\" IS NOT NULL AND \"recipe_items\".\"quantity\" > 0) OR (\"recipe_items\".\"quantity\" IS NULL AND LOWER(BTRIM(\"recipe_items\".\"unit\")) IN ('top', 'rinse', 'to taste', 'garnish'))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.stocked_bottles": {
+      "name": "stocked_bottles",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "ingredient_id": {
+          "name": "ingredient_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "brand_name": {
+          "name": "brand_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "in_stock": {
+          "name": "in_stock",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "note": {
+          "name": "note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "stocked_bottles_ingredient_brand_lower_uniq": {
+          "name": "stocked_bottles_ingredient_brand_lower_uniq",
+          "columns": [
+            {
+              "expression": "ingredient_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "LOWER(BTRIM(\"brand_name\"))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "stocked_bottles_brand_name_trgm_idx": {
+          "name": "stocked_bottles_brand_name_trgm_idx",
+          "columns": [
+            {
+              "expression": "brand_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "gin_trgm_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "stocked_bottles_note_trgm_idx": {
+          "name": "stocked_bottles_note_trgm_idx",
+          "columns": [
+            {
+              "expression": "note",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "gin_trgm_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "stocked_bottles_ingredient_in_stock_idx": {
+          "name": "stocked_bottles_ingredient_in_stock_idx",
+          "columns": [
+            {
+              "expression": "ingredient_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "in_stock",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "stocked_bottles_ingredient_id_canonical_ingredients_id_fk": {
+          "name": "stocked_bottles_ingredient_id_canonical_ingredients_id_fk",
+          "tableFrom": "stocked_bottles",
+          "tableTo": "canonical_ingredients",
+          "columnsFrom": [
+            "ingredient_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "stocked_bottles_id_ingredient_id_uniq": {
+          "name": "stocked_bottles_id_ingredient_id_uniq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "ingredient_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "stocked_bottles_brand_name_check": {
+          "name": "stocked_bottles_brand_name_check",
+          "value": "char_length(btrim(\"stocked_bottles\".\"brand_name\")) BETWEEN 1 AND 120"
+        },
+        "stocked_bottles_note_check": {
+          "name": "stocked_bottles_note_check",
+          "value": "\"stocked_bottles\".\"note\" IS NULL OR char_length(btrim(\"stocked_bottles\".\"note\")) BETWEEN 1 AND 200"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.review_hides": {
+      "name": "review_hides",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "cocktail_id": {
+          "name": "cocktail_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "author_user_id": {
+          "name": "author_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hidden_at": {
+          "name": "hidden_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "hidden_by_actor_type": {
+          "name": "hidden_by_actor_type",
+          "type": "varchar(16)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hidden_by_user_id": {
+          "name": "hidden_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hidden_by_api_token_id": {
+          "name": "hidden_by_api_token_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_review_hides_author": {
+          "name": "idx_review_hides_author",
+          "columns": [
+            {
+              "expression": "author_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_review_hides_hidden_at": {
+          "name": "idx_review_hides_hidden_at",
+          "columns": [
+            {
+              "expression": "hidden_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "review_hides_cocktail_id_fkey": {
+          "name": "review_hides_cocktail_id_fkey",
+          "tableFrom": "review_hides",
+          "tableTo": "cocktails",
+          "columnsFrom": [
+            "cocktail_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "review_hides_author_user_id_fkey": {
+          "name": "review_hides_author_user_id_fkey",
+          "tableFrom": "review_hides",
+          "tableTo": "user_profiles",
+          "columnsFrom": [
+            "author_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "review_hides_hidden_by_user_id_fkey": {
+          "name": "review_hides_hidden_by_user_id_fkey",
+          "tableFrom": "review_hides",
+          "tableTo": "user_profiles",
+          "columnsFrom": [
+            "hidden_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "review_hides_hidden_by_api_token_id_fkey": {
+          "name": "review_hides_hidden_by_api_token_id_fkey",
+          "tableFrom": "review_hides",
+          "tableTo": "api_tokens",
+          "columnsFrom": [
+            "hidden_by_api_token_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "uq_review_hides_cocktail_author": {
+          "name": "uq_review_hides_cocktail_author",
+          "nullsNotDistinct": false,
+          "columns": [
+            "cocktail_id",
+            "author_user_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "chk_review_hides_actor_type": {
+          "name": "chk_review_hides_actor_type",
+          "value": "\"review_hides\".\"hidden_by_actor_type\" IN ('cohost', 'api_token')"
+        },
+        "chk_review_hides_moderator_attribution": {
+          "name": "chk_review_hides_moderator_attribution",
+          "value": "(\"review_hides\".\"hidden_by_actor_type\" = 'cohost' AND \"review_hides\".\"hidden_by_api_token_id\" IS NULL) OR (\"review_hides\".\"hidden_by_actor_type\" = 'api_token' AND \"review_hides\".\"hidden_by_user_id\" IS NULL)"
+        },
+        "chk_review_hides_reason_length": {
+          "name": "chk_review_hides_reason_length",
+          "value": "\"review_hides\".\"reason\" IS NULL OR char_length(\"review_hides\".\"reason\") BETWEEN 1 AND 250"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.reviews": {
+      "name": "reviews",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "cocktail_id": {
+          "name": "cocktail_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "author_user_id": {
+          "name": "author_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rating_half_stars": {
+          "name": "rating_half_stars",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "comment": {
+          "name": "comment",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "visibility": {
+          "name": "visibility",
+          "type": "varchar(16)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'visible'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_reviews_cocktail_visible": {
+          "name": "idx_reviews_cocktail_visible",
+          "columns": [
+            {
+              "expression": "cocktail_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"reviews\".\"visibility\" = 'visible'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_reviews_moderation_queue": {
+          "name": "idx_reviews_moderation_queue",
+          "columns": [
+            {
+              "expression": "visibility",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_reviews_author": {
+          "name": "idx_reviews_author",
+          "columns": [
+            {
+              "expression": "author_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "reviews_cocktail_id_fkey": {
+          "name": "reviews_cocktail_id_fkey",
+          "tableFrom": "reviews",
+          "tableTo": "cocktails",
+          "columnsFrom": [
+            "cocktail_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "reviews_author_user_id_fkey": {
+          "name": "reviews_author_user_id_fkey",
+          "tableFrom": "reviews",
+          "tableTo": "user_profiles",
+          "columnsFrom": [
+            "author_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "uq_reviews_cocktail_author": {
+          "name": "uq_reviews_cocktail_author",
+          "nullsNotDistinct": false,
+          "columns": [
+            "cocktail_id",
+            "author_user_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "chk_reviews_rating_half_stars": {
+          "name": "chk_reviews_rating_half_stars",
+          "value": "\"reviews\".\"rating_half_stars\" BETWEEN 2 AND 10"
+        },
+        "chk_reviews_comment_length": {
+          "name": "chk_reviews_comment_length",
+          "value": "\"reviews\".\"comment\" IS NULL OR char_length(\"reviews\".\"comment\") BETWEEN 1 AND 1000"
+        },
+        "chk_reviews_visibility": {
+          "name": "chk_reviews_visibility",
+          "value": "\"reviews\".\"visibility\" IN ('visible', 'hidden')"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}
