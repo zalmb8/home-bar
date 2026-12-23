@@ -1,0 +1,160 @@
+// VER-001 T11 and T12.
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
+
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import {
+  InvalidMediaKeyError,
+  LocalFsMediaBlobStore,
+  R2MediaBlobStore,
+  type MediaBlobListItem,
+} from "@/lib/media/blob-store";
+
+const UUID_A = "0198f000-0000-7000-8000-000000000001";
+const UUID_B = "0198f000-0000-7000-8000-000000000002";
+const COCKTAIL_KEY = `cocktails/${UUID_A}/${UUID_B}/thumb.webp`;
+const AVATAR_KEY = `avatars/${UUID_A}/0123456789abcdef.webp`;
+const contentType = "image/webp";
+const INVALID_KEYS = ["../x", "/etc/passwd", `cocktails/${UUID_A}/../thumb.webp`, COCKTAIL_KEY.replace(".webp", ".png")];
+
+async function read(stream: Readable): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
+async function list(items: AsyncIterable<MediaBlobListItem>): Promise<MediaBlobListItem[]> {
+  const result: MediaBlobListItem[] = [];
+  for await (const item of items) result.push(item);
+  return result;
+}
+
+let root: string;
+beforeAll(async () => {
+  root = await mkdtemp(path.join(tmpdir(), "ver001-blob-"));
+});
+afterAll(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+describe("T11: LocalFsMediaBlobStore round-trip", () => {
+  it("puts, reads, lists and idempotently deletes", async () => {
+    const store = new LocalFsMediaBlobStore({ localMediaDir: path.join(root, "media") });
+    const cocktail = Buffer.from("RIFF-cocktail-bytes\x00\x01\x02");
+    const avatar = Buffer.from("RIFF-avatar");
+    const before = Date.now();
+    await store.put({ key: COCKTAIL_KEY, body: cocktail, contentType });
+    await store.put({ key: AVATAR_KEY, body: Readable.from([avatar]), contentType });
+
+    const found = await store.getStream(COCKTAIL_KEY);
+    expect(found?.contentLength).toBe(cocktail.length);
+    expect(found?.contentType).toBe(contentType);
+    expect((await read(found!.stream)).equals(cocktail)).toBe(true);
+    expect((await read((await store.getStream(AVATAR_KEY))!.stream)).equals(avatar)).toBe(true);
+
+    const listed = await list(store.listPrefix("cocktails/"));
+    expect(listed.map((item) => item.key)).toEqual([COCKTAIL_KEY]);
+    expect(listed[0]!.sizeBytes).toBe(cocktail.length);
+    expect(listed[0]!.lastModified.getTime()).toBeGreaterThan(before - 5_000);
+    expect(listed[0]!.lastModified.getTime()).toBeLessThan(Date.now() + 5_000);
+
+    for (const dir of ["media", "media/cocktails", `media/cocktails/${UUID_A}/${UUID_B}`]) {
+      expect((await stat(path.join(root, dir))).mode & 0o777, dir).toBe(0o700);
+    }
+
+    await store.delete(COCKTAIL_KEY);
+    expect(await store.getStream(COCKTAIL_KEY)).toBeNull();
+    await expect(store.delete(COCKTAIL_KEY)).resolves.toBeUndefined();
+  });
+
+  it("yields nothing for a prefix with no objects", async () => {
+    const store = new LocalFsMediaBlobStore({ localMediaDir: path.join(root, "empty") });
+    expect(await list(store.listPrefix("cocktails/"))).toHaveLength(0);
+  });
+
+  it("rejects an already consumed Readable instead of storing an empty object", async () => {
+    const store = new LocalFsMediaBlobStore({ localMediaDir: path.join(root, "consumed") });
+    const body = Readable.from([Buffer.from("x")]);
+    await read(body);
+    await expect(store.put({ key: COCKTAIL_KEY, body, contentType })).rejects.toThrow(/consumed/);
+    expect(await store.getStream(COCKTAIL_KEY)).toBeNull();
+  });
+});
+
+describe("T12: key safety and mocked R2 behavior", () => {
+  const send = vi.fn();
+  const r2 = new R2MediaBlobStore({
+    bucket: "bucket",
+    endpoint: "https://r2.example.test",
+    accessKeyId: "id",
+    secretAccessKey: "secret",
+    client: { send } as unknown as S3Client,
+  });
+
+  it.each(INVALID_KEYS)("rejects %s in both adapters and destroys the source stream", async (key) => {
+    send.mockReset();
+    for (const store of [new LocalFsMediaBlobStore({ localMediaDir: root }), r2]) {
+      const body = Readable.from([Buffer.from("x")]);
+      await expect(store.put({ key, body, contentType })).rejects.toBeInstanceOf(InvalidMediaKeyError);
+      expect(body.destroyed).toBe(true);
+      await expect(store.getStream(key)).rejects.toBeInstanceOf(InvalidMediaKeyError);
+      await expect(store.delete(key)).rejects.toBeInstanceOf(InvalidMediaKeyError);
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("puts without any ACL", async () => {
+    send.mockReset().mockResolvedValue({});
+    await r2.put({ key: COCKTAIL_KEY, body: Buffer.from("x"), contentType });
+    const command = send.mock.calls[0]![0] as PutObjectCommand;
+    expect(command).toBeInstanceOf(PutObjectCommand);
+    expect(command.input).toMatchObject({ Bucket: "bucket", Key: COCKTAIL_KEY, ContentType: contentType });
+    expect(command.input).not.toHaveProperty("ACL");
+  });
+
+  const s3Error = (name: string) => Object.assign(new Error(name), { name, $metadata: { httpStatusCode: 404 } });
+
+  it("treats NoSuchKey as absent on get and as success on delete", async () => {
+    send.mockReset().mockRejectedValue(s3Error("NoSuchKey"));
+    expect(await r2.getStream(COCKTAIL_KEY)).toBeNull();
+    await expect(r2.delete(COCKTAIL_KEY)).resolves.toBeUndefined();
+    expect(send.mock.calls[0]![0]).toBeInstanceOf(GetObjectCommand);
+    expect(send.mock.calls[1]![0]).toBeInstanceOf(DeleteObjectCommand);
+  });
+
+  it("rethrows NoSuchBucket", async () => {
+    send.mockReset().mockRejectedValue(s3Error("NoSuchBucket"));
+    await expect(r2.getStream(COCKTAIL_KEY)).rejects.toThrow("NoSuchBucket");
+    await expect(r2.delete(COCKTAIL_KEY)).rejects.toThrow("NoSuchBucket");
+  });
+
+  it("follows NextContinuationToken across two pages", async () => {
+    const lastModified = new Date("2026-01-01T00:00:00Z");
+    const second = COCKTAIL_KEY.replace("thumb", "detail");
+    send
+      .mockReset()
+      .mockResolvedValueOnce({
+        Contents: [{ Key: COCKTAIL_KEY, LastModified: lastModified, Size: 1 }],
+        IsTruncated: true,
+        NextContinuationToken: "page-2",
+      })
+      .mockResolvedValueOnce({ Contents: [{ Key: second, LastModified: lastModified, Size: 2 }], IsTruncated: false });
+    expect(await list(r2.listPrefix("cocktails/"))).toEqual([
+      { key: COCKTAIL_KEY, lastModified, sizeBytes: 1 },
+      { key: second, lastModified, sizeBytes: 2 },
+    ]);
+    const commands = send.mock.calls.map(([command]) => command as ListObjectsV2Command);
+    expect(commands.map((command) => command.input.ContinuationToken)).toEqual([undefined, "page-2"]);
+    expect(commands.every((command) => command instanceof ListObjectsV2Command)).toBe(true);
+  });
+});
