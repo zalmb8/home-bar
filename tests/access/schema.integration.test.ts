@@ -146,6 +146,8 @@ describe("T1: access and identity migration", () => {
     expect(found!.tokenHash.equals(token)).toBe(true);
 
     await db.insert(schema.guestAccessPolicy).values(policy());
+    const displays = await db.insert(schema.promotionDisplaySessions).values(display()).returning();
+    expect(displays).toHaveLength(1);
     await db.insert(schema.displayPairingCodes).values(pairing({ handoffNonce: randomBytes(12) }));
     await db.insert(schema.apiTokens).values(apiToken({ createdByUserId: user!.id }));
     await db.insert(schema.rateLimitBuckets).values(bucket(0));
