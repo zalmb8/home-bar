@@ -128,7 +128,9 @@ export class UnsupportedMediaTypeError extends AppError {
   }
 }
 
-const retryAfterValue = (seconds: number) => String(Math.max(1, Math.ceil(seconds)));
+/** A whole number of seconds, at least 1, or undefined for NaN and the infinities. */
+const retryAfterInteger = (seconds: number | undefined): number | undefined =>
+  Number.isFinite(seconds) ? Math.max(1, Math.ceil(seconds as number)) : undefined;
 
 export class ServiceUnavailableError extends AppError {
   constructor(
@@ -136,15 +138,13 @@ export class ServiceUnavailableError extends AppError {
     retryAfterSeconds?: number,
     details?: ErrorDetails,
   ) {
+    const retryAfter = retryAfterInteger(retryAfterSeconds);
     super({
       status: 503,
       code: "SERVICE_UNAVAILABLE",
       message,
       details,
-      headers:
-        retryAfterSeconds === undefined
-          ? undefined
-          : { "Retry-After": retryAfterValue(retryAfterSeconds) },
+      headers: retryAfter === undefined ? undefined : { "Retry-After": String(retryAfter) },
     });
   }
 }
@@ -206,13 +206,15 @@ export function rateLimited(
   bucket: string,
   headers?: HeadersInit,
 ): AppError {
+  // One value for both the header and the body, so clients cannot see them disagree.
+  const retryAfter = retryAfterInteger(retryAfterSeconds) ?? 1;
   const merged = new Headers(headers);
-  if (!merged.has("Retry-After")) merged.set("Retry-After", retryAfterValue(retryAfterSeconds));
+  merged.set("Retry-After", String(retryAfter));
   return new AppError({
     status: 429,
     code: "RATE_LIMITED",
     message: "Too many requests. Please retry later.",
-    details: { retryAfterSeconds, bucket },
+    details: { retryAfterSeconds: retryAfter, bucket },
     headers: merged,
   });
 }
@@ -292,7 +294,15 @@ export function toErrorResponse(
       details: appError.details,
     },
   };
-  return new Response(JSON.stringify(body), { status: appError.status, headers });
+  let json: string;
+  try {
+    json = JSON.stringify(body);
+  } catch (serializationError) {
+    // Unserializable details (BigInt, cycle). internalError() has none, so this cannot recurse.
+    logUnexpected(serializationError, requestId);
+    return toErrorResponse(internalError(), requestId, extraHeaders);
+  }
+  return new Response(json, { status: appError.status, headers });
 }
 
 export function getRequestId(req: Request): string {

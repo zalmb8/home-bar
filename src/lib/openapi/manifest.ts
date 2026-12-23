@@ -9,8 +9,10 @@ let registered = false;
  */
 export function registerApiRoutes(): void {
   if (registered) return;
+  // Append openApiRegistry.registerPath(...) calls here.
+
+  // Set last, so a registration that throws is retried instead of being latched as done.
   registered = true;
-  // Append openApiRegistry.registerPath(...) calls below.
 }
 
 export function buildOpenApiDocument() {

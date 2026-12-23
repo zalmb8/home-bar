@@ -28,8 +28,8 @@ export function shouldUseSecureCookies(env: CookieEnv): boolean {
 }
 
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-// Printable ASCII without ";": no control characters and no attribute injection.
-const COOKIE_VALUE = /^[\x20-\x3a\x3c-\x7e]*$/;
+// Printable ASCII without space or ";". Spaces would be trimmed away when parsed back.
+const COOKIE_VALUE = /^[\x21-\x3a\x3c-\x7e]*$/;
 
 function buildCookie(name: string, value: string, attributes: string, env: CookieEnv): string {
   const secure = shouldUseSecureCookies(env) ? "; Secure" : "";

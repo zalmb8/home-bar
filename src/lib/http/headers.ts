@@ -10,7 +10,7 @@ export function applyRateLimitHeaders(headers: Headers, meta: RateLimitHeaderMet
   headers.set("X-RateLimit-Remaining", String(Math.max(0, meta.remaining)));
   // Rounded up so a client never retries before the window has reset.
   headers.set("X-RateLimit-Reset", String(Math.ceil(meta.resetUnixSeconds)));
-  if (meta.retryAfterSeconds !== undefined) {
+  if (meta.retryAfterSeconds !== undefined && Number.isFinite(meta.retryAfterSeconds)) {
     headers.set("Retry-After", String(Math.max(1, Math.ceil(meta.retryAfterSeconds))));
   }
 }
