@@ -1,14 +1,31 @@
-// VER-002 T1 (STR-006): the real migrations on a fresh PostgreSQL 16 database.
-import { randomBytes, randomUUID } from "node:crypto";
+// VER-002 T1 (STR-006) and T2, T3 and startup hooks (STR-007) on a fresh, migrated PostgreSQL 16 database.
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/db/schema";
+import { resetEnvForTest } from "@/env";
+import { bootstrapGuestAccessPolicy, reconcileApiTokenGeneration } from "@/modules/access/bootstrap";
+import { decryptHouseCode, verifyHouseCode } from "@/modules/access/crypto";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+
+// Passes through to the real function; the spy proves how the code generator draws.
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return { ...actual, randomInt: vi.fn(actual.randomInt) };
+});
+
+const ENV = {
+  APP_ENV: "test",
+  APP_ORIGIN: "http://127.0.0.1:3000",
+  APP_SIGNING_SECRET: "11".repeat(32),
+  GOOGLE_CLIENT_ID: "test-client",
+  GOOGLE_CLIENT_SECRET: "test-secret",
+};
 
 const ACCESS_TABLES = [
   "api_tokens",
@@ -249,4 +266,181 @@ describe("T1: access and identity migration", () => {
     const [kept] = await db.select().from(schema.displayPairingCodes).where(eq(schema.displayPairingCodes.id, code.id));
     expect(kept).toMatchObject({ displaySessionId: null });
   });
+});
+
+/** Captures console output and returns it with the lines that were written. */
+async function captureLogs<T>(work: () => Promise<T>): Promise<{ result: T; logs: string }> {
+  const lines: string[] = [];
+  const spies = (["log", "info", "warn", "error", "debug"] as const).map((method) =>
+    vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void lines.push(args.join(" "))),
+  );
+  try {
+    return { result: await work(), logs: lines.join("\n") };
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+const readPolicy = async () => {
+  const rows = await db.select().from(schema.guestAccessPolicy);
+  expect(rows).toHaveLength(1);
+  return rows[0]!;
+};
+
+function secretsOf(row: schema.GuestAccessPolicyRow): string[] {
+  const code = decryptHouseCode(row.houseCodeCiphertext, row.houseCodeNonce);
+  const bytes = [row.houseCodeCiphertext, row.houseCodeNonce];
+  return [code, row.houseCodeHash, ...bytes.flatMap((b) => [b.toString("hex"), b.toString("base64")])];
+}
+
+describe("T2: GuestAccessPolicy bootstrap", () => {
+  beforeAll(async () => {
+    for (const [name, value] of Object.entries({ ...ENV, DATABASE_URL: database.url })) vi.stubEnv(name, value);
+    resetEnvForTest();
+    await db.delete(schema.guestAccessPolicy);
+  });
+
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    resetEnvForTest();
+  });
+
+  it("seeds exactly one row under concurrent calls and logs no secret", async () => {
+    vi.mocked(randomInt).mockClear();
+    const { result, logs } = await captureLogs(() =>
+      Promise.all([bootstrapGuestAccessPolicy(db), bootstrapGuestAccessPolicy(db)]),
+    );
+
+    expect(result.map((r) => r.bootstrapped).sort()).toEqual([false, true]);
+    expect(result.map((r) => r.accessEpoch)).toEqual([1, 1]);
+    const row = await readPolicy();
+    expect(row).toMatchObject({
+      id: 1,
+      accessEpoch: 1,
+      rotatedByActorType: "bootstrap",
+      rotatedByActorId: null,
+      rotatedByLabel: "System Bootstrap",
+    });
+    const code = decryptHouseCode(row.houseCodeCiphertext, row.houseCodeNonce);
+    expect(code).toMatch(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/);
+    await expect(verifyHouseCode(code, row.houseCodeHash)).resolves.toBe(true);
+    // Eight draws per call, each over the whole 31-character alphabet.
+    expect(vi.mocked(randomInt).mock.calls).toEqual(Array.from({ length: 16 }, () => [31]));
+    expect(logs).toBe('{"event":"guest_access_policy_bootstrapped","accessEpoch":1}');
+    for (const secret of secretsOf(row)) expect(logs).not.toContain(secret);
+  });
+
+  it("is a no-op on a later call", async () => {
+    const before = await readPolicy();
+    const { result, logs } = await captureLogs(() => bootstrapGuestAccessPolicy(db));
+    expect(result).toEqual({ bootstrapped: false, accessEpoch: 1 });
+    expect(logs).toBe("");
+    expect(await readPolicy()).toEqual(before);
+  });
+});
+
+describe("T3: API_TOKEN_GENERATION reconciliation", () => {
+  it("revokes old-generation tokens, expired ones included, and nothing else", async () => {
+    await db.delete(schema.apiTokens);
+    const active = apiToken();
+    const expired = apiToken({ expiresAt: new Date(Date.now() - 60_000) });
+    const current = apiToken({ deploymentGen: "2" });
+    const earlier = new Date("2026-01-01T00:00:00Z");
+    const alreadyRevoked = apiToken({ revokedAt: earlier, revokedReason: "individual" });
+    await db.insert(schema.apiTokens).values([active, expired, current, alreadyRevoked]);
+
+    const now = new Date("2026-02-01T00:00:00Z");
+    const { result, logs } = await captureLogs(() => reconcileApiTokenGeneration(db, "2", now));
+
+    expect(result).toEqual({ revokedCount: 2 });
+    const rows = new Map((await db.select().from(schema.apiTokens)).map((row) => [row.id, row]));
+    for (const { id } of [active, expired]) {
+      expect(rows.get(id)).toMatchObject({ revokedAt: now, revokedReason: "deployment_kill_switch" });
+    }
+    expect(rows.get(current.id)).toMatchObject({ revokedAt: null, revokedReason: null });
+    expect(rows.get(alreadyRevoked.id)).toMatchObject({ revokedAt: earlier, revokedReason: "individual" });
+    expect(logs).toBe('{"event":"api_token_generation_reconciled","revokedCount":2}');
+  });
+});
+
+describe("startup hooks", () => {
+  const signals = ["SIGTERM", "SIGINT"] as const;
+
+  /** Runs register() in a fresh module graph, then undoes its process-wide side effects. */
+  async function boot(url: string) {
+    const saved = signals.map((signal) => [signal, process.rawListeners(signal)] as const);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const env = { ...ENV, DATABASE_URL: url, NEXT_RUNTIME: "nodejs", SKIP_STARTUP_CHECKS: "true" };
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    vi.resetModules();
+    try {
+      const { register } = await import("@/instrumentation");
+      const { logs } = await captureLogs(register);
+      const { closeDb } = await import("@/db");
+      await closeDb();
+      return { logs, exitCodes: exit.mock.calls.map(([code]) => code) };
+    } finally {
+      for (const [signal, listeners] of saved) {
+        process.removeAllListeners(signal);
+        for (const listener of listeners) process.on(signal, listener as NodeJS.SignalsListener);
+      }
+      exit.mockRestore();
+      vi.unstubAllEnvs();
+      resetEnvForTest();
+    }
+  }
+
+  async function migratedDb(prefix: string): Promise<EphemeralDb> {
+    const created = await createEphemeralDb(prefix);
+    const client = new pg.Pool({ connectionString: created.url, max: 1 });
+    try {
+      await migrate(drizzle(client), { migrationsFolder: "./drizzle" });
+    } finally {
+      await client.end();
+    }
+    return created;
+  }
+
+  it("runs bootstrap, then reconciliation", async () => {
+    const target = await migratedDb("ver002_boot");
+    try {
+      const { logs, exitCodes } = await boot(target.url);
+      expect(exitCodes).toEqual([]);
+      expect(logs.split("\n")).toEqual([
+        '{"event":"guest_access_policy_bootstrapped","accessEpoch":1}',
+        '{"event":"api_token_generation_reconciled","revokedCount":0}',
+      ]);
+    } finally {
+      await target.drop();
+    }
+  }, 60_000);
+
+  it("aborts boot when bootstrap fails", async () => {
+    const unmigrated = await createEphemeralDb("ver002_boot_fail");
+    try {
+      const { logs, exitCodes } = await boot(unmigrated.url);
+      expect(exitCodes).toEqual([1]);
+      expect(logs).toContain('[startup] hook "guest-access-policy-bootstrap" failed');
+      expect(logs).not.toMatch(/postgres(ql)?:\/\/|insert into/i);
+    } finally {
+      await unmigrated.drop();
+    }
+  });
+
+  it("only warns when reconciliation fails", async () => {
+    const target = await migratedDb("ver002_boot_warn");
+    try {
+      const client = new pg.Client({ connectionString: target.url });
+      await client.connect();
+      await client.query("DROP TABLE api_tokens CASCADE");
+      await client.end();
+
+      const { logs, exitCodes } = await boot(target.url);
+      expect(exitCodes).toEqual([]);
+      expect(logs).toContain('{"event":"api_token_generation_reconcile_failed","code":"42P01"}');
+      expect(logs).not.toMatch(/postgres(ql)?:\/\/|update "api_tokens"/i);
+    } finally {
+      await target.drop();
+    }
+  }, 60_000);
 });

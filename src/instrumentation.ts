@@ -153,12 +153,35 @@ export async function register(): Promise<void> {
     registration ??= (async () => {
       try {
         const { getEnv } = await import("@/env");
-        const { closeDb } = await import("@/db");
+        const { closeDb, getDb } = await import("@/db");
+        const { bootstrapGuestAccessPolicy, reconcileApiTokenGeneration } = await import(
+          "@/modules/access/bootstrap"
+        );
 
         const env = getEnv();
         if (env.SKIP_STARTUP_CHECKS !== true) await assertLibheifAvailable();
         // Before the hooks, so a signal during boot still tears down the ones that completed.
         installShutdownHandlers(closeDb);
+        // A failed bootstrap aborts boot.
+        registerStartupHook("guest-access-policy-bootstrap", async () => {
+          await bootstrapGuestAccessPolicy(getDb());
+        });
+        // A failed reconciliation only warns: each request still checks deployment_gen and fails closed.
+        registerStartupHook("api-token-generation-reconcile", async () => {
+          try {
+            await reconcileApiTokenGeneration(getDb(), env.API_TOKEN_GENERATION);
+          } catch (error) {
+            // Only the SQLSTATE or errno code: driver messages can carry SQL and connection details.
+            const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
+            const code = failure?.cause?.code ?? failure?.code;
+            console.warn(
+              JSON.stringify({
+                event: "api_token_generation_reconcile_failed",
+                code: typeof code === "string" && /^[0-9A-Z_]{2,32}$/.test(code) ? code : null,
+              }),
+            );
+          }
+        });
         await runStartupHooks();
       } catch (error) {
         // Only these two error types have messages known to be free of secrets.

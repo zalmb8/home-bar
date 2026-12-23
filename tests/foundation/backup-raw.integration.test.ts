@@ -1,4 +1,4 @@
-// VER-001 T16 and T17 (T18 waits for STR-007).
+// VER-001 T16, T17 and T18.
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -7,8 +7,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import * as schema from "@/db/schema";
+import { resetEnvForTest } from "@/env";
+import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
+import { decryptHouseCode, verifyHouseCode } from "@/modules/access/crypto";
 
 import {
   createEphemeralDb,
@@ -446,5 +452,34 @@ describe("T17: fresh-database restore", () => {
     });
   });
 
-  it.skip("T18: post-restore idempotent GuestAccessPolicy startup bootstrap (enabled after STR-007 lands)", () => {});
+  it("T18: bootstraps GuestAccessPolicy once after the restore", async () => {
+    vi.stubEnv("DATABASE_URL", restored!.url);
+    vi.stubEnv("APP_ENV", "test");
+    vi.stubEnv("APP_ORIGIN", "http://127.0.0.1:3000");
+    vi.stubEnv("APP_SIGNING_SECRET", "11".repeat(32));
+    vi.stubEnv("GOOGLE_CLIENT_ID", "test-client");
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", "test-secret");
+    resetEnvForTest();
+    const pool = new pg.Pool({ connectionString: restored!.url, max: 1 });
+    try {
+      const db = drizzle(pool, { schema });
+      const read = async () => (await pool.query("SELECT * FROM guest_access_policy")).rows;
+      expect(await read()).toEqual([]);
+
+      expect(await bootstrapGuestAccessPolicy(db)).toEqual({ bootstrapped: true, accessEpoch: 1 });
+      const seeded = await read();
+      expect(seeded).toHaveLength(1);
+      expect(seeded[0]).toMatchObject({ id: 1, rotated_by_actor_type: "bootstrap" });
+      const code = decryptHouseCode(seeded[0].house_code_ciphertext, seeded[0].house_code_nonce);
+      expect(code).toMatch(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/);
+      expect(await verifyHouseCode(code, seeded[0].house_code_hash)).toBe(true);
+
+      expect(await bootstrapGuestAccessPolicy(db)).toEqual({ bootstrapped: false, accessEpoch: 1 });
+      expect(await read()).toEqual(seeded);
+    } finally {
+      await pool.end();
+      vi.unstubAllEnvs();
+      resetEnvForTest();
+    }
+  });
 });
