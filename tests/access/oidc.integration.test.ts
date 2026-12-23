@@ -350,6 +350,7 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   resetEnvForTest();
   resetOidcCachesForTest();
+  expect(audit.captured()).toBeGreaterThan(0);
 });
 
 describe("T8: returnTo, PKCE and the failure matrix", () => {
@@ -659,7 +660,7 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
       checkedOut = pool.totalCount - pool.idleCount;
       openTransactions = await withClient(database.url, async (client) => {
         const { rows } = await client.query(
-          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start IS NOT NULL",
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend' AND xact_start IS NOT NULL",
         );
         return rows[0].n as number;
       });

@@ -8,15 +8,7 @@ import { getDb, type DbExecutor } from "@/db";
 import { guestAccessPolicy, idempotencyKeys } from "@/db/schema/access";
 import { decryptHouseCode } from "@/modules/access/crypto";
 import { getUserProfilesForExport } from "@/modules/access/projections";
-
-const PATTERNS: [string, RegExp][] = [
-  ["email address", /[A-Za-z0-9._+-]+(?:@|%40)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/],
-  ["raw API Token", /hb_tok_[0-9A-Za-z]{8}_[A-Za-z0-9_-]{43}/],
-  // ID tokens are JWTs; none of the app's own tokens are.
-  ["JWT", /eyJ[\w-]{5,}\.eyJ[\w-]{2,}\./],
-  ["Google access token", /ya29\.[\w-]+/],
-  ["Google refresh token", /1\/\/[\w-]{10,}/],
-];
+import { createsApiToken, leaksIn, revealsHouseCode, type LeakRules } from "./leak-patterns";
 
 export interface ExposedRequest {
   method: string;
@@ -37,6 +29,7 @@ export function createLeakAudit() {
   const logs: string[] = [];
   const secrets = new Map<string, string>();
   const houseCodes = new Set<string>();
+  let capturedCount = 0;
 
   /** Records an exact value that must never leave the server. */
   function forbid(label: string, value: string) {
@@ -61,7 +54,10 @@ export function createLeakAudit() {
    * but its headers prove nothing about the app.
    */
   async function capture<R extends Response>(request: ExposedRequest, response: R, synthetic = false): Promise<R> {
-    const body = response.bodyUsed ? "" : await response.clone().text();
+    // A consumed body cannot be scanned, and passing it as empty would hide that.
+    if (response.bodyUsed) throw new Error("capture the response before reading its body");
+    const body = await response.clone().text();
+    capturedCount += 1;
     responses.push({
       method: request.method,
       path: new URL(request.url).pathname,
@@ -73,16 +69,15 @@ export function createLeakAudit() {
     return response;
   }
 
-  function leaksIn(text: string, allow: { houseCode?: boolean; apiToken?: boolean } = {}): string[] {
-    const found = PATTERNS.filter(([label]) => !(allow.apiToken && label === "raw API Token"))
-      .filter(([, pattern]) => pattern.test(text))
-      .map(([label]) => label);
-    for (const [value, label] of secrets) if (text.includes(value)) found.push(label);
-    if (!allow.houseCode) {
-      const upper = text.toUpperCase();
-      for (const code of houseCodes) if (upper.includes(code)) found.push("plaintext House Code");
+  const scan = (text: string, allow?: LeakRules["allow"]) => leaksIn(text, { secrets, houseCodes, allow });
+
+  /** `undefined` for a body that is not JSON; the caller reports it against its route. */
+  function parseJson(body: string): { houseCode?: string | null; error?: { requestId?: string } } | undefined {
+    try {
+      return JSON.parse(body) ?? undefined;
+    } catch {
+      return undefined;
     }
-    return found;
   }
 
   function headerViolations({ method, path, status, headers, body }: Captured): string[] {
@@ -100,8 +95,9 @@ export function createLeakAudit() {
     if (isApi) {
       expectHeader("vary", (value) => value === "Authorization, Cookie");
       if (status >= 400) {
-        const requestId = (JSON.parse(body) as { error: { requestId: string } }).error.requestId;
-        expectHeader("x-request-id", (value) => value === requestId);
+        const requestId = parseJson(body)?.error?.requestId;
+        if (requestId === undefined) problems.push(`${where}: the error body is not a JSON error envelope`);
+        else expectHeader("x-request-id", (value) => value === requestId);
       }
     }
     return problems;
@@ -109,6 +105,9 @@ export function createLeakAudit() {
 
   /** Every violation in what was captured since the last call, and in the database's stored copies. */
   async function violations(db: DbExecutor = getDb()): Promise<string[]> {
+    // Taken first, so a failure here cannot leave entries behind to fail every later test.
+    const batch = responses.splice(0);
+    const lines = logs.splice(0);
     const found: string[] = [];
     const [policy] = await db.select().from(guestAccessPolicy);
     if (policy) {
@@ -119,32 +118,28 @@ export function createLeakAudit() {
       }
     }
     // Harvest revealed codes first, so a code that was since rotated away is still searched for.
-    const reveal = (entry: Captured) => entry.path === "/api/v1/access/house-code" && entry.status === 200;
-    for (const entry of responses.filter(reveal)) {
-      const { houseCode: revealed } = JSON.parse(entry.body) as { houseCode?: string | null };
-      if (revealed) houseCode(revealed);
+    const reveal = (entry: Captured) => revealsHouseCode(entry.method, entry.path, entry.status);
+    for (const entry of batch.filter(reveal)) {
+      const revealed = parseJson(entry.body);
+      if (!revealed) found.push(`${entry.method} ${entry.path} ${entry.status}: the body is not JSON`);
+      else if (revealed.houseCode) houseCode(revealed.houseCode);
     }
 
-    for (const entry of responses) {
+    for (const entry of batch) {
       const headers = [...entry.headers].map(([name, value]) => `${name}: ${value}`).join("\n");
-      const allow = {
-        houseCode: reveal(entry),
-        apiToken: entry.method === "POST" && entry.path === "/api/v1/tokens" && entry.status === 201,
-      };
-      for (const label of [...leaksIn(headers), ...leaksIn(entry.body, allow)]) {
+      const allow = { houseCode: reveal(entry), apiToken: createsApiToken(entry.method, entry.path, entry.status) };
+      for (const label of [...scan(headers), ...scan(entry.body, allow)]) {
         found.push(`${entry.method} ${entry.path} ${entry.status}: ${label}`);
       }
       if (!entry.synthetic) found.push(...headerViolations(entry));
     }
-    for (const line of logs) for (const label of leaksIn(line)) found.push(`log line: ${label}`);
+    for (const line of lines) for (const label of scan(line)) found.push(`log line: ${label}`);
     for (const row of await db.select().from(idempotencyKeys)) {
-      for (const label of leaksIn(JSON.stringify(row.responseBody))) found.push(`idempotency_keys: ${label}`);
+      for (const label of scan(JSON.stringify(row.responseBody))) found.push(`idempotency_keys: ${label}`);
     }
-    for (const label of leaksIn(JSON.stringify(await getUserProfilesForExport(db)))) {
+    for (const label of scan(JSON.stringify(await getUserProfilesForExport(db)))) {
       found.push(`user export: ${label}`);
     }
-    responses.length = 0;
-    logs.length = 0;
     return found;
   }
 
@@ -152,5 +147,8 @@ export function createLeakAudit() {
     expect(await violations(db)).toEqual([]);
   }
 
-  return { forbid, houseCode, captureConsole, capture, violations, assertClean, logs };
+  /** Responses scanned over the audit's life; a route suite asserts it is not zero. */
+  const captured = () => capturedCount;
+
+  return { forbid, houseCode, captureConsole, capture, captured, violations, assertClean, logs };
 }

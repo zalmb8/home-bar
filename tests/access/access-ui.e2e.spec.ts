@@ -1,5 +1,7 @@
 // VER-002 T25-T26: the gate and the Co-Host admin screens at 360x800.
-import { expect, test as base, type Page, type Request } from "@playwright/test";
+import { readFileSync } from "node:fs";
+
+import { expect, test as base, type APIResponse, type Page, type Request, type Response } from "@playwright/test";
 import { v7 as uuidv7 } from "uuid";
 
 import {
@@ -17,6 +19,7 @@ import {
   signInCoHost,
   signInLockedGuest,
 } from "../support/sessions";
+import { createsApiToken, leaksIn, revealsHouseCode } from "./support/leak-patterns";
 
 const GUEST_EMAIL = "e2e-guest@example.com";
 const FORMER_EMAIL = "e2e-former@example.com";
@@ -32,17 +35,103 @@ interface Problems {
   expectAbort(path: string): void;
 }
 
-// Every test fails on any page error or unexpected console error.
-const test = base.extend<{ problems: Problems }>({
+/** Signing out and unpairing navigate away at once, which can discard the response body. */
+const BODY_MAY_BE_LOST = new Set(["/api/v1/auth/logout", "/api/v1/promotion/displays/local-unpair"]);
+
+interface Scanned {
+  method: string;
+  url: string;
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+/** VER-002 zero-leak scan of what the server sent during one test, and of what it logged. */
+function leakScan() {
+  const entries: Scanned[] = [];
+  const pending: Promise<void>[] = [];
+  const problems: string[] = [];
+
+  /** A response the page itself received. */
+  async function fromPage(response: Response) {
+    const method = response.request().method();
+    const url = response.url();
+    const status = response.status();
+    const { pathname } = new URL(url);
+    const headers = await response.allHeaders();
+    let body = "";
+    // Playwright exposes no body for a redirect.
+    if (status < 300 || status >= 400) {
+      try {
+        body = (await response.body()).toString("utf8");
+      } catch (error) {
+        if (!BODY_MAY_BE_LOST.has(pathname)) problems.push(`unread body: ${method} ${pathname} ${status} ${error}`);
+      }
+    }
+    entries.push({ method, url, status, headers, body });
+  }
+
+  /** A response fetched outside the page, which raises no `response` event. */
+  async function fetched(method: "GET" | "POST", response: APIResponse) {
+    entries.push({
+      method,
+      url: response.url(),
+      status: response.status(),
+      headers: response.headers(),
+      body: await response.text(),
+    });
+    return response;
+  }
+
+  async function violations(): Promise<string[]> {
+    // More responses can arrive while earlier bodies are being read.
+    for (let done = 0; done < pending.length; ) {
+      done = pending.length;
+      await Promise.all(pending);
+    }
+    const houseCodes = new Set([(await houseCode()).toUpperCase()]);
+    for (const { method, url, status, body } of entries) {
+      if (!revealsHouseCode(method, new URL(url).pathname, status) || !body) continue;
+      const revealed = (JSON.parse(body) as { houseCode: string | null }).houseCode;
+      if (revealed) houseCodes.add(revealed.toUpperCase());
+    }
+    const found = [...problems];
+    if (entries.length === 0) found.push("no response was scanned");
+    for (const { method, url, status, headers, body } of entries) {
+      const { pathname } = new URL(url);
+      const allow = {
+        houseCode: revealsHouseCode(method, pathname, status),
+        apiToken: createsApiToken(method, pathname, status),
+      };
+      const inHeaders = leaksIn(JSON.stringify(headers), { houseCodes });
+      for (const label of [...inHeaders, ...leaksIn(body, { houseCodes, allow })]) {
+        found.push(`${method} ${pathname} ${status}: ${label}`);
+      }
+    }
+    const log = readFileSync(process.env.E2E_SERVER_LOG!, "utf8");
+    if (!log) found.push("the server log is empty, so it was not captured");
+    for (const label of leaksIn(log, { houseCodes })) found.push(`server log: ${label}`);
+    return found;
+  }
+
+  return { fromPage: (response: Response) => void pending.push(fromPage(response)), fetched, violations };
+}
+
+// Every test fails on any page error, unexpected console error, privacy header gap or leak.
+const test = base.extend<{ scan: ReturnType<typeof leakScan>; problems: Problems }>({
+  scan: async ({}, provide) => provide(leakScan()),
   problems: [
-    async ({ page }, use) => {
+    async ({ page, scan }, use) => {
       const seen: string[] = [];
       const expected: [string, string][] = [];
       page.on("response", (response) => {
         const { origin, pathname } = new URL(response.url());
         const api = pathname.startsWith("/api/v1/");
-        const html = response.headers()["content-type"]?.startsWith("text/html");
-        if (origin !== ORIGIN || !(api || html)) return;
+        const type = response.headers()["content-type"] ?? "";
+        const html = type.startsWith("text/html");
+        if (origin !== ORIGIN || !(api || html || type.startsWith("text/x-component"))) return;
+        scan.fromPage(response);
+        if (!(api || html)) return;
         const headers = response.headers();
         const isPrivate =
           headers["x-robots-tag"] === "noindex, nofollow" &&
@@ -65,7 +154,7 @@ const test = base.extend<{ problems: Problems }>({
         expectHttp: (status, path) => expected.push([`status of ${status}`, path]),
         expectAbort: (path) => expected.push(["net::ERR_FAILED", path]),
       });
-      expect(seen).toEqual([]);
+      expect([...seen, ...(await scan.violations())]).toEqual([]);
     },
     { auto: true },
   ],
@@ -121,9 +210,9 @@ function watchRequests(page: Page) {
 }
 
 /** The document HTML and the RSC flight payload of the same URL, with the browser's cookies. */
-async function serverPayloads(page: Page, path: string): Promise<string> {
-  const html = await page.request.get(path);
-  const flight = await page.request.get(path, { headers: { RSC: "1" } });
+async function serverPayloads(page: Page, scan: ReturnType<typeof leakScan>, path: string): Promise<string> {
+  const html = await scan.fetched("GET", await page.request.get(path));
+  const flight = await scan.fetched("GET", await page.request.get(path, { headers: { RSC: "1" } }));
   for (const response of [html, flight]) {
     expect(response.headers()["x-robots-tag"]).toBe("noindex, nofollow");
     expect(response.headers()["set-cookie"]).toBeUndefined();
@@ -150,15 +239,15 @@ test.describe("T25: locked gate", () => {
     );
   });
 
-  async function expectNoHouseholdData(page: Page, path: string) {
-    const payload = await serverPayloads(page, path);
+  async function expectNoHouseholdData(page: Page, scan: ReturnType<typeof leakScan>, path: string) {
+    const payload = await serverPayloads(page, scan, path);
     for (const secret of [COCKTAIL, REVIEW, "accessEpoch", String(EPOCH), GUEST_EMAIL, coHostEmail(), AVATAR]) {
       expect(payload).not.toContain(secret);
     }
     expect(payload).not.toContain("/api/v1/media");
   }
 
-  test("anonymous gate carries no household data and renders every notice", async ({ page }) => {
+  test("anonymous gate carries no household data and renders every notice", async ({ page, scan }) => {
     await query("UPDATE guest_access_policy SET access_epoch = $1 WHERE id = 1", [EPOCH]);
     await page.goto("/gate?authError=failed&error=entry_invalid");
     await expect(page.getByText("Sign-in failed. Please try again.")).toBeVisible();
@@ -168,7 +257,7 @@ test.describe("T25: locked gate", () => {
       "/auth/google/start?returnTo=%2F",
     );
     await assertLayout(page);
-    await expectNoHouseholdData(page, "/gate?authError=failed");
+    await expectNoHouseholdData(page, scan, "/gate?authError=failed");
 
     for (const [value, text] of [
       ["cancelled", "Sign-in was cancelled."],
@@ -180,7 +269,7 @@ test.describe("T25: locked gate", () => {
     }
   });
 
-  test("a locked Google guest sees initials and can sign out, with no avatar fetch", async ({ page, context }) => {
+  test("a locked Google guest sees initials and can sign out, with no avatar fetch", async ({ page, context, scan }) => {
     const requests: string[] = [];
     page.on("request", (request) => requests.push(new URL(request.url()).pathname));
     const { sessionId } = await signInLockedGuest(context, { email: GUEST_EMAIL, avatarHash16: AVATAR });
@@ -191,7 +280,7 @@ test.describe("T25: locked gate", () => {
     await expect(page.getByText("RG", { exact: true })).toBeVisible();
     await expect(page.locator("img")).toHaveCount(0);
     await assertLayout(page);
-    await expectNoHouseholdData(page, "/gate");
+    await expectNoHouseholdData(page, scan, "/gate");
 
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page.getByText("Signed in as")).toHaveCount(0);
@@ -202,7 +291,7 @@ test.describe("T25: locked gate", () => {
     expect(requests.filter((path) => path.startsWith("/api/v1/media/"))).toEqual([]);
   });
 
-  test("wrong code, 429 countdown, then a valid code unlocks", async ({ page, context, problems }) => {
+  test("wrong code, 429 countdown, then a valid code unlocks", async ({ page, context, problems, scan }) => {
     problems.expectHttp(401, "/api/v1/auth/house-code");
     problems.expectHttp(429, "/api/v1/auth/house-code");
     await page.goto("/gate");
@@ -214,10 +303,11 @@ test.describe("T25: locked gate", () => {
     await expect(page.getByText("Incorrect House Code. Please try again.")).toBeVisible();
 
     for (let attempt = 0; attempt < 9; attempt++) {
-      await page.request.post("/api/v1/auth/house-code", {
+      const refused = await page.request.post("/api/v1/auth/house-code", {
         headers: { origin: "http://127.0.0.1:3000" },
         data: { houseCode: "WRONG-CODE" },
       });
+      await scan.fetched("POST", refused);
     }
     await unlock.click();
     const countdown = page.getByText(/Too many attempts\. Try again in \d+ seconds\./);
@@ -272,13 +362,13 @@ test.describe("T25: locked gate", () => {
 });
 
 test.describe("T26: Co-Host administration", () => {
-  test("House Code reveal, confirmed rotation and Invite Links", async ({ page, context }) => {
+  test("House Code reveal, confirmed rotation and Invite Links", async ({ page, context, scan }) => {
     await signInCoHost(context);
     const sent = watchRequests(page);
     const original = await houseCode();
     const epoch = await accessEpoch();
 
-    expect(await serverPayloads(page, "/admin/access")).not.toContain(original);
+    expect(await serverPayloads(page, scan, "/admin/access")).not.toContain(original);
     await page.goto("/admin/access", { waitUntil: "networkidle" });
     await expect(page.getByTestId("house-code")).toHaveText("••••-••••");
     expect(sent("GET", "/api/v1/access/house-code")).toHaveLength(0);
@@ -386,7 +476,7 @@ test.describe("T26: Co-Host administration", () => {
     expect((await context.cookies()).map((cookie) => cookie.name)).not.toContain("hb_display");
   });
 
-  test("an API Token is shown once, and a former Co-Host's is badged", async ({ page, context }) => {
+  test("an API Token is shown once, and a former Co-Host's is badged", async ({ page, context, scan }) => {
     await signInCoHost(context);
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const sent = watchRequests(page);
@@ -450,7 +540,7 @@ test.describe("T26: Co-Host administration", () => {
     await expect(page.getByRole("row").filter({ hasText: "Backup script" }).getByText("Former Co-Host")).toHaveCount(0);
     const content = await page.content();
     for (const email of [FORMER_EMAIL, coHostEmail()]) expect(content).not.toContain(email);
-    expect(await serverPayloads(page, "/admin/tokens")).not.toContain("@example.com");
+    expect(await serverPayloads(page, scan, "/admin/tokens")).not.toContain("@example.com");
     await assertLayout(page);
 
     await former.getByRole("button", { name: "Revoke", exact: true }).click();
@@ -505,6 +595,7 @@ test.describe("T26: Co-Host administration", () => {
     page,
     context,
     problems,
+    scan,
   }) => {
     problems.expectAbort("/api/v1/access/house-code");
     await signInCoHost(context);
@@ -518,7 +609,7 @@ test.describe("T26: Co-Host administration", () => {
     // The server commits the rotation, then the response never arrives.
     await page.route("**/api/v1/access/house-code", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
-      await route.fetch();
+      await scan.fetched("POST", await route.fetch());
       await route.abort();
     });
     await page.getByRole("button", { name: "Rotate House Code" }).click();
@@ -555,7 +646,7 @@ test.describe("T26: Co-Host administration", () => {
     }
   });
 
-  test("non-Co-Host browsers receive no admin data", async ({ page, context }) => {
+  test("non-Co-Host browsers receive no admin data", async ({ page, context, scan }) => {
     await seedFormerCoHostToken("Hidden integration", FORMER_EMAIL);
     await seedDisplay("Hidden Display");
     const paths = ["/admin/access", "/admin/displays", "/admin/tokens"];
@@ -564,7 +655,7 @@ test.describe("T26: Co-Host administration", () => {
       for (const path of paths) {
         // The admin response itself, not the page it redirects to.
         for (const headers of [{}, { RSC: "1" }] as Record<string, string>[]) {
-          const response = await page.request.get(path, { headers, maxRedirects: 0 });
+          const response = await scan.fetched("GET", await page.request.get(path, { headers, maxRedirects: 0 }));
           const body = await response.text();
           // HTML is a real redirect; a flight payload is a 200 that carries the redirect.
           if ("RSC" in headers) expect(body).toContain(`NEXT_REDIRECT;replace;${destination};`);
@@ -610,9 +701,12 @@ test.describe("T26: Co-Host administration", () => {
     expect(row!.revoked_at).not.toBeNull();
   });
 
-  test("the pairing deep link keeps its code through sign-in", async ({ page, context }) => {
+  test("the pairing deep link keeps its code through sign-in", async ({ page, context, scan }) => {
     const location = async () => {
-      const response = await page.request.get("/admin/displays/pair?code=K7M2-P9QX", { maxRedirects: 0 });
+      const response = await scan.fetched(
+        "GET",
+        await page.request.get("/admin/displays/pair?code=K7M2-P9QX", { maxRedirects: 0 }),
+      );
       expect(response.status()).toBe(307);
       return response.headers()["location"];
     };

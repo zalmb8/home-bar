@@ -171,8 +171,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
-  vi.restoreAllMocks();
   await limits.flushThrottledWritesForTest();
+  vi.restoreAllMocks();
   await audit.assertClean();
 });
 
@@ -181,6 +181,7 @@ afterAll(async () => {
   await database?.drop();
   vi.unstubAllEnvs();
   resetEnvForTest();
+  expect(audit.captured()).toBeGreaterThan(0);
 });
 
 describe("T11 zero credential mixing", () => {
@@ -403,6 +404,8 @@ describe("T16 persistence, bounds and throttling", () => {
     const first = await stored();
     expect(first).not.toBeNull();
     for (let i = 0; i < 4; i++) await call("catalogRead", { headers: token.headers });
+    await limits.flushThrottledWritesForTest();
+    expect(await stored()).toEqual(first);
     limits.resetRateLimitStateForTest();
     await limits.touchApiTokenLastUsed(token.id, null, new Date(first!.getTime() + 299_000));
     expect(await stored()).toEqual(first);
@@ -779,7 +782,7 @@ describe("PostgreSQL outage", () => {
   });
 
   it("fails closed in the bucket and idempotency services", async () => {
-    const unavailable = { status: 503, retryable: true };
+    const unavailable = { status: 503, code: "SERVICE_UNAVAILABLE", retryable: true };
     await expect(limits.checkDbBucket("hc:x", 10, 900)).rejects.toMatchObject(unavailable);
     await expect(limits.recordDbBucketFailure("hc:x", 10, 900)).rejects.toMatchObject(unavailable);
     await expect(

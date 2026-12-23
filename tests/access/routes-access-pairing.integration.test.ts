@@ -186,7 +186,7 @@ beforeAll(async () => {
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
   // Codes the tests choose themselves; generated ones are read from the database and reveal responses.
-  for (const code of ["VESPER-42", "NEGRONI-2026"]) audit.houseCode(code);
+  for (const code of ["VESPER-42", "NEGRONI-2026", "OTHER-99"]) audit.houseCode(code);
   audit.forbid("database password", "hunter2");
   await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -215,8 +215,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
-  vi.restoreAllMocks();
   await limits.flushThrottledWritesForTest();
+  vi.restoreAllMocks();
   await audit.assertClean();
 });
 
@@ -225,6 +225,7 @@ afterAll(async () => {
   await database?.drop();
   vi.unstubAllEnvs();
   resetEnvForTest();
+  expect(audit.captured()).toBeGreaterThan(0);
 });
 
 describe("T17 entry redirects", () => {
@@ -460,6 +461,12 @@ describe("T31 and T32 session and logout", () => {
     for (const res of [locked, passOnly, unlocked]) expect(res.text).not.toContain("@");
   });
 
+  it("refuses an active display without clearing it (T13d)", async () => {
+    const tv = await display();
+    const res = await view([tv.cookie]);
+    expect([res.status, res.code, res.cookies]).toEqual([403, "FORBIDDEN_SCOPE", []]);
+  });
+
   it("revokes the session and clears the pass only on request", async () => {
     for (const clearGuestPass of [false, true]) {
       const guest = await session(guestId);
@@ -529,6 +536,8 @@ describe("T20 pairing, claim race and revocation", () => {
     expect(approved.status).toBe(201);
     expect(approved.body).toMatchObject({ label: "Living Room TV", status: "active", lastCheckInAt: null });
     expect((await pairingRow(pairing.pairingId)).handoffCiphertext).not.toBeNull();
+    // The response field is a literal; the stored value is what matters.
+    expect((await displayRow(approved.body.displaySessionId)).lastCheckInAt).toBeNull();
 
     const race = await Promise.all([claimWith(pairing.poll), claimWith(pairing.poll)]);
     expect(race.map((r) => r.status).sort()).toEqual([200, 401]);

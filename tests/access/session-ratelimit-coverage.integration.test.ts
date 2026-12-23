@@ -191,8 +191,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
-  vi.restoreAllMocks();
   await limits.flushThrottledWritesForTest();
+  vi.restoreAllMocks();
   await audit.assertClean();
 });
 
@@ -201,6 +201,7 @@ afterAll(async () => {
   await database?.drop();
   vi.unstubAllEnvs();
   resetEnvForTest();
+  expect(audit.captured()).toBeGreaterThan(0);
 });
 
 describe("shared leak and privacy audit", () => {
@@ -233,6 +234,53 @@ describe("shared leak and privacy audit", () => {
       "cache-control",
       "vary",
     ]);
+  });
+
+  it("reports a leak in a header, a JWT, a stored replay and the export", async () => {
+    const own = createLeakAudit();
+    const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.sig";
+    await own.capture(api, new Response(jwt, { headers: clean() }));
+    expect(await own.violations()).toEqual(["GET /api/v1/test 200: JWT"]);
+
+    const headers = clean();
+    headers.set("x-debug", GUEST_EMAIL);
+    await own.capture(api, new Response("{}", { headers }));
+    expect(await own.violations()).toEqual(["GET /api/v1/test 200: email address"]);
+
+    const key = eq(schema.idempotencyKeys.actorKey, "planted");
+    const guest = eq(schema.userProfiles.id, guestId);
+    try {
+      await getDb()
+        .insert(schema.idempotencyKeys)
+        .values({
+          actorKey: "planted",
+          idempotencyKey: "planted",
+          method: "POST",
+          path: "/api/v1/test",
+          requestSha256: Buffer.alloc(32),
+          statusCode: 201,
+          responseBody: { body: GUEST_EMAIL },
+          expiresAt: ago(-DAY),
+        });
+      expect(await own.violations()).toEqual(["idempotency_keys: email address"]);
+      await getDb().delete(schema.idempotencyKeys).where(key);
+
+      await getDb().update(schema.userProfiles).set({ displayName: GUEST_EMAIL }).where(guest);
+      expect(await own.violations()).toEqual(["user export: email address"]);
+    } finally {
+      await getDb().delete(schema.idempotencyKeys).where(key);
+      await getDb().update(schema.userProfiles).set({ displayName: "Guest" }).where(guest);
+    }
+  });
+
+  it("names the route of an unreadable error body and does not carry it forward", async () => {
+    const own = createLeakAudit();
+    await own.capture(api, new Response("not json", { status: 500, headers: clean() }));
+    expect(await own.violations()).toEqual(["GET /api/v1/test 500: the error body is not a JSON error envelope"]);
+    expect(await own.violations()).toEqual([]);
+    const consumed = new Response("x");
+    await consumed.text();
+    await expect(own.capture(api, consumed)).rejects.toThrow("before reading its body");
   });
 
   it("allows a secret only in its one deliberate response", async () => {
@@ -411,15 +459,21 @@ describe("T30 late claim", () => {
       body: { pairingCode: created.body.pairingCode },
     });
     expect(approved.status).toBe(201);
+    const row = async () =>
+      (
+        await getDb()
+          .select()
+          .from(schema.displayPairingCodes)
+          .where(eq(schema.displayPairingCodes.id, created.body.pairingId))
+      )[0]!;
+    const sealed = await row();
+    expect(sealed.handoffCiphertext).not.toBeNull();
+    expect(sealed.handoffNonce).not.toBeNull();
 
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(created.body.expiresAt) + 1000 });
     const res = await send(claim, "/api/v1/promotion/pairings/claim", { method: "POST", cookie: [poll] });
     expect([res.status, res.code, res.cleared]).toEqual([401, "PAIRING_CODE_INVALID", ["hb_pair_poll"]]);
-    const [row] = await getDb()
-      .select()
-      .from(schema.displayPairingCodes)
-      .where(eq(schema.displayPairingCodes.id, created.body.pairingId));
-    expect(row).toMatchObject({ status: "expired", handoffCiphertext: null, handoffNonce: null });
+    expect(await row()).toMatchObject({ status: "expired", handoffCiphertext: null, handoffNonce: null });
   });
 });
 

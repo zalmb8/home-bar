@@ -1,3 +1,6 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { defineConfig, devices } from "@playwright/test";
 
 // Fail at config load so the server and test processes always share the same
@@ -28,6 +31,10 @@ for (const name of ["COHOST_SESSION_GENERATION", "API_TOKEN_GENERATION"]) {
   if (value !== undefined) serverEnv[name] = value;
 }
 
+// Workers inherit the runner's value, so they read the file its server writes.
+process.env.E2E_SERVER_LOG ??= join(tmpdir(), `home-bar-e2e-server-${process.pid}.log`);
+serverEnv.E2E_SERVER_LOG = process.env.E2E_SERVER_LOG;
+
 export default defineConfig({
   testDir: "./tests",
   testMatch: "**/*.e2e.spec.ts",
@@ -53,7 +60,7 @@ export default defineConfig({
   ],
   webServer: {
     command:
-      "npm run db:migrate && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && node .next/standalone/server.js",
+      "npm run db:migrate && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && node .next/standalone/server.js 2>&1 | tee \"$E2E_SERVER_LOG\"",
     url: "http://127.0.0.1:3000/robots.txt",
     reuseExistingServer: false,
     timeout: 240_000,

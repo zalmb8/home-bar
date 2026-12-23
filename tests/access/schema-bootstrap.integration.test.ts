@@ -1,5 +1,6 @@
 // VER-002 T1 (STR-006) and T2, T3 and startup hooks (STR-007) on a fresh, migrated PostgreSQL 16 database.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { format } from "node:util";
 
 import { eq } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -278,7 +279,7 @@ describe("T1: access and identity migration", () => {
 async function captureLogs<T>(work: () => Promise<T>): Promise<{ result: T; logs: string }> {
   const lines: string[] = [];
   const spies = (["log", "info", "warn", "error", "debug"] as const).map((method) =>
-    vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void lines.push(args.join(" "))),
+    vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void lines.push(format(...args))),
   );
   try {
     return { result: await work(), logs: lines.join("\n") };
