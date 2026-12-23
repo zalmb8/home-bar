@@ -69,7 +69,9 @@ async function cocktail(
         unit: optional ? "garnish" : "oz",
         isRequired: !optional,
         displayOrder,
-      })),
+      }))
+        // Inserted last-first, so reads that rely on insertion order fail.
+        .reverse(),
     );
   }
   if (hero) await photo(name, 0, true);
