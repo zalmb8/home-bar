@@ -139,7 +139,6 @@ async function shutDown(
     console.error("[shutdown] timed out; forcing exit");
     exit(1);
   }, SHUTDOWN_TIMEOUT_MS);
-  forceExitTimer.unref?.();
 
   await drain(signal, inherited, exit);
   await runShutdownHooks();

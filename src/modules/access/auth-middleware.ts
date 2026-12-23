@@ -143,7 +143,7 @@ async function authenticateApiToken(attempt: Attempt, authorization: string, smu
   if (!scope.success) throw serviceUnavailable();
   // The type requires it; a policy built around the type must not admit a `read` token by omission.
   const required = policy.requiredApiTokenScope;
-  if (!required) {
+  if (!required || !Object.hasOwn(SCOPE_RANK, required)) {
     console.warn(JSON.stringify({ level: "warn", event: "api_token_route_policy_missing_scope", requestId }));
     throw serviceUnavailable();
   }

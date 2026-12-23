@@ -5,9 +5,9 @@ export const DEFAULT_MAX_JSON_BODY_BYTES = 262_144;
 const JSON_MEDIA_TYPE = /^application\/(?:[\w.-]+\+)?json\s*(?:;|$)/i;
 
 /** Stops reading at the cap, whatever Content-Length claims or omits. */
-async function readBounded(request: Request, maxBytes: number): Promise<string> {
+async function readBounded(request: Request, maxBytes: number): Promise<Uint8Array> {
   if (Number(request.headers.get("content-length")) > maxBytes) throw payloadTooLarge();
-  if (!request.body) return "";
+  if (!request.body) return new Uint8Array();
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -21,7 +21,7 @@ async function readBounded(request: Request, maxBytes: number): Promise<string> 
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -33,9 +33,10 @@ export async function readJsonBody(
   { maxBytes = DEFAULT_MAX_JSON_BODY_BYTES }: { maxBytes?: number } = {},
 ): Promise<unknown> {
   if (!JSON_MEDIA_TYPE.test(request.headers.get("content-type")?.trim() ?? "")) throw unsupportedMediaType();
-  const text = await readBounded(request, maxBytes);
+  const bytes = await readBounded(request, maxBytes);
   try {
-    return JSON.parse(text) as unknown;
+    // Fatal, so invalid UTF-8 is refused rather than replaced with U+FFFD.
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
   } catch {
     throw badRequest("The request body is not valid JSON.", { reason: "invalid_json" });
   }

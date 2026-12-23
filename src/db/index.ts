@@ -27,18 +27,18 @@ function connect(): Connection {
     // callers get SQLSTATE 57014; this remains the backstop for a server that stops answering.
     query_timeout: env.DB_STATEMENT_TIMEOUT_MS + 250,
     // Bounds a transaction whose callback hangs between statements, which neither timer above sees.
-    // The floor clears the longest legitimate in-transaction wait (the 5s locked avatar delete).
-    idle_in_transaction_session_timeout: Math.max(env.DB_STATEMENT_TIMEOUT_MS * 3, 10_000),
+    // 10s clears the longest legitimate in-transaction wait (the 5s locked avatar delete).
+    idle_in_transaction_session_timeout: 10_000,
   });
   // pg-pool listens only while a client is idle. Without this, a connection that drops while
   // checked out (the timeout above does that) is an unhandled 'error' event.
   pool.on("connect", (client) => {
     client.on("error", (error: Error & { code?: string }) => {
-      const code = [error.code, error.name].find((value) => value && /^[0-9A-Z_]{2,32}$/.test(value));
-      console.error(`[db] client connection error (${code ?? "unknown"})`);
+      const code = error.code && /^[0-9A-Z_]{2,32}$/.test(error.code) ? error.code : "unknown";
+      console.error(`[db] client connection error (${code})`);
     });
   });
-  // Without a listener, a dropped idle connection crashes the process. The client listener below
+  // Without a listener, a dropped idle connection crashes the process. The client listener above
   // has already logged it.
   pool.on("error", () => {});
   // query_timeout rejects a query without closing its socket, so a failed rollback can release a
@@ -76,8 +76,9 @@ export const db: DbClient = new Proxy({} as DbClient, {
 export async function guardedTransaction<T>(
   work: (tx: DbTransaction) => Promise<T>,
   config?: Parameters<DbClient["transaction"]>[1],
+  database: DbClient = getDb(),
 ): Promise<T> {
-  const pool = (getDb() as unknown as { $client: pg.Pool }).$client;
+  const pool = (database as unknown as { $client: pg.Pool }).$client;
   const client = await pool.connect();
   try {
     return await drizzle(client, { schema }).transaction(work, config);

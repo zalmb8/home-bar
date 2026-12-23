@@ -463,6 +463,27 @@ describe("bounded validation messages and JSON bodies", () => {
     expect(fields[0]!.message.endsWith("…")).toBe(true);
   });
 
+  const issueFields = (path: string[], message: string) => {
+    const error = new z.ZodError([{ code: "custom", path, message }]);
+    return (fromZodError(error).details as { fields: { field: string; message: string }[] }).fields;
+  };
+
+  it("never splits a surrogate pair when truncating", () => {
+    const head = "x".repeat(MAX_VALIDATION_MESSAGE_LENGTH - 2);
+    const [issue] = issueFields([], `${head}😀 tail`);
+    expect(issue!.message).toBe(`${head}…`);
+  });
+
+  it("bounds the field path", () => {
+    const [issue] = issueFields(["k".repeat(5000)], "bad");
+    expect(issue!.field).toHaveLength(MAX_VALIDATION_MESSAGE_LENGTH);
+  });
+
+  it("rejects invalid UTF-8 with 400 and strips a BOM", async () => {
+    await expect(readJsonBody(post(new Uint8Array([0x22, 0xff, 0x22])))).rejects.toMatchObject({ status: 400 });
+    expect(await readJsonBody(post(new Uint8Array([0xef, 0xbb, 0xbf, 0x31])))).toBe(1);
+  });
+
   it("parses JSON media types up to the limit", async () => {
     expect(await readJsonBody(post('{"a":1}'))).toEqual({ a: 1 });
     expect(await readJsonBody(post("[1]", { "content-type": "Application/Problem+JSON; charset=utf-8" }))).toEqual([1]);

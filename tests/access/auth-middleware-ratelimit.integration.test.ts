@@ -801,8 +801,9 @@ describe("PostgreSQL outage", () => {
 });
 
 describe("#38 SEC-N2 runtime guard", () => {
-  it("refuses a token with 503 when the policy names no scope", async () => {
+  it.each([undefined, "owner", "toString"])("refuses a token with 503 when the policy scope is %s", async (scope) => {
     const unscoped = {
+      requiredApiTokenScope: scope,
       allowedPrincipals: ["API_TOKEN"],
       isPromotionRoute: false,
       failureMode: "api_json",
