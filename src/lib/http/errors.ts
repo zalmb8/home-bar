@@ -69,6 +69,9 @@ export interface ValidationFieldIssue {
 
 type ErrorDetails = Record<string, unknown>;
 
+/** The most field issues a Zod failure puts in a response. */
+export const MAX_VALIDATION_ISSUES = 50;
+
 export interface AppErrorOptions {
   status: number;
   code: ApiErrorCode;
@@ -100,12 +103,15 @@ export class AppError extends Error {
 }
 
 export class ValidationError extends AppError {
-  constructor(fields: ValidationFieldIssue[]) {
+  constructor(
+    fields: ValidationFieldIssue[],
+    truncation?: { truncated: true; totalIssues: number },
+  ) {
     super({
       status: 422,
       code: "VALIDATION_ERROR",
       message: "Request validation failed.",
-      details: { fields },
+      details: { fields, ...truncation },
     });
   }
 }
@@ -235,17 +241,34 @@ export function internalError(): AppError {
 }
 
 export function fromZodError(zodError: z.core.$ZodError): ValidationError {
+  const totalIssues = zodError.issues.length;
   return new ValidationError(
-    zodError.issues.map(({ path, code, message }) => ({
+    zodError.issues.slice(0, MAX_VALIDATION_ISSUES).map(({ path, code, message }) => ({
       field: path.map(String).join("."),
       code,
       message,
     })),
+    totalIssues > MAX_VALIDATION_ISSUES ? { truncated: true, totalIssues } : undefined,
   );
 }
 
+/** SQLSTATE or errno-style codes only, so free text can never reach the log through `code`. */
+const LOGGABLE_ERROR_CODE = /^[0-9A-Z_]{2,32}$/;
+
+function loggableCode(err: unknown): string | undefined {
+  try {
+    const error = err as { code?: unknown; cause?: { code?: unknown } | null } | null | undefined;
+    return [error?.code, error?.cause?.code].find(
+      (code): code is string => typeof code === "string" && LOGGABLE_ERROR_CODE.test(code),
+    );
+  } catch {
+    // A throwing getter must not stop the sanitized 500.
+    return undefined;
+  }
+}
+
 /**
- * Logs the error type and stack frames only. The message is left out because it can carry SQL,
+ * Logs the error type, a validated error code and stack frames only. The message is left out because it can carry SQL,
  * emails or tokens, and server logs are held to the same no-secrets rule as responses.
  */
 function logUnexpected(err: unknown, requestId: string): void {
@@ -258,7 +281,9 @@ function logUnexpected(err: unknown, requestId: string): void {
       .filter((line) => /^\s+at /.test(line));
     summary = [err.name, ...frames].join("\n");
   }
-  console.error(`[http] unhandled error requestId=${requestId} ${summary}`);
+  const code = loggableCode(err);
+  const codeField = code === undefined ? "" : ` code=${code}`;
+  console.error(`[http] unhandled error requestId=${requestId}${codeField} ${summary}`);
 }
 
 export function toErrorResponse(
