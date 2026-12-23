@@ -5,13 +5,14 @@ import { eq } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { bootstrapGuestAccessPolicy, reconcileApiTokenGeneration } from "@/modules/access/bootstrap";
 import { decryptHouseCode, verifyHouseCode } from "@/modules/access/crypto";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createLeakAudit } from "./support/leak-scanner";
 
 // Passes through to the real function; the spy proves how the code generator draws.
 vi.mock("node:crypto", async (importOriginal) => {
@@ -41,6 +42,7 @@ const ACCESS_TABLES = [
 let database: EphemeralDb;
 let pool: pg.Pool;
 let db: NodePgDatabase<typeof schema>;
+const audit = createLeakAudit();
 
 const later = () => new Date(Date.now() + 60_000);
 
@@ -122,6 +124,10 @@ beforeAll(async () => {
 afterAll(async () => {
   await pool?.end();
   await database?.drop();
+});
+
+afterEach(async () => {
+  await audit.assertClean(db);
 });
 
 describe("T1: access and identity migration", () => {
@@ -278,6 +284,7 @@ async function captureLogs<T>(work: () => Promise<T>): Promise<{ result: T; logs
     return { result: await work(), logs: lines.join("\n") };
   } finally {
     for (const spy of spies) spy.mockRestore();
+    audit.logs.push(...lines);
   }
 }
 
@@ -324,6 +331,7 @@ describe("T2: GuestAccessPolicy bootstrap", () => {
     const code = decryptHouseCode(row.houseCodeCiphertext, row.houseCodeNonce);
     expect(code).toMatch(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/);
     await expect(verifyHouseCode(code, row.houseCodeHash)).resolves.toBe(true);
+    audit.houseCode(code);
     // Eight draws per call, each over the whole 31-character alphabet.
     expect(vi.mocked(randomInt).mock.calls).toEqual(Array.from({ length: 16 }, () => [31]));
     expect(logs).toBe('{"event":"guest_access_policy_bootstrapped","accessEpoch":1}');

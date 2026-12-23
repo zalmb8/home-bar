@@ -8,6 +8,7 @@ import {
   closeSeedDb,
   coHostEmail,
   houseCode,
+  ORIGIN,
   query,
   resetAccessState,
   seedDisplay,
@@ -37,6 +38,20 @@ const test = base.extend<{ problems: Problems }>({
     async ({ page }, use) => {
       const seen: string[] = [];
       const expected: [string, string][] = [];
+      page.on("response", (response) => {
+        const { origin, pathname } = new URL(response.url());
+        const api = pathname.startsWith("/api/v1/");
+        const html = response.headers()["content-type"]?.startsWith("text/html");
+        if (origin !== ORIGIN || !(api || html)) return;
+        const headers = response.headers();
+        const isPrivate =
+          headers["x-robots-tag"] === "noindex, nofollow" &&
+          (!api ||
+            (headers["x-request-id"]?.startsWith("req_") &&
+              headers["vary"]?.includes("Authorization, Cookie") &&
+              headers["cache-control"] === "no-store"));
+        if (!isPrivate) seen.push(`privacy headers: ${response.status()} ${pathname} ${JSON.stringify(headers)}`);
+      });
       page.on("pageerror", (error) => seen.push(`pageerror: ${error.message}`));
       page.on("console", (message) => {
         if (message.type() !== "error") return;

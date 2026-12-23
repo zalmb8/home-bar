@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
@@ -13,6 +13,7 @@ import { verifyRollingQrToken } from "@/modules/access/crypto";
 import * as projections from "@/modules/access/projections";
 import type { AuthContext, PrincipalType } from "@/modules/access/types";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createLeakAudit } from "./support/leak-scanner";
 
 const PUBLIC_KEYS = ["avatarHash16", "createdAt", "displayName", "googleSub", "id", "updatedAt"];
 const hostId = "01930000-0000-7000-8000-000000000001";
@@ -25,6 +26,7 @@ let database: EphemeralDb;
 let pool: pg.Pool;
 let db: NodePgDatabase<typeof schema>;
 const statements: string[] = [];
+const audit = createLeakAudit();
 
 function useAllowlist(value: string) {
   vi.stubEnv("COHOST_ALLOWLIST", value);
@@ -85,6 +87,13 @@ afterAll(async () => {
   resetEnvForTest();
   await pool?.end();
   await database?.drop();
+});
+
+beforeEach(() => void audit.captureConsole());
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await audit.assertClean(db);
 });
 
 describe("T6: rolling QR minting", () => {

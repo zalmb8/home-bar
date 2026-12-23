@@ -34,8 +34,11 @@ import {
   verifyGuestPassToken,
 } from "@/modules/access/crypto";
 import { isTransientDbError } from "@/modules/access/access-service";
+import { authenticateRequest } from "@/modules/access/auth-middleware";
 import * as limits from "@/modules/access/rate-limit";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createLeakAudit } from "./support/leak-scanner";
+import { policies } from "./support/test-routes";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const HOST_EMAIL = "cohost@example.com";
@@ -48,7 +51,8 @@ const cocktailId = "01930000-0000-7000-8000-0000000000c1";
 const LONG_NAME = "\u{1F378}".repeat(120);
 
 let database: EphemeralDb;
-const logs: string[] = [];
+const audit = createLeakAudit();
+const { logs } = audit;
 let ipCounter = 0;
 const nextIp = () => `10.1.${Math.floor(++ipCounter / 250)}.${ipCounter % 250}`;
 
@@ -76,7 +80,8 @@ function request(path: string, options: Options = {}) {
 }
 
 async function send(handler: (req: Request) => Promise<Response>, path: string, options: Options = {}) {
-  const response = await handler(request(path, options));
+  const req = request(path, options);
+  const response = await audit.capture(req, await handler(req));
   const type = response.headers.get("content-type") ?? "";
   const text = await response.text();
   const body = type.startsWith("application/json") ? JSON.parse(text) : null;
@@ -180,6 +185,9 @@ beforeAll(async () => {
   };
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
+  // Codes the tests choose themselves; generated ones are read from the database and reveal responses.
+  for (const code of ["VESPER-42", "NEGRONI-2026"]) audit.houseCode(code);
+  audit.forbid("database password", "hunter2");
   await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
@@ -202,16 +210,14 @@ beforeAll(async () => {
 beforeEach(async () => {
   limits.resetRateLimitStateForTest();
   await getDb().delete(schema.rateLimitBuckets);
-  logs.length = 0;
-  for (const method of ["log", "warn", "error"] as const) {
-    vi.spyOn(console, method).mockImplementation((...args) => void logs.push(args.join(" ")));
-  }
+  audit.captureConsole();
 });
 
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   await limits.flushThrottledWritesForTest();
+  await audit.assertClean();
 });
 
 afterAll(async () => {
@@ -251,6 +257,11 @@ describe("T17 entry redirects", () => {
     const verified = verifyGuestPassToken(token, await epoch());
     expect(verified.valid && verified.payload.src).toBe("invite");
     expect(verified.valid && verified.payload.exp).toBeGreaterThan(now() + 86_000);
+
+    const guest = await session(guestId);
+    const unlocked = await enter("invite", await inv(), { cookie: [guest.cookie, old] });
+    expect(unlocked.status).toBe(303);
+    expect(unlocked.cookies.find((c) => c.startsWith("hb_guest_pass="))).toContain("Max-Age=86400");
   });
 
   it("keeps a Co-Host as a Co-Host", async () => {
@@ -358,6 +369,8 @@ describe("T18 House Code", () => {
     expect(view.body).toMatchObject({ houseCode: "VESPER-42", accessEpoch: before + 1 });
     expect((await send(getHouseCode, "/api/v1/access/house-code", { headers: admin.headers })).status).toBe(200);
     expect((await enter("qr", await qr(tv.id))).headers.get("location")).toBe("/");
+    const asDisplay = await authenticateRequest(request("/api/v1/test", { cookie: [tv.cookie] }), policies.media);
+    expect(asDisplay).toMatchObject({ ok: true, auth: { principalType: "DISPLAY_SESSION" } });
     const [policy] = await getDb().select().from(schema.guestAccessPolicy);
     expect(policy).toMatchObject({ rotatedByActorType: "cohost_browser", rotatedByActorId: hostId });
   });
@@ -413,6 +426,8 @@ describe("House Code unlock", () => {
     const ip = nextIp();
     const burst = await Promise.all(Array.from({ length: 15 }, () => unlockWith("WRONG-CODE", { ip })));
     expect(burst.filter((r) => r.code === "HOUSE_CODE_INVALID")).toHaveLength(10);
+    // T16(a): a restart drops every in-process map; the lockout is in PostgreSQL.
+    limits.resetRateLimitStateForTest();
     const locked = await unlockWith("NEGRONI-2026", { ip });
     expect(locked.status).toBe(429);
     expect(locked.body.error.details.bucket).toBe("hc");
