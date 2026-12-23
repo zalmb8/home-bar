@@ -135,14 +135,16 @@ async function shutDown(
   closeDb: () => Promise<void>,
 ): Promise<void> {
   const exit = process.exit.bind(process);
-  setTimeout(() => {
+  const forceExitTimer = setTimeout(() => {
     console.error("[shutdown] timed out; forcing exit");
     exit(1);
   }, SHUTDOWN_TIMEOUT_MS);
+  forceExitTimer.unref?.();
 
   await drain(signal, inherited, exit);
   await runShutdownHooks();
   await closeDb().catch(() => console.error("[shutdown] closing the database pool failed"));
+  clearTimeout(forceExitTimer);
   exit(0);
 }
 

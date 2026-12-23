@@ -1,12 +1,9 @@
 // 24-hour Idempotency-Key replay protection (ADR-004 §1.7).
 import { createHash } from "node:crypto";
 import { and, eq, gt, lte, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type pg from "pg";
 import { z } from "zod";
 
-import { getDb, type DbExecutor, type DbTransaction } from "@/db";
-import * as schema from "@/db/schema";
+import { getDb, guardedTransaction, type DbExecutor, type DbTransaction } from "@/db";
 import { idempotencyKeys } from "@/db/schema/access";
 import { AppError, badRequest, conflict, serviceUnavailable } from "@/lib/http/errors";
 import { timingSafeEqualBytes } from "./crypto";
@@ -49,24 +46,7 @@ function replay(row: typeof idempotencyKeys.$inferSelect, input: Fingerprint, ha
   return { statusCode: row.statusCode, body: envelope.data.body ?? null };
 }
 
-/**
- * Drizzle 0.45 issues BEGIN outside its try block, so a failed BEGIN on a pool never releases the
- * client. Checking the client out here makes the release unconditional. The pool's release hook
- * (src/db) discards a client that is left busy or inside a transaction.
- */
-export async function guardedTransaction<T>(work: (tx: DbTransaction) => Promise<T>): Promise<T> {
-  const pool = (getDb() as unknown as { $client: pg.Pool }).$client;
-  const client = await pool.connect();
-  // A connection that drops while checked out must not become an unhandled 'error' event.
-  const ignore = () => {};
-  client.on("error", ignore);
-  try {
-    return await drizzle(client, { schema }).transaction(work);
-  } finally {
-    client.removeListener("error", ignore);
-    client.release();
-  }
-}
+export { guardedTransaction };
 
 export async function withIdempotencyKey<T>(input: {
   actorKey: string;

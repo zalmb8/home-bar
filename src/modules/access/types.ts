@@ -22,9 +22,7 @@ export interface AuthContext {
   rateLimitHeaders: Record<string, string>;
 }
 
-export interface RoutePolicy {
-  allowedPrincipals: readonly PrincipalType[];
-  requiredApiTokenScope?: ApiTokenScope;
+interface RoutePolicyBase {
   hardBanReason?: string;
   isPromotionRoute: boolean;
   isCoHostOnly?: boolean;
@@ -32,6 +30,13 @@ export interface RoutePolicy {
   isCheckIn?: boolean;
   failureMode: "api_json" | "html_gate_redirect" | "promotion_pairing_screen";
 }
+
+/** A policy that can admit an API Token must say which scope the token needs. */
+export type RoutePolicy = RoutePolicyBase &
+  (
+    | { allowedPrincipals: readonly Exclude<PrincipalType, "API_TOKEN">[]; requiredApiTokenScope?: never }
+    | { allowedPrincipals: readonly PrincipalType[]; requiredApiTokenScope: ApiTokenScope }
+  );
 
 export type AuthResult =
   | { ok: true; auth: AuthContext }

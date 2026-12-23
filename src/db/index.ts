@@ -26,11 +26,21 @@ function connect(): Connection {
     // The client timer starts before the server's. The margin lets PostgreSQL cancel first, so
     // callers get SQLSTATE 57014; this remains the backstop for a server that stops answering.
     query_timeout: env.DB_STATEMENT_TIMEOUT_MS + 250,
+    // Bounds a transaction whose callback hangs between statements, which neither timer above sees.
+    // The floor clears the longest legitimate in-transaction wait (the 5s locked avatar delete).
+    idle_in_transaction_session_timeout: Math.max(env.DB_STATEMENT_TIMEOUT_MS * 3, 10_000),
   });
-  // Without a listener, a dropped idle connection crashes the process.
-  pool.on("error", (error: Error & { code?: string }) => {
-    console.error(`[db] idle connection error (${error.code ?? error.name})`);
+  // pg-pool listens only while a client is idle. Without this, a connection that drops while
+  // checked out (the timeout above does that) is an unhandled 'error' event.
+  pool.on("connect", (client) => {
+    client.on("error", (error: Error & { code?: string }) => {
+      const code = [error.code, error.name].find((value) => value && /^[0-9A-Z_]{2,32}$/.test(value));
+      console.error(`[db] client connection error (${code ?? "unknown"})`);
+    });
   });
+  // Without a listener, a dropped idle connection crashes the process. The client listener below
+  // has already logged it.
+  pool.on("error", () => {});
   // query_timeout rejects a query without closing its socket, so a failed rollback can release a
   // client that is still busy or inside a transaction. Ending it here makes pg-pool remove it.
   pool.on("release", (error, client) => {
@@ -57,6 +67,24 @@ export const db: DbClient = new Proxy({} as DbClient, {
   },
   has: (_target, property) => Reflect.has(getDb(), property),
 });
+
+/**
+ * Drizzle 0.45 issues BEGIN outside its try block, so a failed BEGIN on a pool never releases the
+ * client. Checking the client out here makes the release unconditional. The pool's release hook
+ * discards a client that is left busy or inside a transaction.
+ */
+export async function guardedTransaction<T>(
+  work: (tx: DbTransaction) => Promise<T>,
+  config?: Parameters<DbClient["transaction"]>[1],
+): Promise<T> {
+  const pool = (getDb() as unknown as { $client: pg.Pool }).$client;
+  const client = await pool.connect();
+  try {
+    return await drizzle(client, { schema }).transaction(work, config);
+  } finally {
+    client.release();
+  }
+}
 
 export async function checkDbReadiness(timeoutMs = 2000): Promise<{ ok: boolean; latencyMs: number }> {
   const startedAt = Date.now();

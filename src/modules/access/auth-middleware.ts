@@ -134,15 +134,20 @@ async function authenticateApiToken(attempt: Attempt, authorization: string, smu
   }
   if (now >= token.expiresAt) throw await reject("API_TOKEN_EXPIRED");
 
-  if (policy.hardBanReason !== undefined || !policy.allowedPrincipals?.includes("API_TOKEN")) {
+  if (policy.hardBanReason !== undefined || !(policy.allowedPrincipals as readonly PrincipalType[] | undefined)?.includes("API_TOKEN")) {
     throw forbidden("API_TOKEN_ACTION_FORBIDDEN", "API Tokens cannot perform this action.", {
       reason: policy.hardBanReason ?? "api_token_not_allowed",
     });
   }
   const scope = scopeSchema.safeParse(token.scope);
   if (!scope.success) throw serviceUnavailable();
+  // The type requires it; a policy built around the type must not admit a `read` token by omission.
   const required = policy.requiredApiTokenScope;
-  if (required && SCOPE_RANK[scope.data] < SCOPE_RANK[required]) {
+  if (!required) {
+    console.warn(JSON.stringify({ level: "warn", event: "api_token_route_policy_missing_scope", requestId }));
+    throw serviceUnavailable();
+  }
+  if (SCOPE_RANK[scope.data] < SCOPE_RANK[required]) {
     throw forbidden("API_TOKEN_INSUFFICIENT_SCOPE", "The API Token scope is insufficient.", {
       requiredScope: required,
       actualScope: scope.data,
@@ -266,7 +271,7 @@ async function authenticatePromotion(attempt: Attempt): Promise<AuthContext> {
 
 async function authenticateBrowser(attempt: Attempt): Promise<AuthContext> {
   const { policy, cookies } = attempt;
-  const allowed = policy.allowedPrincipals;
+  const allowed: readonly PrincipalType[] = policy.allowedPrincipals;
 
   const rawIdentity = cookies.get(COOKIE_IDENTITY);
   const identity = rawIdentity === undefined ? null : await readIdentity(attempt, rawIdentity);
