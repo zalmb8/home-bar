@@ -85,6 +85,11 @@ const bearer = { BearerAuth: [] };
 const coHost = { CoHostCookie: [] };
 const guest = { GuestPassCookie: [] };
 const anonymous = {};
+openApiRegistry.registerComponent("securitySchemes", "PairPollCookie", {
+  type: "apiKey",
+  in: "cookie",
+  name: "hb_pair_poll",
+});
 const BROWSER = [anonymous, coHost, guest];
 const ADMIN = [coHost, bearer];
 
@@ -204,7 +209,7 @@ const ROUTES: Route[] = [
     method: "post",
     path: "/api/v1/promotion/pairings/claim",
     summary: "Poll with the hb_pair_poll cookie and claim the display session." + BROWSER_ONLY,
-    security: BROWSER,
+    security: [{ PairPollCookie: [] }],
     body: emptyBody,
     response: pairingClaim,
   },

@@ -776,7 +776,23 @@ describe("OpenAPI registrations", () => {
     const operations = Object.entries(paths).flatMap(([path, item]) =>
       Object.keys(item!).map((method) => `${method} ${path}`),
     );
-    expect(operations).toHaveLength(13);
+    // Later stories add operations, so only STR-010's own are required here.
+    const own = [
+      "get /api/v1/auth/session",
+      "post /api/v1/auth/logout",
+      "post /api/v1/auth/house-code",
+      "get /api/v1/access/house-code",
+      "post /api/v1/access/house-code",
+      "post /api/v1/access/invite-links",
+      "post /api/v1/promotion/pairings",
+      "post /api/v1/promotion/pairings/claim",
+      "post /api/v1/promotion/pairings/approve",
+      "get /api/v1/promotion/displays",
+      "delete /api/v1/promotion/displays",
+      "delete /api/v1/promotion/displays/{id}",
+      "post /api/v1/promotion/displays/local-unpair",
+    ];
+    expect(operations).toEqual(expect.arrayContaining(own));
     for (const path of ["auth/house-code", "access/house-code", "promotion/pairings/approve"]) {
       expect(paths[`/api/v1/${path}`]!.post!.requestBody).toMatchObject({ required: true });
     }
