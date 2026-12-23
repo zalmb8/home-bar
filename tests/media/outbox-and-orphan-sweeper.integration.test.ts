@@ -1,0 +1,588 @@
+// VER-003 T14-T16 and T27-T29 (STR-015) on PostgreSQL 16 and the local filesystem media store.
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import type { S3Client } from "@aws-sdk/client-s3";
+import { eq, sql } from "drizzle-orm";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { closeDb, type DbExecutor } from "@/db";
+import * as schema from "@/db/schema";
+import { resetEnvForTest } from "@/env";
+import {
+  getMediaBlobStore,
+  LocalFsMediaBlobStore,
+  R2MediaBlobStore,
+  resetMediaBlobStoreForTest,
+  type MediaBlobStore,
+} from "@/lib/media/blob-store";
+import {
+  computeNextRetryAt,
+  drainMediaDeletionOutbox,
+  enqueueMediaDeletions,
+  reconcileOrphanMediaBlobs,
+  startOrphanMediaSweeper,
+  startOutboxRetrySweeper,
+  triggerOutboxDrain,
+} from "@/modules/media/outbox";
+import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+
+const { cocktailPhotos, cocktails, mediaDeletionOutbox, userProfiles } = schema;
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+let database: EphemeralDb;
+let pool: pg.Pool;
+let db: NodePgDatabase<typeof schema>;
+let mediaDir: string;
+let store: LocalFsMediaBlobStore;
+
+beforeAll(async () => {
+  database = await createEphemeralDb("ver003_outbox");
+  pool = new pg.Pool({ connectionString: database.url, max: 4 });
+  db = drizzle(pool, { schema });
+  await migrate(db, { migrationsFolder: "./drizzle" });
+  mediaDir = await mkdtemp(path.join(tmpdir(), "homebar-outbox-"));
+  Object.assign(process.env, {
+    APP_ENV: "test",
+    APP_ORIGIN: "http://127.0.0.1:3000",
+    APP_SIGNING_SECRET: "11".repeat(32),
+    GOOGLE_CLIENT_ID: "test-client",
+    GOOGLE_CLIENT_SECRET: "test-secret",
+    DATABASE_URL: database.url,
+    MEDIA_STORE_MODE: "local",
+    LOCAL_MEDIA_DIR: mediaDir,
+  });
+  resetEnvForTest();
+  resetMediaBlobStoreForTest();
+  await closeDb();
+});
+
+beforeEach(async () => {
+  await db.delete(mediaDeletionOutbox);
+  await db.delete(cocktailPhotos);
+  await db.delete(cocktails);
+  await db.delete(userProfiles);
+  await rm(mediaDir, { recursive: true, force: true });
+  store = new LocalFsMediaBlobStore({ localMediaDir: mediaDir });
+});
+
+afterAll(async () => {
+  try {
+    await closeDb();
+    await pool?.end();
+  } finally {
+    await database?.drop();
+    if (mediaDir) await rm(mediaDir, { recursive: true, force: true });
+  }
+});
+
+const photoKey = () => `cocktails/${randomUUID()}/${randomUUID()}/thumb.webp`;
+const avatarKey = (userId: string, hash = randomBytes(8).toString("hex")) => `avatars/${userId}/${hash}.webp`;
+
+async function blob(key: string, ageMs = 0): Promise<string> {
+  await store.put({ key, body: Buffer.from("webp"), contentType: "image/webp" });
+  if (ageMs > 0) {
+    const then = new Date(Date.now() - ageMs);
+    await utimes(path.join(mediaDir, key), then, then);
+  }
+  return key;
+}
+
+async function exists(key: string): Promise<boolean> {
+  const found = await store.getStream(key);
+  found?.stream.destroy();
+  return found !== null;
+}
+
+const rows = () => db.select().from(mediaDeletionOutbox).orderBy(mediaDeletionOutbox.objectKey);
+const enqueue = (...keys: string[]) => db.transaction((tx) => enqueueMediaDeletions(tx, keys));
+
+async function profile(avatarHash16: string | null, id: string = randomUUID()): Promise<string> {
+  await db.insert(userProfiles).values({ id, googleSub: randomUUID(), displayName: "Guest", avatarHash16 });
+  return id;
+}
+
+const setAvatar = (userId: string, avatarHash16: string) =>
+  db.update(userProfiles).set({ avatarHash16 }).where(eq(userProfiles.id, userId));
+
+/** The real local store with one method replaced. */
+function storeWith(overrides: Partial<MediaBlobStore>): MediaBlobStore {
+  return {
+    put: (input) => store.put(input),
+    getStream: (key) => store.getStream(key),
+    delete: (key, opts) => store.delete(key, opts),
+    listPrefix: (prefix) => store.listPrefix(prefix),
+    ...overrides,
+  };
+}
+
+const failingStore = (message = "503 Service Unavailable") =>
+  storeWith({ delete: vi.fn(async () => Promise.reject(new Error(message))) });
+
+describe("T14 transactional enqueue", () => {
+  it("leaves no rows after a rollback and deduplicates on commit, then drains", async () => {
+    const [first, second] = [await blob(photoKey()), await blob(photoKey())];
+
+    await expect(
+      db.transaction(async (tx) => {
+        await enqueueMediaDeletions(tx, [first, second, first]);
+        throw new Error("rollback");
+      }),
+    ).rejects.toThrow("rollback");
+    expect(await rows()).toHaveLength(0);
+
+    const before = Date.now();
+    await enqueue(first, ` ${second} `, first, "", "  ");
+    const pending = await rows();
+    expect(pending.map((row) => row.objectKey)).toEqual([first, second].sort());
+    for (const row of pending) {
+      expect(row).toMatchObject({ attempts: 0, lastError: null });
+      expect(row.id[14]).toBe("7");
+      expect(row.nextRetryAt.getTime()).toBeGreaterThanOrEqual(before);
+      expect(row.nextRetryAt.getTime()).toBeLessThanOrEqual(Date.now());
+    }
+
+    triggerOutboxDrain();
+    triggerOutboxDrain();
+    triggerOutboxDrain();
+    await vi.waitFor(async () => expect(await rows()).toHaveLength(0), { timeout: 5_000 });
+    expect(await exists(first)).toBe(false);
+    expect(await exists(second)).toBe(false);
+  });
+
+  it("follows a full batch with another pass and picks up work queued meanwhile", async () => {
+    await enqueue(...Array.from({ length: 120 }, photoKey));
+    triggerOutboxDrain();
+    await vi.waitFor(async () => expect(await rows()).toHaveLength(0), { timeout: 10_000 });
+  });
+
+  it("coalesces triggers made while a pass is in flight into one follow-up pass", async () => {
+    const [first, second] = [await blob(photoKey()), await blob(photoKey())];
+    const shared = getMediaBlobStore();
+    const original = shared.delete.bind(shared);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let active = 0;
+    let maxActive = 0;
+    const remove = vi.spyOn(shared, "delete").mockImplementation(async (key, opts) => {
+      maxActive = Math.max(maxActive, ++active);
+      try {
+        await gate;
+        await original(key, opts);
+      } finally {
+        active -= 1;
+      }
+    });
+    try {
+      await enqueue(first);
+      triggerOutboxDrain();
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+
+      // Queued after the first pass read its batch, so only a rerun can reach it.
+      await enqueue(second);
+      triggerOutboxDrain();
+      triggerOutboxDrain();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(remove).toHaveBeenCalledTimes(1);
+
+      release();
+      await vi.waitFor(async () => expect(await rows()).toHaveLength(0), { timeout: 5_000 });
+      expect(remove.mock.calls.map(([key]) => key)).toEqual([first, second]);
+      expect(maxActive).toBe(1);
+    } finally {
+      release();
+      remove.mockRestore();
+    }
+  });
+
+  it.each(["../secret", "secret/a.webp", "cocktails/", "cocktails/../avatars/x", "avatars/abc/def.webp"])(
+    "rejects %s before any insert",
+    async (bad) => {
+      await db.transaction(async (tx) => {
+        await expect(enqueueMediaDeletions(tx, [photoKey(), bad])).rejects.toThrow("invalid media key");
+      });
+      expect(await rows()).toHaveLength(0);
+    },
+  );
+
+  it("is a no-op for an empty list", async () => {
+    const tx = { insert: vi.fn() };
+    await enqueueMediaDeletions(tx as never, ["", "  "]);
+    expect(tx.insert).not.toHaveBeenCalled();
+  });
+
+  it("treats an already absent blob as deleted", async () => {
+    await enqueue(photoKey());
+    expect(await drainMediaDeletionOutbox({ db, blobStore: store })).toEqual({ processed: 1, deleted: 1, failed: 0 });
+    expect(await rows()).toHaveLength(0);
+  });
+});
+
+describe("T15 retry with backoff", () => {
+  it("doubles from 30s and caps at one hour", () => {
+    const now = new Date("2026-12-23T00:00:00Z");
+    const delays = [0, 1, 2, 3, 4, 5, 6, 7, 8, 50].map(
+      (attempts) => (computeNextRetryAt(attempts, now).getTime() - now.getTime()) / 1_000,
+    );
+    expect(delays).toEqual([30, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]);
+  });
+
+  it("keeps the row with a sanitized error, skips it until due, then clears it", async () => {
+    const key = await blob(photoKey());
+    await enqueue(key);
+    const now = new Date();
+    const secret = "a1b2c3d4".repeat(8);
+    const broken = failingStore(
+      `503 SlowDown secretAccessKey=hunter2 Authorization: Bearer abc.def https://user:pw@r2.example/x ${secret} ${"x ".repeat(600)}`,
+    );
+
+    expect(await drainMediaDeletionOutbox({ db, blobStore: broken, now })).toEqual({
+      processed: 1,
+      deleted: 0,
+      failed: 1,
+    });
+    const [row] = await rows();
+    expect(row!.attempts).toBe(1);
+    expect(row!.nextRetryAt.getTime()).toBe(now.getTime() + 30_000);
+    expect(row!.lastError).toContain("503 SlowDown");
+    expect(row!.lastError!.length).toBeLessThanOrEqual(500);
+    for (const leaked of ["hunter2", "abc.def", "user:pw", secret]) expect(row!.lastError).not.toContain(leaked);
+
+    const early = new Date(now.getTime() + 10_000);
+    expect(await drainMediaDeletionOutbox({ db, blobStore: store, now: early })).toMatchObject({ processed: 0 });
+    expect(await exists(key)).toBe(true);
+
+    const due = new Date(now.getTime() + 31_000);
+    expect(await drainMediaDeletionOutbox({ db, blobStore: store, now: due })).toMatchObject({ deleted: 1 });
+    expect(await exists(key)).toBe(false);
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it("keeps SQL and bound parameters out of last_error and stderr", async () => {
+    const userId = await profile(null);
+    await enqueue(await blob(avatarKey(userId), HOUR));
+    const badQuery = () => db.execute(sql`SELECT * FROM no_such_table WHERE x = ${"bound-secret"}`);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // The avatar row's transaction fails with a real DrizzleQueryError, which lands in last_error.
+      const failingTx = {
+        select: db.select.bind(db),
+        update: db.update.bind(db),
+        transaction: badQuery,
+      } as unknown as DbExecutor;
+      expect(await drainMediaDeletionOutbox({ db: failingTx, blobStore: store })).toMatchObject({ failed: 1 });
+      expect((await rows())[0]!.lastError).toBe("database query failed (42P01)");
+
+      // A failure of the drain itself reaches the sweeper's log.
+      const stop = startOutboxRetrySweeper({
+        intervalMs: 10,
+        db: countingDb(badQuery as unknown as () => Promise<[]>),
+      });
+      try {
+        await vi.waitFor(() => expect(errors).toHaveBeenCalled());
+      } finally {
+        stop();
+      }
+      const logged = errors.mock.calls.flat().join("\n");
+      expect(logged).toContain("database query failed (42P01)");
+      for (const leaked of ["Failed query", "params:", "bound-secret", "no_such_table"]) {
+        expect(logged).not.toContain(leaked);
+      }
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("redacts a URL password that contains @", async () => {
+    await enqueue(await blob(photoKey()));
+    await drainMediaDeletionOutbox({ db, blobStore: failingStore("connect postgres://u:p@ss@db/x failed") });
+    expect((await rows())[0]!.lastError).toBe("connect postgres://[redacted]@db/x failed");
+  });
+
+  it("continues the batch past a failed row", async () => {
+    const bad = await blob(photoKey());
+    const good = await blob(photoKey());
+    await enqueue(bad, good);
+    const flaky = storeWith({
+      delete: async (key) => (key === bad ? Promise.reject(new Error("503")) : store.delete(key)),
+    });
+    expect(await drainMediaDeletionOutbox({ db, blobStore: flaky })).toEqual({ processed: 2, deleted: 1, failed: 1 });
+    expect((await rows()).map((row) => row.objectKey)).toEqual([bad]);
+  });
+});
+
+describe("T16 orphan reconciliation", () => {
+  it("keeps referenced and young blobs and deletes old orphans", async () => {
+    const cocktailId = randomUUID();
+    const photoId = randomUUID();
+    await db.insert(cocktails).values({ id: cocktailId, name: "Negroni", preparationSteps: ["Stir"] });
+    await db.insert(cocktailPhotos).values({
+      id: photoId,
+      cocktailId,
+      isHero: true,
+      displayOrder: 0,
+      thumbWidth: 1,
+      thumbHeight: 1,
+      thumbByteSize: 1,
+      detailWidth: 1,
+      detailHeight: 1,
+      detailByteSize: 1,
+      displayWidth: 1,
+      displayHeight: 1,
+      displayByteSize: 1,
+    });
+    const hash = randomBytes(8).toString("hex");
+    const userId = await profile(hash);
+    const referenced: string[] = [];
+    // The new thumb is referenced too; it must count as young, because the grace window is checked first.
+    for (const [variant, age] of [["thumb", 0], ["detail", 90 * 24 * HOUR], ["display", 90 * 24 * HOUR]] as const) {
+      referenced.push(await blob(`cocktails/${cocktailId}/${photoId}/${variant}.webp`, age));
+    }
+    referenced.push(await blob(avatarKey(userId, hash), 48 * HOUR));
+    const young = await blob(photoKey(), 12 * HOUR);
+    const almost = await blob(photoKey(), 24 * HOUR - MINUTE);
+    const oldPhoto = await blob(photoKey(), 24 * HOUR + MINUTE);
+    const oldAvatar = await blob(avatarKey(userId), 30 * HOUR);
+
+    const expected = { scanned: 8, skippedGraceWindow: 3, referenced: 3, errors: 0 };
+    expect(await reconcileOrphanMediaBlobs({ blobStore: store, dryRun: true })).toEqual({
+      ...expected,
+      orphansDeleted: 0,
+    });
+    expect(await exists(oldPhoto)).toBe(true);
+
+    // Default getReferencedKeys: the real catalog and profile projections.
+    expect(await reconcileOrphanMediaBlobs({ blobStore: store })).toEqual({ ...expected, orphansDeleted: 2 });
+    for (const key of [...referenced, young, almost]) expect(await exists(key)).toBe(true);
+    expect(await exists(oldPhoto)).toBe(false);
+    expect(await exists(oldAvatar)).toBe(false);
+  });
+
+  it("counts a failed delete and carries on", async () => {
+    const bad = await blob(photoKey(), 25 * HOUR);
+    const good = await blob(photoKey(), 25 * HOUR);
+    const flaky = storeWith({
+      delete: async (key) => (key === bad ? Promise.reject(new Error("503")) : store.delete(key)),
+    });
+    expect(await reconcileOrphanMediaBlobs({ blobStore: flaky })).toMatchObject({ orphansDeleted: 1, errors: 1 });
+    expect(await exists(good)).toBe(false);
+  });
+});
+
+describe("T27 pending keys and live avatars", () => {
+  it("(a) re-enqueues a pending key without error", async () => {
+    const key = photoKey();
+    await enqueue(key);
+    await enqueue(key);
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it("(b) never deletes a reverted A → B → A avatar", async () => {
+    const userId = await profile(null);
+    const hashA = randomBytes(8).toString("hex");
+    const keyA = await blob(avatarKey(userId, hashA), HOUR);
+    await setAvatar(userId, randomBytes(8).toString("hex"));
+    await enqueue(keyA);
+
+    const now = new Date();
+    const broken = failingStore();
+    expect(await drainMediaDeletionOutbox({ db, blobStore: broken, now })).toMatchObject({ failed: 1 });
+    expect((await rows())[0]).toMatchObject({ attempts: 1 });
+
+    await setAvatar(userId, hashA);
+    const due = new Date(now.getTime() + 31_000);
+    expect(await drainMediaDeletionOutbox({ db, blobStore: store, now: due })).toEqual({
+      processed: 1,
+      deleted: 0,
+      failed: 0,
+    });
+    expect(await exists(keyA)).toBe(true);
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it("(c) defers a recently written avatar and deletes it once 10 minutes old", async () => {
+    const userId = await profile(null);
+    const key = await blob(avatarKey(userId), 9 * MINUTE);
+    await enqueue(key);
+    const now = new Date();
+
+    expect(await drainMediaDeletionOutbox({ db, blobStore: store, now })).toEqual({
+      processed: 1,
+      deleted: 0,
+      failed: 0,
+    });
+    expect(await exists(key)).toBe(true);
+    expect((await rows())[0]).toMatchObject({ attempts: 0 });
+    expect((await rows())[0]!.nextRetryAt.getTime()).toBe(now.getTime() + 10 * MINUTE);
+
+    const later = new Date(now.getTime() + 10 * MINUTE);
+    expect(await drainMediaDeletionOutbox({ db, blobStore: store, now: later })).toMatchObject({ deleted: 1 });
+    expect(await exists(key)).toBe(false);
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it("deletes the avatar of a purged profile", async () => {
+    const key = await blob(avatarKey(randomUUID()), HOUR);
+    await enqueue(key);
+    expect(await drainMediaDeletionOutbox({ db, blobStore: store })).toMatchObject({ deleted: 1 });
+    expect(await exists(key)).toBe(false);
+  });
+
+  it("aborts a hung avatar delete after 5s, holding the profile lock until then", async () => {
+    const userId = await profile(null);
+    const key = await blob(avatarKey(userId), HOUR);
+    await enqueue(key);
+    let started!: () => void;
+    const deleting = new Promise<void>((resolve) => (started = resolve));
+    let aborted = false;
+    const hung = storeWith({
+      delete: (_key, opts) =>
+        new Promise<void>((_resolve, reject) => {
+          opts!.signal!.addEventListener("abort", () => {
+            aborted = true;
+            reject(opts!.signal!.reason);
+          });
+          started();
+        }),
+    });
+
+    const startedAt = Date.now();
+    const drain = drainMediaDeletionOutbox({ db, blobStore: hung });
+    await deleting;
+    await expect(
+      pool.query("SELECT id FROM user_profiles WHERE id = $1 FOR UPDATE NOWAIT", [userId]),
+    ).rejects.toMatchObject({ code: "55P03" });
+
+    expect(await drain).toMatchObject({ deleted: 0, failed: 1 });
+    expect(aborted).toBe(true);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(4_900);
+    expect((await rows())[0]).toMatchObject({ attempts: 1 });
+    await expect(setAvatar(userId, "0".repeat(16))).resolves.toBeDefined();
+  });
+
+  it("passes the signal to R2 and honours it locally", async () => {
+    const send = vi.fn(async () => ({}));
+    const r2 = new R2MediaBlobStore({
+      bucket: "b",
+      endpoint: "http://127.0.0.1:1",
+      accessKeyId: "a",
+      secretAccessKey: "s",
+      client: { send } as unknown as S3Client,
+    });
+    const { signal } = new AbortController();
+    await r2.delete(photoKey(), { signal });
+    expect(send).toHaveBeenCalledWith(expect.anything(), { abortSignal: signal });
+
+    const key = await blob(photoKey());
+    await expect(store.delete(key, { signal: AbortSignal.abort() })).rejects.toThrow();
+    expect(await exists(key)).toBe(true);
+  });
+});
+
+/** Just enough of the query builder to count retry passes without real I/O under fake timers. */
+function countingDb(limit: () => Promise<[]>): DbExecutor {
+  return { select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit }) }) }) }) } as never;
+}
+
+describe("T28 sweeper lifecycle", () => {
+  it("chains both sweepers on their cadence, survives errors and stops cleanly", async () => {
+    vi.useFakeTimers();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    try {
+      const retry = vi.fn(async (): Promise<[]> => Promise.reject(new Error("db down")));
+      const referenced = vi.fn(async () => new Set<string>());
+      const stopRetry = startOutboxRetrySweeper({ db: countingDb(retry) });
+      const stopOrphan = startOrphanMediaSweeper({ blobStore: store, getReferencedKeys: referenced });
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(retry).toHaveBeenCalledTimes(0);
+      expect(referenced).toHaveBeenCalledTimes(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(referenced).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(retry).toHaveBeenCalledTimes(2);
+      expect(referenced).toHaveBeenCalledTimes(1);
+      // The sweep reads the real filesystem, so let it finish before moving the clock.
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(2));
+      await vi.advanceTimersByTimeAsync(6 * HOUR);
+      expect(referenced).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(2));
+
+      stopRetry();
+      stopOrphan();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(intervals).not.toHaveBeenCalled();
+    } finally {
+      intervals.mockRestore();
+      errors.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("is started by register() and stopped on SIGTERM", async () => {
+    const stopRetry = vi.fn();
+    const stopOrphan = vi.fn();
+    const startRetry = vi.fn(() => stopRetry);
+    const startOrphan = vi.fn(() => stopOrphan);
+    vi.resetModules();
+    vi.doMock("@/modules/media/outbox", () => ({
+      startOutboxRetrySweeper: startRetry,
+      startOrphanMediaSweeper: startOrphan,
+    }));
+    const signals = ["SIGTERM", "SIGINT"] as const;
+    const saved = signals.map((signal) => [signal, process.rawListeners(signal)] as const);
+    for (const signal of signals) process.removeAllListeners(signal);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+    vi.stubEnv("NEXT_RUNTIME", "nodejs");
+    vi.stubEnv("SKIP_STARTUP_CHECKS", "true");
+    try {
+      (await import("@/env")).resetEnvForTest();
+      await (await import("@/instrumentation")).register();
+      expect(exit).not.toHaveBeenCalled();
+      expect(startRetry).toHaveBeenCalledExactlyOnceWith({ intervalMs: 60_000 });
+      expect(startOrphan).toHaveBeenCalledExactlyOnceWith({ intervalMs: 21_600_000, graceWindowMs: 86_400_000 });
+      expect(stopRetry).not.toHaveBeenCalled();
+
+      process.emit("SIGTERM", "SIGTERM");
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+      expect(stopRetry).toHaveBeenCalledOnce();
+      expect(stopOrphan).toHaveBeenCalledOnce();
+    } finally {
+      for (const [signal, listeners] of saved) {
+        process.removeAllListeners(signal);
+        for (const listener of listeners) process.on(signal, listener as NodeJS.SignalsListener);
+      }
+      exit.mockRestore();
+      vi.unstubAllEnvs();
+      vi.doUnmock("@/modules/media/outbox");
+    }
+  });
+});
+
+describe("T29 fail closed", () => {
+  it("deletes nothing when the referenced keys cannot be read", async () => {
+    const keys = [await blob(photoKey(), 48 * HOUR), await blob(avatarKey(randomUUID()), 48 * HOUR)];
+    const remove = vi.fn(async () => {});
+    const list = vi.fn((prefix: string) => store.listPrefix(prefix));
+
+    await expect(
+      reconcileOrphanMediaBlobs({
+        blobStore: storeWith({ delete: remove, listPrefix: list }),
+        getReferencedKeys: async () => Promise.reject(new Error("projection failed")),
+      }),
+    ).rejects.toThrow("projection failed");
+
+    expect(remove).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    for (const key of keys) expect(await exists(key)).toBe(true);
+  });
+});
