@@ -1,0 +1,497 @@
+import { randomBytes } from "node:crypto";
+import { Readable } from "node:stream";
+
+import sharp from "sharp";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { InvalidMediaKeyError, type MediaBlobPutInput, type MediaBlobStore } from "@/lib/media/blob-store";
+import {
+  assertLibheifAvailable,
+  buildCocktailPhotoKeys,
+  processAndUploadCocktailPhoto,
+  rollbackUploadedPhotoKeys,
+} from "@/modules/media/photo-pipeline";
+import {
+  getActiveSharpSlotCount,
+  MAX_CONCURRENT_TRANSFORMS,
+  QUEUE_TIMEOUT_MS,
+  withSharpSlot,
+} from "@/modules/media/semaphore";
+import { assertLibheifAvailable as probe } from "@/instrumentation";
+
+const COCKTAIL = "019b31a4-7b20-7c10-9c42-1a2b3c4d5e6f";
+const PHOTO = "019b31b0-9911-7e20-b123-abcdef012345";
+const KEYS = buildCocktailPhotoKeys(COCKTAIL, PHOTO);
+const NAMES = ["thumb", "detail", "display"] as const;
+
+class MemoryStore implements MediaBlobStore {
+  objects = new Map<string, Buffer>();
+  puts: MediaBlobPutInput[] = [];
+  deletes: string[] = [];
+  async put(input: MediaBlobPutInput): Promise<void> {
+    this.puts.push(input);
+    this.objects.set(input.key, input.body as Buffer);
+  }
+  async delete(key: string): Promise<void> {
+    this.deletes.push(key);
+    this.objects.delete(key);
+  }
+  async getStream(): Promise<null> {
+    return null;
+  }
+  async *listPrefix(): AsyncGenerator<never> {}
+}
+
+const stream = (buf: Buffer) => Readable.from([buf]);
+const run = (buf: Buffer, blobStore: MediaBlobStore = new MemoryStore()) =>
+  processAndUploadCocktailPhoto(COCKTAIL, PHOTO, stream(buf), { blobStore });
+
+const canvas = (width: number, height: number, channels: 3 | 4 = 3) =>
+  sharp({ create: { width, height, channels, background: { r: 180, g: 40, b: 60, alpha: 1 } } });
+const smallJpeg = () => canvas(64, 48).jpeg().toBuffer();
+const noise = (width: number, height: number) =>
+  sharp(randomBytes(width * height * 3), { raw: { width, height, channels: 3 } });
+
+const stored = (store: MemoryStore, name: (typeof NAMES)[number]) => store.objects.get(KEYS[name])!;
+
+async function expectRejection(buf: Buffer, status: number, code?: string) {
+  const store = new MemoryStore();
+  const error = await run(buf, store).then(
+    () => expect.fail("expected a rejection"),
+    (e: unknown) => e,
+  );
+  expect(error).toMatchObject({ status, retryable: false });
+  if (code) expect(error).toMatchObject({ details: { fields: [{ field: "file", code }] } });
+  if (status === 415) {
+    expect(error).toMatchObject({
+      details: { allowedFormats: ["jpeg", "png", "webp", "heic", "heif"] },
+    });
+  }
+  expect(store.puts).toHaveLength(0);
+  expect(getActiveSharpSlotCount()).toBe(0);
+}
+
+function ftyp(major: string, ...compatible: string[]): Buffer {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(16 + compatible.length * 4);
+  head.write("ftyp", 4, "latin1");
+  return Buffer.concat([head, Buffer.from(`${major}\0\0\0\0${compatible.join("")}`, "latin1")]);
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("derivatives (T1)", () => {
+  it.each(["jpeg", "png", "webp"] as const)("stores three WebP variants for %s", async (format) => {
+    const store = new MemoryStore();
+    const { variants } = await run(await canvas(3000, 2000).toFormat(format).toBuffer(), store);
+
+    expect(store.puts.map((put) => put.key)).toEqual([KEYS.thumb, KEYS.detail, KEYS.display]);
+    expect(store.puts.every((put) => put.contentType === "image/webp")).toBe(true);
+    const sizes = { thumb: [640, 427], detail: [1200, 800], display: [2048, 1365] } as const;
+    for (const name of NAMES) {
+      const [width, height] = sizes[name];
+      expect(variants[name]).toEqual({
+        url: `/api/v1/media/cocktails/${PHOTO}/${name}`,
+        width,
+        height,
+        byteSize: stored(store, name).length,
+        mimeType: "image/webp",
+      });
+      expect(await sharp(stored(store, name)).metadata()).toMatchObject({
+        format: "webp",
+        space: "srgb",
+        width,
+        height,
+      });
+    }
+  });
+
+  it("keeps alpha and accepts CMYK input", async () => {
+    const alpha = new MemoryStore();
+    const translucent = { r: 180, g: 40, b: 60, alpha: 0.5 };
+    const png = await sharp({ create: { width: 40, height: 40, channels: 4, background: translucent } })
+      .png()
+      .toBuffer();
+    await run(png, alpha);
+    expect((await sharp(stored(alpha, "thumb")).metadata()).hasAlpha).toBe(true);
+
+    const cmyk = new MemoryStore();
+    await run(await canvas(40, 40).toColorspace("cmyk").jpeg().toBuffer(), cmyk);
+    expect((await sharp(stored(cmyk, "thumb")).metadata()).space).toBe("srgb");
+  });
+
+  it("re-exports the one libheif probe", () => {
+    expect(assertLibheifAvailable).toBe(probe);
+  });
+});
+
+describe("keys", () => {
+  it("builds the immutable object keys", () => {
+    expect(KEYS.thumb).toBe(`cocktails/${COCKTAIL}/${PHOTO}/thumb.webp`);
+  });
+
+  it.each([
+    ["../etc", PHOTO],
+    [COCKTAIL, "nope"],
+  ])("rejects malformed IDs before reading the stream", async (cocktailId, photoId) => {
+    const source = stream(Buffer.from("x"));
+    const read = vi.spyOn(source, "read");
+    await expect(
+      processAndUploadCocktailPhoto(cocktailId, photoId, source, { blobStore: new MemoryStore() }),
+    ).rejects.toThrow(InvalidMediaKeyError);
+    expect(source.destroyed).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe("input size (T2)", () => {
+  it("destroys the stream as soon as it passes 10 MB", async () => {
+    let produced = 0;
+    const source = new Readable({
+      read() {
+        produced += 1;
+        this.push(Buffer.alloc(1024 * 1024));
+      },
+    });
+    await expect(
+      processAndUploadCocktailPhoto(COCKTAIL, PHOTO, source, { blobStore: new MemoryStore() }),
+    ).rejects.toMatchObject({ status: 413, retryable: false, details: { maxBytes: 10_485_760 } });
+    expect(source.destroyed).toBe(true);
+    expect(produced).toBeLessThan(15);
+  });
+
+  it("rejects 10 MB + 1 byte", async () => {
+    await expectRejection(Buffer.alloc(10_485_761), 413);
+  });
+
+  it("lets exactly 10 MB through to the format check", async () => {
+    await expectRejection(Buffer.alloc(10_485_760), 415);
+  });
+
+  it("rejects an empty stream", async () => {
+    await expectRejection(Buffer.alloc(0), 422, "empty_file");
+  });
+});
+
+describe("disallowed formats (T3)", () => {
+  it.each([
+    ["SVG", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')],
+    ["XML", Buffer.from('<?xml version="1.0"?><svg/>')],
+    ["GIF", Buffer.from("GIF89a\x01\0\x01\0\0\0\0;", "latin1")],
+    ["PDF", Buffer.from("%PDF-1.7\n%fake .jpg upload")],
+    ["TIFF little-endian", Buffer.from("II*\0\x08\0\0\0", "latin1")],
+    ["TIFF big-endian", Buffer.from("MM\0*\0\0\0\x08", "latin1")],
+    ["BMP", Buffer.from("BM\x3a\0\0\0\0\0\0\0", "latin1")],
+    ["AVIF listing mif1", ftyp("avif", "mif1", "miaf")],
+    ["AVIF sequence", ftyp("avis", "msf1")],
+    ["AVIF as a compatible brand", ftyp("mif1", "heic", "avif")],
+    ["unknown ftyp brand", ftyp("isom", "mp42")],
+    ["text", Buffer.from("hello")],
+  ])("rejects %s", async (_name, buf) => {
+    await expectRejection(buf, 415);
+  });
+
+  it("rejects a real AVIF", async () => {
+    await expectRejection(await canvas(32, 32).avif().toBuffer(), 415);
+  });
+
+  it("rejects AVIF whose ftyp size hides its compatible brands", async () => {
+    const avif = await canvas(32, 32).avif().toBuffer();
+    avif.writeUInt32BE(16, 0);
+    avif.write("mif1", 8, "latin1");
+    const store = new MemoryStore();
+    await expect(run(avif, store)).rejects.toMatchObject({ retryable: false });
+    expect(store.puts).toHaveLength(0);
+  });
+
+  it("rejects APNG by its acTL chunk", async () => {
+    const png = await canvas(8, 8).png().toBuffer();
+    const actl = Buffer.alloc(20);
+    actl.writeUInt32BE(8);
+    actl.write("acTL", 4, "latin1");
+    // After the signature (8 bytes) and IHDR (25 bytes).
+    await expectRejection(Buffer.concat([png.subarray(0, 33), actl, png.subarray(33)]), 415);
+  });
+
+  const riff = (...chunks: Buffer[]) =>
+    Buffer.concat([Buffer.from("RIFF\0\0\0\0WEBP", "latin1"), ...chunks]);
+  const chunk = (type: string, data: number[]) => {
+    const head = Buffer.alloc(8);
+    head.write(type, "latin1");
+    head.writeUInt32LE(data.length, 4);
+    return Buffer.concat([head, Buffer.from(data), Buffer.alloc(data.length % 2)]);
+  };
+
+  it("rejects WebP with the VP8X animation bit", async () => {
+    await expectRejection(riff(chunk("VP8X", [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0])), 415);
+  });
+
+  it("rejects WebP with an ANIM chunk after an odd-sized chunk", async () => {
+    await expectRejection(riff(chunk("ICCP", [1, 2, 3]), chunk("ANIM", [0, 0, 0, 0, 0, 0])), 415);
+  });
+});
+
+describe("corrupt and oversized images (T4)", () => {
+  it("rejects a truncated JPEG", async () => {
+    const jpeg = await noise(600, 400).jpeg().toBuffer();
+    await expectRejection(jpeg.subarray(0, jpeg.length / 2), 422, "corrupt_image");
+  });
+
+  it.each([
+    ["JPEG", [0xff, 0xd8, 0xff, 0x00]],
+    ["PNG", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+    ["HEIC", [...ftyp("heic", "mif1")]],
+  ])("rejects a bare %s header", async (_name, bytes) => {
+    await expectRejection(Buffer.from(bytes), 422, "corrupt_image");
+  });
+
+  it.each([
+    [10_001, 100],
+    [100, 10_001],
+    [6500, 6500],
+  ])("rejects %i x %i", async (width, height) => {
+    const png = await canvas(width, height).png().toBuffer();
+    await expectRejection(png, 422, "image_dimensions_exceeded");
+  });
+});
+
+describe("normalisation (T5)", () => {
+  it("rotates upright, converts Display P3 and strips all metadata", async () => {
+    const jpeg = await canvas(300, 200)
+      .withIccProfile("p3")
+      .withExif({
+        IFD0: { Copyright: "secret-owner" },
+        IFD3: { GPSLatitudeRef: "N", GPSLatitude: "51/1 30/1 0/1" },
+      })
+      .withMetadata({ orientation: 6 })
+      .jpeg()
+      .toBuffer();
+    // sharp 0.33 cannot write XMP, so splice an APP1 segment in after the SOI marker.
+    const xmp = Buffer.from(
+      'http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x="adobe:ns:meta/"><secret-xmp/></x:xmpmeta>',
+    );
+    const app1 = Buffer.from([0xff, 0xe1, 0, 0]);
+    app1.writeUInt16BE(xmp.length + 2, 2);
+    const source = Buffer.concat([jpeg.subarray(0, 2), app1, xmp, jpeg.subarray(2)]);
+    const before = await sharp(source).metadata();
+    expect(before).toMatchObject({ orientation: 6, hasProfile: true });
+    expect(before.exif).toBeDefined();
+    expect(before.xmp).toBeDefined();
+
+    const store = new MemoryStore();
+    const { variants } = await run(source, store);
+
+    for (const name of NAMES) {
+      expect(variants[name]).toMatchObject({ width: 200, height: 300 });
+      const out = stored(store, name);
+      const meta = await sharp(out).metadata();
+      expect(meta).toMatchObject({ space: "srgb", hasProfile: false, width: 200, height: 300 });
+      expect(meta.exif).toBeUndefined();
+      expect(meta.xmp).toBeUndefined();
+      expect(meta.iptc).toBeUndefined();
+      expect(meta.orientation).toBeUndefined();
+      // Converted back to the sRGB colour the source started as, not left in P3 numbers.
+      const [r, g, b] = await sharp(out).raw().toBuffer();
+      expect(Math.abs(r! - 180)).toBeLessThanOrEqual(4);
+      expect(Math.abs(g! - 40)).toBeLessThanOrEqual(4);
+      expect(Math.abs(b! - 60)).toBeLessThanOrEqual(4);
+      for (const marker of ["Exif", "GPS", "secret", "ICCP", "XMP "]) {
+        expect(out.includes(marker)).toBe(false);
+      }
+    }
+  });
+
+  it("does not upscale a small image", async () => {
+    const { variants } = await run(await canvas(400, 300).png().toBuffer());
+    for (const name of NAMES) expect(variants[name]).toMatchObject({ width: 400, height: 300 });
+  });
+});
+
+describe("adaptive quality (T6)", () => {
+  it("steps down to meet each byte cap", async () => {
+    // Blurred noise: detailed enough to need the ladder, smooth enough to fit under the floor.
+    const photo = await noise(4000, 3000).blur(2).jpeg({ quality: 90 }).toBuffer();
+    const { variants } = await run(photo);
+    expect(variants.thumb.byteSize).toBeLessThanOrEqual(153_600);
+    expect(variants.detail.byteSize).toBeLessThanOrEqual(307_200);
+    expect(variants.display.byteSize).toBeLessThanOrEqual(614_400);
+  }, 30_000);
+
+  it("keeps the floor quality output when noise cannot fit", async () => {
+    const store = new MemoryStore();
+    const png = await noise(1200, 1200).png().toBuffer();
+    const { variants } = await run(png, store);
+    expect(variants.detail.byteSize).toBeGreaterThan(307_200);
+    const floor = await sharp(png).webp({ quality: 72 }).toBuffer();
+    expect(stored(store, "detail").equals(floor)).toBe(true);
+  }, 30_000);
+});
+
+describe("semaphore (T7)", () => {
+  function hold() {
+    let done!: () => void;
+    // Created up front: withSharpSlot calls fn a tick later, after `done` may already be needed.
+    const gate = new Promise<void>((resolve) => (done = resolve));
+    return { promise: withSharpSlot(() => gate), done };
+  }
+
+  it("times out the third job at 3s with Retry-After: 5", async () => {
+    vi.useFakeTimers();
+    expect(MAX_CONCURRENT_TRANSFORMS).toBe(2);
+    const first = hold();
+    const second = hold();
+    const fn = vi.fn(async () => {});
+    const third = withSharpSlot(fn).catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(QUEUE_TIMEOUT_MS);
+    const error = (await third) as { headers: HeadersInit };
+    expect(error).toMatchObject({
+      status: 503,
+      code: "SERVICE_UNAVAILABLE",
+      retryable: true,
+      details: { reason: "image_pipeline_busy", retryAfterSeconds: 5 },
+    });
+    expect(new Headers(error.headers).get("Retry-After")).toBe("5");
+    expect(fn).not.toHaveBeenCalled();
+    expect(getActiveSharpSlotCount()).toBe(2);
+
+    first.done();
+    second.done();
+    await Promise.all([first.promise, second.promise]);
+    expect(getActiveSharpSlotCount()).toBe(0);
+  });
+
+  it("serves waiters in FIFO order and releases after failures", async () => {
+    const first = hold();
+    const second = hold();
+    const order: number[] = [];
+    const third = withSharpSlot(async () => {
+      order.push(3);
+      throw new Error("boom");
+    });
+    const fourth = withSharpSlot(async () => void order.push(4));
+    const rejected = expect(third).rejects.toThrow("boom");
+
+    first.done();
+    await Promise.all([rejected, fourth]);
+    second.done();
+    await Promise.all([first.promise, second.promise]);
+    expect(order).toEqual([3, 4]);
+    expect(getActiveSharpSlotCount()).toBe(0);
+  });
+
+  it("makes the pipeline wait for a slot, then proceed", async () => {
+    const jpeg = await smallJpeg();
+    const first = hold();
+    const second = hold();
+    const upload = run(jpeg);
+    setTimeout(first.done, 500);
+    await expect(upload).resolves.toHaveProperty("variants");
+    second.done();
+    await Promise.all([first.promise, second.promise]);
+    expect(getActiveSharpSlotCount()).toBe(0);
+  });
+
+  it("fails the pipeline with 503 and no writes when saturated", async () => {
+    const jpeg = await smallJpeg();
+    const first = hold();
+    const second = hold();
+    const store = new MemoryStore();
+    await expect(run(jpeg, store)).rejects.toMatchObject({ status: 503, retryable: true });
+    expect(store.puts).toHaveLength(0);
+    first.done();
+    second.done();
+    await Promise.all([first.promise, second.promise]);
+  }, 10_000);
+
+  it("releases the slot before uploading", async () => {
+    const counts: number[] = [];
+    const store = new MemoryStore();
+    store.put = async () => void counts.push(getActiveSharpSlotCount());
+    await run(await smallJpeg(), store);
+    expect(counts).toEqual([0, 0, 0]);
+  });
+});
+
+describe("upload failure and rollback (T8)", () => {
+  it("removes uploaded keys when a later put fails", async () => {
+    const store = new MemoryStore();
+    const put = store.put.bind(store);
+    store.put = async (input) => {
+      if (input.key === KEYS.display) throw new Error("r2 down");
+      await put(input);
+    };
+    await expect(run(await smallJpeg(), store)).rejects.toMatchObject({
+      status: 503,
+      retryable: true,
+      details: { reason: "media_upload_failed" },
+    });
+    expect(store.deletes).toEqual([KEYS.thumb, KEYS.detail]);
+    expect(store.objects.size).toBe(0);
+  });
+
+  it("bounds a stalled put and deletes it if it lands later", async () => {
+    const store = new MemoryStore();
+    const put = store.put.bind(store);
+    let land!: () => void;
+    store.put = async (input) => {
+      if (input.key === KEYS.detail) await new Promise<void>((resolve) => (land = resolve));
+      await put(input);
+    };
+    await expect(
+      processAndUploadCocktailPhoto(COCKTAIL, PHOTO, stream(await smallJpeg()), {
+        blobStore: store,
+        uploadTimeoutMs: 50,
+      }),
+    ).rejects.toMatchObject({
+      status: 503,
+      retryable: true,
+      details: { reason: "media_upload_timeout" },
+    });
+    expect(store.deletes).toEqual([KEYS.thumb]);
+
+    land();
+    await vi.waitFor(() => expect(store.deletes).toEqual([KEYS.thumb, KEYS.detail]));
+    expect(store.objects.size).toBe(0);
+  });
+
+  it("applies the 30s default across all three puts, even if deletes stall too", async () => {
+    const jpeg = await smallJpeg();
+    const store = new MemoryStore();
+    let puts = 0;
+    store.put = async () => {
+      puts += 1;
+      await new Promise((resolve) => setTimeout(resolve, 20_000));
+    };
+    store.delete = () => new Promise<void>(() => {});
+    vi.useFakeTimers();
+    let outcome: unknown;
+    void run(jpeg, store).catch((error: unknown) => (outcome = error));
+
+    // sharp runs on real threads, so wait for the first put before moving the clock.
+    await vi.waitFor(() => expect(puts).toBe(1));
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(puts).toBe(2);
+    expect(outcome).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1 + 5_000);
+    expect(outcome).toMatchObject({ status: 503, details: { reason: "media_upload_timeout" } });
+  });
+
+  it("deletes every key best-effort and never throws", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const store = new MemoryStore();
+    const del = store.delete.bind(store);
+    store.delete = async (key) => {
+      if (key === KEYS.thumb) throw new Error("nope");
+      await del(key);
+    };
+    await expect(
+      rollbackUploadedPhotoKeys(Object.values(KEYS), { blobStore: store }),
+    ).resolves.toBeUndefined();
+    expect(store.deletes).toEqual([KEYS.detail, KEYS.display]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(KEYS.thumb));
+  });
+});
