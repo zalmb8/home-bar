@@ -39,7 +39,7 @@ function protocolOf(value: string): string | undefined {
 function decodeSecret(value: string): Buffer | undefined {
   // All-hex input is always read as hex, so a short hex key cannot pass as base64.
   if (/^[0-9a-fA-F]+$/.test(value)) {
-    return value.length >= 64 ? Buffer.from(value, "hex") : undefined;
+    return value.length >= 64 && value.length % 2 === 0 ? Buffer.from(value, "hex") : undefined;
   }
   const unpadded = value.replace(/={1,2}$/, "");
   if (unpadded.length % 4 === 1) return undefined;
@@ -63,8 +63,9 @@ const fieldsSchema = z.object({
   ),
   DB_STATEMENT_TIMEOUT_MS: intInRange(500, 3000).default(3000),
   APP_ORIGIN: requiredString
+    .trim()
     .refine((value) => ["http:", "https:"].includes(protocolOf(value) ?? ""), "must be an http(s) URL")
-    .transform((value) => value.replace(/\/+$/, "")),
+    .transform((value) => new URL(value).origin),
   APP_SIGNING_SECRET: requiredString.refine(
     (value) => (decodeSecret(value)?.length ?? 0) >= 32,
     "must encode at least 32 bytes (64+ hex characters, or base64/base64url)",

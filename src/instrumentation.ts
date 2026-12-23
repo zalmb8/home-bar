@@ -157,9 +157,9 @@ export async function register(): Promise<void> {
 
         const env = getEnv();
         if (env.SKIP_STARTUP_CHECKS !== true) await assertLibheifAvailable();
-        await runStartupHooks();
-
+        // Before the hooks, so a signal during boot still tears down the ones that completed.
         installShutdownHandlers(closeDb);
+        await runStartupHooks();
       } catch (error) {
         // Only these two error types have messages known to be free of secrets.
         const safe =
