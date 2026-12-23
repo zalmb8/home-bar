@@ -60,7 +60,12 @@ async function expectRejection(buf: Buffer, status: number, code?: string) {
     () => expect.fail("expected a rejection"),
     (e: unknown) => e,
   );
-  expect(error).toMatchObject({ status, retryable: false });
+  const errorCodes: Record<number, string> = {
+    413: "PAYLOAD_TOO_LARGE",
+    415: "UNSUPPORTED_MEDIA_TYPE",
+    422: "VALIDATION_ERROR",
+  };
+  expect(error).toMatchObject({ status, code: errorCodes[status], retryable: false });
   if (code) expect(error).toMatchObject({ details: { fields: [{ field: "file", code }] } });
   if (status === 415) {
     expect(error).toMatchObject({
@@ -158,7 +163,12 @@ describe("input size (T2)", () => {
     });
     await expect(
       processAndUploadCocktailPhoto(COCKTAIL, PHOTO, source, { blobStore: new MemoryStore() }),
-    ).rejects.toMatchObject({ status: 413, retryable: false, details: { maxBytes: 10_485_760 } });
+    ).rejects.toMatchObject({
+      status: 413,
+      code: "PAYLOAD_TOO_LARGE",
+      retryable: false,
+      details: { maxBytes: 10_485_760 },
+    });
     expect(source.destroyed).toBe(true);
     expect(produced).toBeLessThan(15);
   });
@@ -379,13 +389,20 @@ describe("adaptive quality (T6)", () => {
     expect(display.length).toBeLessThan(ladder[0]!.length);
   }, 30_000);
 
-  it("keeps the floor quality output when noise cannot fit", async () => {
+  it.each([
+    ["thumb", 640, 65, 153_600],
+    ["detail", 1200, 72, 307_200],
+    ["display", 2048, 70, 614_400],
+  ] as const)("keeps the %s floor quality output when noise cannot fit", async (name, edge, quality, maxBytes) => {
     const store = new MemoryStore();
-    const png = await noise(1200, 1200).png().toBuffer();
-    const { variants } = await run(png, store);
-    expect(variants.detail.byteSize).toBeGreaterThan(307_200);
-    const floor = await sharp(png).webp({ quality: 72 }).toBuffer();
-    expect(stored(store, "detail").equals(floor)).toBe(true);
+    // JPEG, so that 2048x2048 of noise stays under the input cap.
+    const jpeg = await noise(edge, edge).jpeg().toBuffer();
+    const { variants } = await run(jpeg, store);
+    const { data, info } = await sharp(jpeg).raw().toBuffer({ resolveWithObject: true });
+    const floor = await sharp(data, { raw: info }).webp({ quality }).toBuffer();
+    expect(floor.length).toBeGreaterThan(maxBytes);
+    expect(variants[name].byteSize).toBe(floor.length);
+    expect(stored(store, name).equals(floor)).toBe(true);
   }, 30_000);
 });
 
@@ -479,15 +496,19 @@ describe("upload failure and rollback (T8)", () => {
   it("removes uploaded keys when a later put fails", async () => {
     const store = new MemoryStore();
     const put = store.put.bind(store);
+    const contentTypes: string[] = [];
     store.put = async (input) => {
+      contentTypes.push(input.contentType);
       if (input.key === KEYS.display) throw new Error("r2 down");
       await put(input);
     };
     await expect(run(await smallJpeg(), store)).rejects.toMatchObject({
       status: 503,
+      code: "SERVICE_UNAVAILABLE",
       retryable: true,
       details: { reason: "media_upload_failed" },
     });
+    expect(contentTypes).toEqual(["image/webp", "image/webp", "image/webp"]);
     expect(store.deletes).toEqual([KEYS.thumb, KEYS.detail]);
     expect(store.objects.size).toBe(0);
   });

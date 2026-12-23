@@ -171,6 +171,8 @@ function requestFor(url: string, options: Options) {
 async function read(request: Request, raw: Response) {
   const response = await audit.capture(request, raw);
   const text = await response.text();
+  // The shared audit covers emails, tokens and headers, but not upstream hostnames (NFR-001).
+  expect(`${JSON.stringify([...response.headers])}\n${text}`).not.toMatch(/googleusercontent|r2\.cloudflarestorage/i);
   const json = response.headers.get("content-type")?.startsWith("application/json") ? JSON.parse(text) : undefined;
   return {
     status: response.status,
@@ -370,6 +372,7 @@ describe("T18 display scope before 404", () => {
     expect(hero.headers.get("content-type")).toBe("image/webp");
     const face = await avatar(ids.rater, { cookie });
     expect([face.status, face.text]).toEqual([200, bytesOf(avatarKey(ids.rater))]);
+    expect(face.headers.get("content-type")).toBe("image/webp");
   });
 });
 
@@ -402,6 +405,9 @@ describe("T20 multi-cookie precedence", () => {
     const cookie = [await session(ids.host), await displayCookie()];
     expect((await photo(eligible.photoId, "thumb", { cookie })).status).toBe(200);
     expect((await avatar(ids.hidden, { cookie })).status).toBe(200);
+    // A valid Guest Pass outranks the display too: a display alone is refused `thumb`.
+    const guest = [await guestPass(), await displayCookie()];
+    expect((await photo(eligible.photoId, "thumb", { cookie: guest })).status).toBe(200);
   });
 
   it("(B) clears a stale guest pass or identity and falls through to the display", async () => {
@@ -496,11 +502,13 @@ describe("T21 visibility, headers and revalidation", () => {
 
   it("sends rate limit headers to API Tokens on 200, 304 and 404, then 429", async () => {
     const authorization = await bearer("read");
-    for (const res of [
+    const responses = [
       await photo(eligible.photoId, "thumb", { authorization }),
       await photo(eligible.photoId, "thumb", { authorization, ifNoneMatch: "*" }),
       await photo(uuidv7(), "thumb", { authorization }),
-    ]) {
+    ];
+    expect(responses.map((res) => res.status)).toEqual([200, 304, 404]);
+    for (const res of responses) {
       expect(res.headers.has("x-ratelimit-limit")).toBe(true);
       expect(res.headers.has("x-ratelimit-remaining")).toBe(true);
       expect(res.headers.has("x-ratelimit-reset")).toBe(true);

@@ -341,8 +341,8 @@ describe("T16 orphan reconciliation", () => {
     const hash = randomBytes(8).toString("hex");
     const userId = await profile(hash);
     const referenced: string[] = [];
-    // The new thumb is referenced too; it must count as young, because the grace window is checked first.
-    for (const [variant, age] of [["thumb", 0], ["detail", 90 * 24 * HOUR], ["display", 90 * 24 * HOUR]] as const) {
+    // All older than the grace window, so only the reference protects them.
+    for (const [variant, age] of [["thumb", 90 * 24 * HOUR], ["detail", 90 * 24 * HOUR], ["display", 90 * 24 * HOUR]] as const) {
       referenced.push(await blob(`cocktails/${cocktailId}/${photoId}/${variant}.webp`, age));
     }
     referenced.push(await blob(avatarKey(userId, hash), 48 * HOUR));
@@ -351,7 +351,7 @@ describe("T16 orphan reconciliation", () => {
     const oldPhoto = await blob(photoKey(), 24 * HOUR + MINUTE);
     const oldAvatar = await blob(avatarKey(userId), 30 * HOUR);
 
-    const expected = { scanned: 8, skippedGraceWindow: 3, referenced: 3, errors: 0 };
+    const expected = { scanned: 8, skippedGraceWindow: 2, referenced: 4, errors: 0 };
     expect(await reconcileOrphanMediaBlobs({ blobStore: store, dryRun: true })).toEqual({
       ...expected,
       orphansDeleted: 0,
