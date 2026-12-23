@@ -77,7 +77,7 @@ export function Modal({
         if (dismissable) onDismiss();
       }}
       // A browser may close the dialog despite preventDefault (repeated Escape).
-      onClose={onDismiss}
+      onClose={() => (dismissable ? onDismiss() : ref.current?.showModal())}
       className="m-auto w-[calc(100%-2rem)] max-w-md space-y-3 rounded-xl border-2 border-amber-400 bg-neutral-950 p-4 text-neutral-100 backdrop:bg-black/80"
     >
       <h2 className="text-lg font-semibold">{title}</h2>
@@ -102,10 +102,10 @@ export function ConfirmModal({
   children: ReactNode;
 }) {
   return (
-    <Modal title={title} onDismiss={onCancel}>
+    <Modal title={title} onDismiss={onCancel} dismissable={!busy}>
       {children}
       <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" className={buttonSecondary} onClick={onCancel}>
+        <button type="button" className={buttonSecondary} disabled={busy} onClick={onCancel}>
           Cancel
         </button>
         <button type="button" className={buttonDanger} disabled={busy} onClick={onConfirm}>
@@ -196,8 +196,12 @@ export function useAdminList<T>(endpoint: string, call: ReturnType<typeof useAdm
       setPage(null);
       setQuery((current) => ({ ...current, status, offset: 0 }));
     },
-    move: (direction: 1 | -1) =>
-      setQuery((current) => ({ ...current, offset: Math.max(0, current.offset + direction * PAGE_SIZE) })),
+    // Counted from the page on screen, so a failed or repeated tap cannot skip one.
+    move: (direction: 1 | -1) => {
+      if (!page) return;
+      const offset = Math.max(0, page.pagination.offset + direction * PAGE_SIZE);
+      setQuery((current) => ({ ...current, offset }));
+    },
     reload: () => setQuery((current) => ({ ...current, version: current.version + 1 })),
   };
 }
@@ -246,3 +250,53 @@ export function Pager({ page, move }: { page: Page<unknown>; move: (direction: 1
   );
 }
 
+
+export interface Column<T> {
+  header: string;
+  /** Prefixes the value on a stacked card, where there is no header row. */
+  labelled?: boolean;
+  cell: (item: T) => ReactNode;
+}
+
+/** Stacked cards below `md`, a table from `md` up. Roles are explicit because CSS changes the display. */
+export function ResponsiveTable<T extends { id: string }>({
+  label,
+  columns,
+  items,
+}: {
+  label: string;
+  columns: Column<T>[];
+  items: T[];
+}) {
+  return (
+    <table role="table" aria-label={label} className="block w-full text-left md:table md:border-collapse">
+      <thead role="rowgroup" className="hidden md:table-header-group">
+        <tr role="row">
+          {columns.map((column) => (
+            <th key={column.header} role="columnheader" scope="col" className="p-2 text-sm text-neutral-400">
+              {column.header}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody role="rowgroup" className="block space-y-2 md:table-row-group">
+        {items.map((item) => (
+          <tr key={item.id} role="row" className={`block md:table-row md:border-t md:border-neutral-800 ${rowCard}`}>
+            {columns.map((column) => (
+              <td
+                key={column.header}
+                role="cell"
+                className="block min-w-0 break-words text-sm md:table-cell md:p-2 md:align-top"
+              >
+                {column.labelled && <span className="text-neutral-400 md:hidden">{column.header}: </span>}
+                {column.cell(item)}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+const rowCard = "space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/60 p-4 md:rounded-none md:bg-transparent";

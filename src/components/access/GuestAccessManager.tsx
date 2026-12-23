@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 
-import { describeFailure } from "./api";
+import { describeFailure, mayHaveApplied } from "./api";
 import {
   buttonPrimary,
   buttonSecondary,
@@ -79,9 +79,22 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
       houseCode: custom === "" ? null : custom,
       confirmEpochRotation: true,
     });
+    if (!result.ok && mayHaveApplied(result)) {
+      // The shown code and link may be dead: drop them and read the current code back.
+      setCode(null);
+      setInvite(null);
+      setRotated(false);
+      const current = await fetchCode();
+      setCode(current);
+      setRotateError(
+        current === null
+          ? "The rotation may have gone through. Reveal the House Code before sharing it."
+          : "The rotation may have gone through. The House Code shown above is the current one.",
+      );
+    } else if (!result.ok) setRotateError(describeFailure(result));
     setRotating(false);
     setConfirming(false);
-    if (!result.ok) return setRotateError(describeFailure(result));
+    if (!result.ok) return;
     setMeta(result.data);
     setCode(result.data.houseCode);
     setCustom("");
@@ -126,7 +139,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
             {code === null ? "Reveal" : "Hide"}
           </button>
           {/* Remounted on hide and rotation, so no copy field outlives the code it showed. */}
-          <CopyButton key={`${meta.accessEpoch}-${code === null}`} label="Copy" value={code ?? fetchCode} />
+          <CopyButton key={`${meta.accessEpoch}-${code === null}-${rotateError}`} label="Copy" value={code ?? fetchCode} />
         </div>
         {codeError && <p className={errorClass}>{codeError}</p>}
       </section>

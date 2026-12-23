@@ -28,8 +28,17 @@ export const coHostEmail = () => process.env.COHOST_ALLOWLIST!.split(",")[0]!.tr
 const DAY_MS = 86_400_000;
 let pool: pg.Pool | undefined;
 
+/** These helpers delete and overwrite rows, so they refuse any database not named as a test database. */
+function disposableDatabaseUrl(): string {
+  const url = process.env.TEST_DATABASE_URL ?? "";
+  if (!URL.canParse(url) || !new URL(url).pathname.endsWith("_test")) {
+    throw new Error("TEST_DATABASE_URL must name a disposable database ending in _test");
+  }
+  return url;
+}
+
 export async function query<T extends pg.QueryResultRow>(text: string, values: unknown[] = []): Promise<T[]> {
-  pool ??= new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 2 });
+  pool ??= new pg.Pool({ connectionString: disposableDatabaseUrl(), max: 2 });
   return (await pool.query<T>(text, values)).rows;
 }
 

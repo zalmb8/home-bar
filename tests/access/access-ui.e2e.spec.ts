@@ -27,29 +27,37 @@ const EPOCH = 987_654;
 interface Problems {
   /** A status the test provokes on purpose; Chromium logs each as a console error. */
   expectHttp(status: number, path: string): void;
+  /** Likewise for a request the test aborts. */
+  expectAbort(path: string): void;
 }
 
-// Every test fails on any page error or unexpected console error or warning about hydration.
+// Every test fails on any page error or unexpected console error.
 const test = base.extend<{ problems: Problems }>({
   problems: [
     async ({ page }, use) => {
       const seen: string[] = [];
-      const expected: [number, string][] = [];
+      const expected: [string, string][] = [];
       page.on("pageerror", (error) => seen.push(`pageerror: ${error.message}`));
       page.on("console", (message) => {
         if (message.type() !== "error") return;
         const { url } = message.location();
         const provoked = expected.some(
-          ([status, path]) => message.text().includes(`status of ${status}`) && new URL(url).pathname === path,
+          ([text, path]) => message.text().includes(text) && new URL(url).pathname === path,
         );
         if (!provoked) seen.push(`console: ${message.text()} (${url})`);
       });
-      await use({ expectHttp: (status, path) => expected.push([status, path]) });
+      await use({
+        expectHttp: (status, path) => expected.push([`status of ${status}`, path]),
+        expectAbort: (path) => expected.push(["net::ERR_FAILED", path]),
+      });
       expect(seen).toEqual([]);
     },
     { auto: true },
   ],
 });
+
+// Declared before any hook, so other projects skip without touching the database.
+test.skip(({ viewport }) => viewport?.width !== 360, "360px suite: runs under mobile-360");
 
 test.beforeEach(async () => {
   expect(test.info().project.use.viewport).toEqual({ width: 360, height: 800 });
@@ -407,8 +415,9 @@ test.describe("T26: Co-Host administration", () => {
     await dialog.getByRole("button", { name: "Copy Token" }).click();
     await expect(dialog.getByRole("button", { name: "Copied" })).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(secret);
-    await page.keyboard.press("Escape");
+    for (let press = 0; press < 4; press++) await page.keyboard.press("Escape");
     await expect(dialog).toBeVisible();
+    await expect(page.getByTestId("token-secret")).toHaveText(secret);
     await dialog.getByRole("button", { name: "Done" }).click();
 
     await expect(dialog).toHaveCount(0);
@@ -421,9 +430,9 @@ test.describe("T26: Co-Host administration", () => {
 
     await seedFormerCoHostToken("Old integration", FORMER_EMAIL);
     await page.reload();
-    const former = page.getByRole("listitem").filter({ hasText: "Old integration" });
+    const former = page.getByRole("row").filter({ hasText: "Old integration" });
     await expect(former.getByText("Former Co-Host")).toBeVisible();
-    await expect(page.getByRole("listitem").filter({ hasText: "Backup script" }).getByText("Former Co-Host")).toHaveCount(0);
+    await expect(page.getByRole("row").filter({ hasText: "Backup script" }).getByText("Former Co-Host")).toHaveCount(0);
     const content = await page.content();
     for (const email of [FORMER_EMAIL, coHostEmail()]) expect(content).not.toContain(email);
     expect(await serverPayloads(page, "/admin/tokens")).not.toContain("@example.com");
@@ -456,6 +465,81 @@ test.describe("T26: Co-Host administration", () => {
     await assertLayout(page);
   });
 
+  test("a dead session on a paired browser shows the banner and can still sign out", async ({
+    page,
+    context,
+    problems,
+  }) => {
+    problems.expectHttp(403, "/api/v1/access/house-code");
+    problems.expectHttp(403, "/api/v1/auth/logout");
+    const { sessionId } = await signInCoHost(context);
+    await seedDisplay("Hallway TV", context);
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await page.evaluate(() => sessionStorage.setItem("hb_draft:x", "1"));
+    await query("UPDATE user_sessions SET revoked_at = now() WHERE id = $1", [sessionId]);
+
+    await page.getByRole("button", { name: "Reveal" }).click();
+    await expect(page.getByText("Session expired — please sign in again")).toBeVisible();
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page).toHaveURL(/\/gate$/);
+    await expect(page.getByText("This browser is a paired display.")).toBeVisible();
+    expect(await page.evaluate(() => Object.keys(sessionStorage))).toEqual([]);
+  });
+
+  test("a rotation whose response is lost never leaves the dead code on screen", async ({
+    page,
+    context,
+    problems,
+  }) => {
+    problems.expectAbort("/api/v1/access/house-code");
+    await signInCoHost(context);
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Reveal" }).click();
+    const original = await houseCode();
+    await expect(page.getByTestId("house-code")).toHaveText(original);
+    await page.getByRole("button", { name: "Create Invite Link" }).click();
+    await expect(page.getByTestId("invite-url")).toBeVisible();
+
+    // The server commits the rotation, then the response never arrives.
+    await page.route("**/api/v1/access/house-code", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fetch();
+      await route.abort();
+    });
+    await page.getByRole("button", { name: "Rotate House Code" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm rotation" }).click();
+
+    await expect(page.getByText("The rotation may have gone through.")).toBeVisible();
+    const current = await houseCode();
+    expect(current).not.toBe(original);
+    await expect(page.getByTestId("house-code")).toHaveText(current);
+    await expect(page.getByTestId("invite-url")).toHaveCount(0);
+    await assertLayout(page);
+  });
+
+  test("from md up, displays and tokens are tables", async ({ page, context }) => {
+    await signInCoHost(context);
+    await seedDisplay("D".repeat(80));
+    await seedFormerCoHostToken("T".repeat(80), FORMER_EMAIL);
+    for (const [path, name] of [
+      ["/admin/displays", "Paired Displays"],
+      ["/admin/tokens", "API Tokens"],
+    ] as const) {
+      await page.setViewportSize({ width: 360, height: 800 });
+      await page.goto(path);
+      const table = page.getByRole("table", { name });
+      await expect(table.getByRole("button", { name: "Revoke" })).toBeVisible();
+      await expect(table.getByRole("columnheader", { name: "Status" })).toBeHidden();
+      await assertLayout(page);
+      for (const width of [768, 1280]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expect(table.getByRole("columnheader", { name: "Status" })).toBeVisible();
+        const right = await table.evaluate((element) => element.getBoundingClientRect().right);
+        expect(right).toBeLessThanOrEqual(width);
+      }
+    }
+  });
+
   test("non-Co-Host browsers receive no admin data", async ({ page, context }) => {
     await seedFormerCoHostToken("Hidden integration", FORMER_EMAIL);
     await seedDisplay("Hidden Display");
@@ -463,9 +547,19 @@ test.describe("T26: Co-Host administration", () => {
 
     async function expectBlocked(destination: string) {
       for (const path of paths) {
-        const payload = await serverPayloads(page, path);
-        for (const data of ["Hidden integration", "Hidden Display", "Access epoch", "accessEpoch"]) {
-          expect(payload).not.toContain(data);
+        // The admin response itself, not the page it redirects to.
+        for (const headers of [{}, { RSC: "1" }] as Record<string, string>[]) {
+          const response = await page.request.get(path, { headers, maxRedirects: 0 });
+          const body = await response.text();
+          // HTML is a real redirect; a flight payload is a 200 that carries the redirect.
+          if ("RSC" in headers) expect(body).toContain(`NEXT_REDIRECT;replace;${destination};`);
+          else {
+            expect(response.status()).toBe(307);
+            expect(response.headers()["location"]).toBe(destination);
+          }
+          for (const data of ["Hidden integration", "Hidden Display", "Access epoch", "accessEpoch", "House Code"]) {
+            expect(body).not.toContain(data);
+          }
         }
         await page.goto(path);
         await expect(page).toHaveURL(`http://127.0.0.1:3000${destination}`);

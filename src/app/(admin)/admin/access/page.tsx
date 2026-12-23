@@ -9,11 +9,17 @@ import { toIsoUtcSeconds } from "@/lib/http/headers";
 
 /** An explicit column list: the House Code, even encrypted, never reaches this page. */
 async function readRotation() {
-  const [row] = await getDb()
-    .select({ accessEpoch: guestAccessPolicy.accessEpoch, rotatedAt: guestAccessPolicy.rotatedAt })
-    .from(guestAccessPolicy)
-    .where(eq(guestAccessPolicy.id, 1));
-  return row && { accessEpoch: row.accessEpoch, rotatedAt: toIsoUtcSeconds(row.rotatedAt) };
+  try {
+    const [row] = await getDb()
+      .select({ accessEpoch: guestAccessPolicy.accessEpoch, rotatedAt: guestAccessPolicy.rotatedAt })
+      .from(guestAccessPolicy)
+      .where(eq(guestAccessPolicy.id, 1));
+    return row && { accessEpoch: row.accessEpoch, rotatedAt: toIsoUtcSeconds(row.rotatedAt) };
+  } catch {
+    // Driver errors can carry connection details, so only the event is logged.
+    console.error(JSON.stringify({ level: "error", event: "admin_access_policy_read_failed" }));
+    return undefined;
+  }
 }
 
 export default async function AccessPage() {

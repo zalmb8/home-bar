@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { describeFailure } from "./api";
+import { describeFailure, mayHaveApplied } from "./api";
 import {
   buttonDanger,
   buttonPrimary,
@@ -15,6 +15,7 @@ import {
   LocalTime,
   Modal,
   Pager,
+  ResponsiveTable,
   SessionExpiredBanner,
   StatusTabs,
   useAdminApi,
@@ -82,7 +83,14 @@ export function ApiTokensManager() {
     setCreateError(null);
     const result = await call<{ token: string }>("/api/v1/tokens", "POST", { label, scope, ttlSeconds });
     setBusy(false);
-    if (!result.ok) return setCreateError(describeFailure(result));
+    if (!result.ok) {
+      list.reload();
+      return setCreateError(
+        mayHaveApplied(result)
+          ? "A token may have been created, but its secret was lost. If it is in the list, revoke it and create another."
+          : describeFailure(result),
+      );
+    }
     setSecret(result.data.token);
     setLabel("");
   }
@@ -98,7 +106,7 @@ export function ApiTokensManager() {
     const result = await call(path, "DELETE");
     setBusy(false);
     setConfirmingAll(false);
-    if (!result.ok) return setActionError(describeFailure(result));
+    if (!result.ok) setActionError(describeFailure(result));
     list.reload();
   }
 
@@ -156,7 +164,12 @@ export function ApiTokensManager() {
           </div>
           <label className="block text-sm">
             Expires after
-            <select value={preset} onChange={(event) => setPreset(event.target.value)} className={inputClass}>
+            <select
+              value={preset}
+              onChange={(event) => setPreset(event.target.value)}
+              disabled={!hydrated}
+              className={inputClass}
+            >
               {PRESETS.map((days) => (
                 <option key={days} value={String(days)}>
                   {days}d
@@ -230,42 +243,59 @@ export function ApiTokensManager() {
             </button>
           </div>
         )}
-        <ul className="space-y-2">
-          {list.page?.items.map((token) => (
-            <li key={token.id} className={cardClass}>
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="min-w-0 break-all font-medium">{token.label}</h3>
-                <span className="rounded border border-neutral-600 px-2 text-xs">{token.scope}</span>
-                <span className="rounded border border-neutral-600 px-2 text-xs">{token.status}</span>
-              </div>
-              <p className="break-all font-mono text-sm">{token.maskedToken}</p>
-              <p className="break-words text-sm text-neutral-400">
-                Created by {token.createdByDisplayName}{" "}
-                {token.creatorIsFormerCoHost && (
-                  <span className="rounded bg-amber-400 px-2 text-xs font-semibold text-neutral-950">
-                    Former Co-Host
-                  </span>
-                )}
-              </p>
-              <p className="text-sm text-neutral-400">
-                Expires <LocalTime iso={token.expiresAt} />
-              </p>
-              <p className="text-sm text-neutral-400">
-                Last used: {token.lastUsedAt ? <LocalTime iso={token.lastUsedAt} /> : "Never used"}
-              </p>
-              {token.status !== "revoked" && (
-                <button
-                  type="button"
-                  className={buttonDanger}
-                  disabled={busy}
-                  onClick={() => revoke(`/api/v1/tokens/${token.id}`)}
-                >
-                  Revoke
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
+        {list.page && list.page.items.length > 0 && (
+          <ResponsiveTable
+            label="API Tokens"
+            items={list.page.items}
+            columns={[
+              {
+                header: "Token",
+                cell: (token) => (
+                  <>
+                    <h3 className="break-all text-base font-medium">{token.label}</h3>
+                    <p className="break-all font-mono">{token.maskedToken}</p>
+                  </>
+                ),
+              },
+              { header: "Scope", labelled: true, cell: (token) => token.scope },
+              { header: "Status", labelled: true, cell: (token) => token.status },
+              {
+                header: "Created by",
+                labelled: true,
+                cell: (token) => (
+                  <>
+                    {token.createdByDisplayName}{" "}
+                    {token.creatorIsFormerCoHost && (
+                      <span className="inline-block rounded bg-amber-400 px-2 text-xs font-semibold text-neutral-950">
+                        Former Co-Host
+                      </span>
+                    )}
+                  </>
+                ),
+              },
+              { header: "Expires", labelled: true, cell: (token) => <LocalTime iso={token.expiresAt} /> },
+              {
+                header: "Last used",
+                labelled: true,
+                cell: (token) => (token.lastUsedAt ? <LocalTime iso={token.lastUsedAt} /> : "Never used"),
+              },
+              {
+                header: "Actions",
+                cell: (token) =>
+                  token.status !== "revoked" && (
+                    <button
+                      type="button"
+                      className={buttonDanger}
+                      disabled={busy}
+                      onClick={() => revoke(`/api/v1/tokens/${token.id}`)}
+                    >
+                      Revoke
+                    </button>
+                  ),
+              },
+            ]}
+          />
+        )}
         {list.page && <Pager page={list.page} move={list.move} />}
         <button type="button" className={buttonDanger} disabled={!hydrated} onClick={() => setConfirmingAll(true)}>
           Revoke All API Tokens

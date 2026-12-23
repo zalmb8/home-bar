@@ -15,6 +15,7 @@ import {
   inputClass,
   LocalTime,
   Pager,
+  ResponsiveTable,
   SessionExpiredBanner,
   StatusTabs,
   useAdminApi,
@@ -65,6 +66,8 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
     });
     setBusy(false);
     if (!result.ok) {
+      // A lost response can hide an approval that succeeded.
+      list.reload();
       return setApproveError(
         result.code === "PAIRING_CODE_INVALID"
           ? "That Pairing Code is not valid or has expired. Check the code on the screen."
@@ -86,6 +89,7 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
     setConfirmingAll(false);
     if (!result.ok) {
       setActionError(describeFailure(result));
+      list.reload();
       return false;
     }
     setNotice(done);
@@ -156,50 +160,51 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
           <div className={cardClass}>
             <p>No displays to show.</p>
             <button type="button" className={buttonSecondary} onClick={() => codeInput.current?.focus()}>
-              Enter a Pairing Code
+              Approve a Pairing Code
             </button>
           </div>
         )}
-        <ul className="space-y-2">
-          {list.page?.items.map((display) => (
-            <li key={display.id} className={cardClass}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="min-w-0 break-all font-medium">{display.label ?? "Unnamed Display"}</h3>
-                <span className="rounded border border-neutral-600 px-2 text-xs">
-                  {display.status === "idle_expired" ? "idle expired" : display.status}
-                </span>
-              </div>
-              <dl className="break-words text-sm text-neutral-400">
-                <div>
-                  <dt className="inline">Paired by: </dt>
-                  <dd className="inline">{display.pairedByLabel}</dd>
-                </div>
-                <div>
-                  <dt className="inline">Created: </dt>
-                  <dd className="inline">
-                    <LocalTime iso={display.createdAt} />
-                  </dd>
-                </div>
-                <div>
-                  <dt className="inline">Last check-in: </dt>
-                  <dd className="inline">
-                    {display.lastCheckInAt ? <LocalTime iso={display.lastCheckInAt} /> : "Awaiting first check-in"}
-                  </dd>
-                </div>
-              </dl>
-              {display.status !== "revoked" && (
-                <button
-                  type="button"
-                  className={buttonDanger}
-                  disabled={busy}
-                  onClick={() => mutate(`/api/v1/promotion/displays/${display.id}`, "DELETE", "Display revoked.")}
-                >
-                  Revoke
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
+        {list.page && list.page.items.length > 0 && (
+          <ResponsiveTable
+            label="Paired Displays"
+            items={list.page.items}
+            columns={[
+              {
+                header: "Display",
+                cell: (display) => (
+                  <h3 className="break-all text-base font-medium">{display.label ?? "Unnamed Display"}</h3>
+                ),
+              },
+              {
+                header: "Status",
+                labelled: true,
+                cell: (display) => (display.status === "idle_expired" ? "idle expired" : display.status),
+              },
+              { header: "Paired by", labelled: true, cell: (display) => display.pairedByLabel },
+              { header: "Created", labelled: true, cell: (display) => <LocalTime iso={display.createdAt} /> },
+              {
+                header: "Last check-in",
+                labelled: true,
+                cell: (display) =>
+                  display.lastCheckInAt ? <LocalTime iso={display.lastCheckInAt} /> : "Awaiting first check-in",
+              },
+              {
+                header: "Actions",
+                cell: (display) =>
+                  display.status !== "revoked" && (
+                    <button
+                      type="button"
+                      className={buttonDanger}
+                      disabled={busy}
+                      onClick={() => mutate(`/api/v1/promotion/displays/${display.id}`, "DELETE", "Display revoked.")}
+                    >
+                      Revoke
+                    </button>
+                  ),
+              },
+            ]}
+          />
+        )}
         {list.page && <Pager page={list.page} move={list.move} />}
       </section>
 

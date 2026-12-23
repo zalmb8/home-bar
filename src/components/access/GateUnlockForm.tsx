@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
-import { apiFetch, describeFailure } from "./api";
+import { apiFetch, describeFailure, isAlreadySignedOut } from "./api";
 import { buttonPrimary, buttonSecondary, errorClass, inputClass, useHydrated } from "./ui";
 
 export function GateUnlockForm() {
@@ -12,13 +12,20 @@ export function GateUnlockForm() {
   const [houseCode, setHouseCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [wait, setWait] = useState(0);
+  const [deadline, setDeadline] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
+  // Counted from a deadline: background tabs throttle timers.
   useEffect(() => {
-    if (wait <= 0) return;
-    const timer = setTimeout(() => setWait(wait - 1), 1000);
-    return () => clearTimeout(timer);
-  }, [wait]);
+    if (!deadline) return;
+    const tick = () => setWait(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    const timer = setInterval(tick, 500);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [deadline]);
 
   async function unlock(event: FormEvent) {
     event.preventDefault();
@@ -28,7 +35,11 @@ export function GateUnlockForm() {
     if (result.ok) return router.replace("/");
     setBusy(false);
     if (result.code === "HOUSE_CODE_INVALID") return setError("Incorrect House Code. Please try again.");
-    if (result.code === "RATE_LIMITED") return setWait(result.retryAfterSeconds ?? 60);
+    if (result.code === "RATE_LIMITED") {
+      const seconds = result.retryAfterSeconds ?? 60;
+      setWait(seconds);
+      return setDeadline(Date.now() + seconds * 1000);
+    }
     setError(describeFailure(result));
   }
 
@@ -76,8 +87,7 @@ export function GatePostButton({ path, label }: { path: string; label: string })
   async function send() {
     setBusy(true);
     const result = await apiFetch(path, "POST", {});
-    // A 401 on sign-out means there is nothing left to end.
-    if (result.ok || result.status === 401) return location.assign("/gate");
+    if (result.ok || isAlreadySignedOut(result)) return location.assign("/gate");
     setBusy(false);
     setError(describeFailure(result));
   }

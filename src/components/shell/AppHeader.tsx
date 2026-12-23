@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useState } from "react";
 
-import { apiFetch, describeFailure } from "@/components/access/api";
+import { apiFetch, describeFailure, isAlreadySignedOut } from "@/components/access/api";
 import { buttonSecondary, errorClass, useHydrated } from "@/components/access/ui";
 
 const cleanups = new Set<() => void>();
@@ -50,8 +50,8 @@ export function AppHeader() {
     setBusy(true);
     setError(null);
     const result = await apiFetch("/api/v1/auth/logout", "POST", {});
-    // A 401 means the session is already gone. Any other failure leaves it alive, so say so.
-    if (!result.ok && result.status !== 401) {
+    // Unless the session is already gone, a failure leaves it alive, so say so.
+    if (!result.ok && !isAlreadySignedOut(result)) {
       setBusy(false);
       return setError(`Sign out failed. ${describeFailure(result)}`);
     }
