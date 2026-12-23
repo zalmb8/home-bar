@@ -101,6 +101,14 @@ async function call(policy: keyof typeof policies, options?: Options) {
   const outcome = await handle(policies[policy], request(options));
   const isJson = outcome.response.headers.get("content-type")?.startsWith("application/json");
   const body = isJson ? await outcome.response.clone().json() : null;
+  if (body?.error) {
+    const { headers } = outcome.response;
+    expect(headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(headers.get("cache-control")).toBe("no-store");
+    expect(headers.get("vary")).toBe("Authorization, Cookie");
+    expect(body.error.requestId).toMatch(/^req_/);
+    expect(headers.get("x-request-id")).toBe(body.error.requestId);
+  }
   return {
     ...outcome,
     status: outcome.response.status,
@@ -576,6 +584,35 @@ describe("T27 and T28 lifetimes", () => {
     expect(Date.now() - row!.lastSeenAt.getTime()).toBeLessThan(60_000);
   });
 
+  it("writes last_seen_at at most once every fifteen minutes", async () => {
+    const stale = ago(6 * DAY);
+    const host = await session(hostId, { lastSeenAt: stale });
+    const stored = async () =>
+      (await getDb().select().from(schema.userSessions).where(eq(schema.userSessions.id, host.id)))[0]!.lastSeenAt;
+    await call("houseCodeView", { cookie: [host.cookie] });
+    await limits.flushThrottledWritesForTest();
+    const first = await stored();
+    expect(first.getTime()).toBeGreaterThan(stale.getTime());
+
+    await call("houseCodeView", { cookie: [host.cookie] });
+    await limits.flushThrottledWritesForTest();
+    expect(await stored()).toEqual(first);
+
+    const early = new Date(first.getTime() + 899_000);
+    // The in-process memory skips it even when the caller holds a stale timestamp.
+    await limits.touchUserSessionLastSeen(host.id, stale, early);
+    expect(await stored()).toEqual(first);
+    // After a restart the SQL guard still skips it.
+    limits.resetRateLimitStateForTest();
+    await limits.touchUserSessionLastSeen(host.id, stale, early);
+    expect(await stored()).toEqual(first);
+
+    limits.resetRateLimitStateForTest();
+    const due = new Date(first.getTime() + 901_000);
+    await limits.touchUserSessionLastSeen(host.id, first, due);
+    expect(await stored()).toEqual(due);
+  });
+
   it("reports expired credentials", async () => {
     const pass = await call("catalogRead", { cookie: [guestPass({ expired: true })] });
     expect([pass.code, pass.cleared]).toEqual(["GUEST_PASS_EXPIRED", ["hb_guest_pass"]]);
@@ -617,6 +654,24 @@ describe("T29 quotas and client IP", () => {
     await exhaust(10, send, "photo_upload");
     expect((await call("catalogRead", { cookie: [host.cookie] })).auth?.rateLimitHeaders).toEqual({});
     await exhaust(30, () => call("pairingClaim", { cookie: ["hb_pair_poll=secret"] }), "pairing_claim");
+  });
+
+  it("limits display check-ins to ten a minute", async () => {
+    const tv = await display();
+    await exhaust(10, () => call("deck", { cookie: [tv.cookie] }), "promotion_checkin");
+  });
+
+  it("does not charge a browser api_read even when the route names that bucket", async () => {
+    const host = await session(hostId);
+    const policy = { ...policies.catalogRead, rateLimitBucket: "api_read" as const };
+    for (const cookie of [host.cookie, guestPass()]) {
+      for (let i = 0; i < 31; i++) {
+        const { response, auth } = await handle(policy, request({ cookie: [cookie] }));
+        expect(response.status).toBe(200);
+        expect(auth?.rateLimitHeaders).toEqual({});
+      }
+    }
+    expect(limits.lruSizeForTest()).toBe(0);
   });
 
   it("peeks without consuming", () => {
