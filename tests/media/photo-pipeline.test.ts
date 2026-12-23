@@ -198,13 +198,27 @@ describe("disallowed formats (T3)", () => {
     await expectRejection(await canvas(32, 32).avif().toBuffer(), 415);
   });
 
-  it("rejects AVIF whose ftyp size hides its compatible brands", async () => {
+  it("rejects SVG posing as a HEIF ftyp box", async () => {
+    const svg = '<!--ftypmif1--><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>';
+    await expectRejection(Buffer.from(svg), 415);
+  });
+
+  it.each([0, 1, 15, 4097])("rejects a declared ftyp size of %i", async (size) => {
+    const buf = ftyp("heic", "mif1");
+    buf.writeUInt32BE(size, 0);
+    await expectRejection(buf, 415);
+  });
+
+  it("cannot load formats outside the allowlist at all", async () => {
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    await expect(sharp(svg).metadata()).rejects.toThrow("unsupported image format");
+  });
+
+  it("fails to decode a rebranded AVIF with a truncated ftyp box", async () => {
     const avif = await canvas(32, 32).avif().toBuffer();
     avif.writeUInt32BE(16, 0);
     avif.write("mif1", 8, "latin1");
-    const store = new MemoryStore();
-    await expect(run(avif, store)).rejects.toMatchObject({ retryable: false });
-    expect(store.puts).toHaveLength(0);
+    await expectRejection(avif, 422, "corrupt_image");
   });
 
   it("rejects APNG by its acTL chunk", async () => {
@@ -275,11 +289,27 @@ describe("normalisation (T5)", () => {
     );
     const app1 = Buffer.from([0xff, 0xe1, 0, 0]);
     app1.writeUInt16BE(xmp.length + 2, 2);
-    const source = Buffer.concat([jpeg.subarray(0, 2), app1, xmp, jpeg.subarray(2)]);
+    // IPTC lives in APP13 as a Photoshop 8BIM resource (0x0404) holding a caption record.
+    const caption = Buffer.from("secret-iptc");
+    const record = Buffer.concat([Buffer.from([0x1c, 2, 120, 0, caption.length]), caption]);
+    const resource = Buffer.from("Photoshop 3.0\x008BIM\x04\x04\0\0\0\0\0\0", "latin1");
+    resource.writeUInt32BE(record.length, resource.length - 4);
+    const iptc = Buffer.concat([resource, record, Buffer.alloc(record.length % 2)]);
+    const app13 = Buffer.from([0xff, 0xed, 0, 0]);
+    app13.writeUInt16BE(iptc.length + 2, 2);
+    const source = Buffer.concat([
+      jpeg.subarray(0, 2),
+      app1,
+      xmp,
+      app13,
+      iptc,
+      jpeg.subarray(2),
+    ]);
     const before = await sharp(source).metadata();
     expect(before).toMatchObject({ orientation: 6, hasProfile: true });
     expect(before.exif).toBeDefined();
     expect(before.xmp).toBeDefined();
+    expect(before.iptc).toBeDefined();
 
     const store = new MemoryStore();
     const { variants } = await run(source, store);
@@ -304,6 +334,19 @@ describe("normalisation (T5)", () => {
     }
   });
 
+  it("converts 16-bit Display P3 to sRGB", async () => {
+    const png = await canvas(64, 48).toColourspace("rgb16").withIccProfile("p3").png().toBuffer();
+    expect(await sharp(png).metadata()).toMatchObject({ depth: "ushort", hasProfile: true });
+    const store = new MemoryStore();
+    await run(png, store);
+    for (const name of NAMES) {
+      const [r, g, b] = await sharp(stored(store, name)).raw().toBuffer();
+      expect(Math.abs(r! - 180)).toBeLessThanOrEqual(4);
+      expect(Math.abs(g! - 40)).toBeLessThanOrEqual(4);
+      expect(Math.abs(b! - 60)).toBeLessThanOrEqual(4);
+    }
+  });
+
   it("does not upscale a small image", async () => {
     const { variants } = await run(await canvas(400, 300).png().toBuffer());
     for (const name of NAMES) expect(variants[name]).toMatchObject({ width: 400, height: 300 });
@@ -312,12 +355,28 @@ describe("normalisation (T5)", () => {
 
 describe("adaptive quality (T6)", () => {
   it("steps down to meet each byte cap", async () => {
-    // Blurred noise: detailed enough to need the ladder, smooth enough to fit under the floor.
-    const photo = await noise(4000, 3000).blur(2).jpeg({ quality: 90 }).toBuffer();
-    const { variants } = await run(photo);
+    // Blurred noise: too detailed for display at quality 82, smooth enough to fit lower down.
+    const photo = await noise(4000, 3000).blur(1.6).jpeg({ quality: 90 }).toBuffer();
+    const store = new MemoryStore();
+    const { variants } = await run(photo, store);
     expect(variants.thumb.byteSize).toBeLessThanOrEqual(153_600);
     expect(variants.detail.byteSize).toBeLessThanOrEqual(307_200);
     expect(variants.display.byteSize).toBeLessThanOrEqual(614_400);
+
+    const { data, info } = await sharp(photo)
+      .rotate()
+      .resize({ width: 2048, height: 2048, fit: "inside" })
+      .toColorspace("srgb")
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const ladder = await Promise.all(
+      [82, 78, 74, 70].map((quality) => sharp(data, { raw: info }).webp({ quality }).toBuffer()),
+    );
+    const fitting = ladder.findIndex((out) => out.length <= 614_400);
+    expect(fitting).toBeGreaterThan(0);
+    const display = stored(store, "display");
+    expect(display.equals(ladder[fitting]!)).toBe(true);
+    expect(display.length).toBeLessThan(ladder[0]!.length);
   }, 30_000);
 
   it("keeps the floor quality output when noise cannot fit", async () => {
@@ -456,6 +515,20 @@ describe("upload failure and rollback (T8)", () => {
     land();
     await vi.waitFor(() => expect(store.deletes).toEqual([KEYS.thumb, KEYS.detail]));
     expect(store.objects.size).toBe(0);
+  });
+
+  it("reports a storage error as such when the deadline passes during rollback", async () => {
+    const store = new MemoryStore();
+    store.put = async (input) => {
+      if (input.key === KEYS.detail) throw new Error("r2 down");
+    };
+    store.delete = () => new Promise((resolve) => setTimeout(resolve, 200));
+    await expect(
+      processAndUploadCocktailPhoto(COCKTAIL, PHOTO, stream(await smallJpeg()), {
+        blobStore: store,
+        uploadTimeoutMs: 100,
+      }),
+    ).rejects.toMatchObject({ details: { reason: "media_upload_failed" } });
   });
 
   it("applies the 30s default across all three puts, even if deletes stall too", async () => {

@@ -46,6 +46,8 @@ const VARIANT_SPECS: { name: Variant; maxEdge: number; maxBytes: number; qualiti
 ];
 
 const HEIF_BRANDS = new Set(["heic", "heix", "mif1", "msf1", "hevc"]);
+const MIN_FTYP_BYTES = 16;
+const MAX_FTYP_BYTES = 4096;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export function buildCocktailPhotoKeys(
@@ -108,7 +110,10 @@ function isAnimatedWebp(buf: Buffer): boolean {
 }
 
 function heifBrands(buf: Buffer): string[] {
-  const boxSize = Math.min(buf.readUInt32BE(0), buf.length);
+  const declared = buf.readUInt32BE(0);
+  // Also catches text such as "<!--ftypmif1-->" posing as a box header.
+  if (declared < MIN_FTYP_BYTES || declared > MAX_FTYP_BYTES) throw unsupported();
+  const boxSize = Math.min(declared, buf.length);
   const brands = [buf.toString("latin1", 8, 12)];
   for (let offset = 16; offset + 4 <= boxSize; offset += 4) {
     brands.push(buf.toString("latin1", offset, offset + 4));
@@ -140,7 +145,7 @@ function sniffFormat(buf: Buffer): Format {
   throw unsupported();
 }
 
-async function inspect(input: Buffer, format: Format): Promise<void> {
+async function inspect(input: Buffer, format: Format): Promise<Metadata> {
   let meta: Metadata;
   try {
     // Header only. The pixel limit is checked below, because sharp would otherwise throw here
@@ -149,8 +154,7 @@ async function inspect(input: Buffer, format: Format): Promise<void> {
   } catch {
     throw corruptImage();
   }
-  // The AV1 check catches AVIF that an unusual ftyp box hid from the brand check.
-  if ((meta.pages ?? 1) > 1 || meta.format !== format || meta.compression === "av1") {
+  if ((meta.pages ?? 1) > 1 || meta.format !== format) {
     throw unsupported();
   }
   const { width, height } = meta;
@@ -160,13 +164,22 @@ async function inspect(input: Buffer, format: Format): Promise<void> {
   if (width > MAX_EDGE_PX || height > MAX_EDGE_PX || width * height > MAX_PIXELS) {
     throw invalidFile("image_dimensions_exceeded", "Image exceeds 10,000 px edge or 40 MP pixel limit");
   }
+  return meta;
 }
 
-async function encodeVariant(input: Buffer, spec: (typeof VARIANT_SPECS)[number]) {
+async function encodeVariant(
+  input: Buffer,
+  spec: (typeof VARIANT_SPECS)[number],
+  deep: boolean,
+) {
   // Decoded and resized once, so stepping down the quality ladder only re-encodes.
   let pixels;
   try {
-    pixels = await sharp(input, { limitInputPixels: MAX_PIXELS, failOn: "error" })
+    const image = sharp(input, { limitInputPixels: MAX_PIXELS, failOn: "error" });
+    // Without this, 16-bit input keeps its wide-gamut values when the profile is dropped.
+    // Not applied to 8-bit input, where it shifts untagged CMYK.
+    if (deep) image.pipelineColourspace("srgb");
+    pixels = await image
       .rotate()
       .resize({ width: spec.maxEdge, height: spec.maxEdge, fit: "inside", withoutEnlargement: true })
       .toColorspace("srgb")
@@ -187,10 +200,19 @@ async function encodeVariant(input: Buffer, spec: (typeof VARIANT_SPECS)[number]
 }
 
 async function transform(input: Buffer, format: Format) {
-  await inspect(input, format);
+  const { depth } = await inspect(input, format);
   const encoded = [];
-  for (const spec of VARIANT_SPECS) encoded.push(await encodeVariant(input, spec));
+  for (const spec of VARIANT_SPECS) {
+    encoded.push(await encodeVariant(input, spec, depth !== "uchar"));
+  }
   return encoded;
+}
+
+/** Returns only the derivatives, so the raw upload can be collected before the network writes. */
+async function readAndTransform(fileStream: Readable) {
+  const input = await readCapped(fileStream);
+  const format = sniffFormat(input);
+  return withSharpSlot(() => transform(input, format));
 }
 
 /** Best-effort delete of stored derivatives; never throws, so it is safe inside a catch block. */
@@ -238,6 +260,8 @@ async function uploadAll(
       uploaded.push(key);
     }
   } catch {
+    // Stopped first, so a storage error is not reported as a timeout during the rollback.
+    clearTimeout(timer);
     // An abandoned put can still land later, so delete its key once it settles.
     if (timedOut && pending) {
       const { key, put } = pending;
@@ -273,10 +297,8 @@ export async function processAndUploadCocktailPhoto(
     throw error;
   }
 
-  const input = await readCapped(fileStream);
-  const format = sniffFormat(input);
   // The slot is released before the uploads, so slow storage does not hold up other transforms.
-  const encoded = await withSharpSlot(() => transform(input, format));
+  const encoded = await readAndTransform(fileStream);
 
   await uploadAll(
     blobStore,

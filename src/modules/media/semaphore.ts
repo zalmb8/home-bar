@@ -1,4 +1,22 @@
+import sharp from "sharp";
+
 import { ServiceUnavailableError } from "@/lib/http/errors";
+
+// Process-wide hardening, set here so every module that takes a transform slot gets it.
+// Only the loaders for accepted formats may parse input, which keeps SVG and the rest out.
+sharp.block({ operation: ["VipsForeignLoad"] });
+sharp.unblock({
+  operation: [
+    "VipsForeignLoadJpeg",
+    "VipsForeignLoadPng",
+    "VipsForeignLoadWebp",
+    "VipsForeignLoadHeif",
+  ],
+});
+// The operation cache and extra libvips threads cost memory a 512 MB container does not have,
+// and multi-threaded decoding can intermittently accept truncated input.
+sharp.cache(false);
+sharp.concurrency(1);
 
 export const MAX_CONCURRENT_TRANSFORMS = 2;
 export const QUEUE_TIMEOUT_MS = 3000;
