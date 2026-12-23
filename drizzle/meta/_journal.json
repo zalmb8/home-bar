@@ -15,6 +15,13 @@
       "when": 1798032595746,
       "tag": "0001_access_identity_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798033998985,
+      "tag": "0002_catalog_and_inventory",
+      "breakpoints": true
     }
   ]
 }
