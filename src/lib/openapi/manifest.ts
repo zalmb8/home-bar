@@ -1,0 +1,21 @@
+import { buildOpenApiDocumentFrom, openApiRegistry } from "./registry";
+
+let registered = false;
+
+/**
+ * The explicit list of `/api/v1/*` path registrations. Every story that adds a route appends it
+ * here, directly or through a handler-free schema module, so the document never depends on which
+ * route handlers have been loaded.
+ */
+export function registerApiRoutes(): void {
+  if (registered) return;
+  // Append openApiRegistry.registerPath(...) calls here.
+
+  // Set last, so a registration that throws is retried instead of being latched as done.
+  registered = true;
+}
+
+export function buildOpenApiDocument() {
+  registerApiRoutes();
+  return buildOpenApiDocumentFrom(openApiRegistry);
+}
