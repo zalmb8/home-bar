@@ -23,7 +23,11 @@ import { getMediaBlobStore, resetMediaBlobStoreForTest } from "@/lib/media/blob-
 import { buildOpenApiDocument } from "@/lib/openapi/manifest";
 import { encryptHouseCode, generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import { flushThrottledWritesForTest, peekLruQuota, resetRateLimitStateForTest } from "@/modules/access/rate-limit";
-import { resetExportLockForTest } from "@/modules/media/export-service";
+import {
+  acquireExportLock,
+  createPortableBackupExportStream,
+  resetExportLockForTest,
+} from "@/modules/media/export-service";
 import { leaksIn } from "../access/support/leak-patterns";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
@@ -132,9 +136,8 @@ async function profile(email: string, extra: Partial<typeof schema.userProfiles.
   return id;
 }
 
-/** A signed-in Co-Host with a quota of their own. */
-async function coHost() {
-  const userId = await profile(HOST_EMAIL);
+async function signedIn(email: string) {
+  const userId = await profile(email);
   const raw = generateOpaqueToken();
   await db.insert(schema.userSessions).values({
     id: uuidv7(),
@@ -145,6 +148,9 @@ async function coHost() {
   });
   return { userId, cookie: `hb_identity=${raw}`, sessionToken: raw };
 }
+
+/** A signed-in Co-Host with a quota of their own. */
+const coHost = () => signedIn(HOST_EMAIL);
 
 async function putBlob(key: string, bytes: number) {
   const body = randomBytes(bytes);
@@ -491,6 +497,9 @@ describe("T23 authorization", () => {
     expect(display.headers.get("set-cookie")).toBeNull();
     await expectError(display, 403, "FORBIDDEN_SCOPE");
     await expectError(await POST(exportRequest({})), 401, "AUTH_REQUIRED");
+    // Signed in with Google, not allowlisted, no Guest Pass.
+    const locked = await signedIn("locked.guest@example.com");
+    await expectError(await exportAs(locked.cookie), 403, "FORBIDDEN_COHOST_REQUIRED");
     expect(remaining(seed.host.userId)).toBe(2);
 
     const both = await exportAs(`${seed.host.cookie}; hb_display=${seed.displayToken}`);
@@ -620,12 +629,80 @@ describe("T25 failures mid-stream", () => {
   });
 });
 
+describe("stall watchdog", () => {
+  async function open(stallTimeoutMs: number) {
+    const release = acquireExportLock()!;
+    const { stream } = await createPortableBackupExportStream({ requestId: "req_stall", release, stallTimeoutMs });
+    return stream.getReader();
+  }
+
+  it("ends an export whose client stops reading, freeing the lock and the media stream", async () => {
+    await seedLargeCocktail();
+    const host = await coHost();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const opened = trackStreams();
+
+    const reader = await open(200);
+    await reader.read();
+    expect(acquireExportLock()).toBeNull();
+    // No further reads.
+    await expect(reader.closed).rejects.toThrow("export stalled");
+    await expect(reader.read()).rejects.toThrow("export stalled");
+    await vi.waitFor(() => expect(opened.every((stream) => stream.destroyed)).toBe(true));
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(log.mock.calls[0]![0] as string)).toMatchObject({
+      event: "export_stalled",
+      requestId: "req_stall",
+    });
+
+    const next = await exportAs(host.cookie);
+    expect(next.status).toBe(200);
+    expect((await untar(await bytesOf(next))).at(-1)!.name).toBe("manifest.json");
+  });
+
+  it("leaves a slow but active download alone", async () => {
+    await seedLargeCocktail(2);
+    const reader = await open(250);
+    const started = Date.now();
+    const chunks: Uint8Array[] = [];
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      chunks.push(next.value);
+      // Well inside the timeout each time, far beyond it in total.
+      if (chunks.length <= 10) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(Date.now() - started).toBeGreaterThan(400);
+    expect((await untar(Buffer.concat(chunks))).at(-1)!.name).toBe("manifest.json");
+  });
+});
+
 describe("memory flatness (ADR-001 512 MB)", () => {
   it("streams 150 incompressible derivatives without buffering the archive", async () => {
     const id = await cocktail("Fixture");
     // 50 photos x 3 variants x 400 KiB = 60 MiB.
     for (let order = 0; order < 50; order += 1) await photo(id, order, 409_600);
     const host = await coHost();
+    const authors = Array.from({ length: 1000 }, () => uuidv7());
+    await db
+      .insert(schema.userProfiles)
+      .values(authors.map((userId) => ({ id: userId, googleSub: `sub-${userId}`, displayName: "Reviewer" })));
+    await db.insert(schema.reviews).values(
+      authors.map((authorUserId) => ({
+        id: uuidv7(),
+        cocktailId: id,
+        authorUserId,
+        ratingHalfStars: 9,
+        comment: "Balanced and ice cold. ".repeat(10),
+      })),
+    );
+    await db.insert(schema.reviewHides).values(
+      authors.slice(0, 200).map((authorUserId) => ({
+        id: uuidv7(),
+        cocktailId: id,
+        authorUserId,
+        hiddenByActorType: "cohost" as const,
+        reason: "Off topic",
+      })),
+    );
     // Seeding garbage must not count as headroom for, or growth of, the export.
     await new Promise((resolve) => setTimeout(resolve, 500));
 
@@ -665,6 +742,15 @@ describe("memory flatness (ADR-001 512 MB)", () => {
     expect(deltas.external).toBeLessThan(40);
     expect(deltas.arrayBuffers).toBeLessThan(40);
     expect(deltas.rss).toBeLessThan(100);
+
+    // A second, unmeasured export: reading the manifest would have held the archive in memory.
+    const entries = await untar(await bytesOf(await exportAs(host.cookie)));
+    expect(JSON.parse(entries.at(-1)!.body.toString()).counts).toMatchObject({
+      userProfiles: 1001,
+      reviews: 1000,
+      reviewHides: 200,
+      mediaFiles: 150,
+    });
   }, 120_000);
 });
 

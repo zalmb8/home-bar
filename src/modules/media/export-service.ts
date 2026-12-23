@@ -19,8 +19,8 @@ export const EXPORT_SCHEMA_VERSION = "home-bar-export/v1";
 const VARIANTS = ["thumb", "detail", "display"] as const;
 // Only reached when a store does not report an avatar's length; real avatars are <= 25 KB.
 const MAX_BUFFERED_AVATAR_BYTES = 1024 * 1024;
-// Bytes (not chunks) queued ahead of a slow client, so backpressure reaches the media store.
-const RESPONSE_QUEUE_BYTES = 64 * 1024;
+// A client (or store) that moves nothing for this long loses the export, so it cannot keep the lock.
+const DEFAULT_STALL_TIMEOUT_MS = 60_000;
 
 // One export per server instance.
 let exportInProgress = false;
@@ -61,7 +61,11 @@ type Snapshot = Awaited<ReturnType<typeof readSnapshot>>;
 const variantPath = (cocktailId: string, photoId: string, variant: string) =>
   `media/cocktails/${cocktailId}/${photoId}/${variant}.webp`;
 
-/** Every field is named: nothing a projection or a table gains later reaches data.json by itself. */
+/**
+ * Every field is named: nothing a projection or a table gains later reaches data.json by itself.
+ * Timestamps arrive from the projections as whole-second UTC ISO strings; sub-second precision is
+ * intentionally not exported.
+ */
 function buildData(snapshot: Snapshot) {
   return {
     userProfiles: snapshot.userProfiles.map((row) => ({
@@ -204,6 +208,7 @@ export interface ExportStreamOptions {
   db?: DbClient;
   blobStore?: MediaBlobStore;
   now?: Date;
+  stallTimeoutMs?: number;
 }
 
 export interface PortableBackupExport {
@@ -237,23 +242,27 @@ export async function createPortableBackupExportStream(options: ExportStreamOpti
   let source: Readable | undefined;
   let currentKey: string | null = null;
   let settled = false;
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined;
 
   /** Ends the export exactly once; with an error, nothing more reaches the client. */
   function settle(error?: Error) {
     if (settled) return;
     settled = true;
     signal?.removeEventListener("abort", onAbort);
+    clearTimeout(watchdog);
     release();
     if (!error) return;
     source?.destroy();
     pack.destroy(error);
     gzip.destroy(error);
+    // A stalled client is not pulling, so it would otherwise not learn of this until it did.
+    body?.error(error);
   }
   const onAbort = () => settle(new Error("export aborted by the client"));
 
   pack.on("error", () => {});
   gzip.on("error", () => {});
-  // Registered before toWeb, so the lock is free by the time the client sees the end of the body.
+  // Registered before the body is read, so the lock is free by the time the client sees the end of the body.
   // A close without a finished read means the response was cancelled.
   gzip.once("close", () => settle(gzip.readableEnded ? undefined : new Error("export stream cancelled")));
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -348,9 +357,34 @@ export async function createPortableBackupExportStream(options: ExportStreamOpti
     pack.finalize();
   }
 
-  const stream = Readable.toWeb(gzip, {
-    strategy: new ByteLengthQueuingStrategy({ highWaterMark: RESPONSE_QUEUE_BYTES }),
-  }) as ReadableStream<Uint8Array>;
+  // Not Readable.toWeb: on Node 22 a cancel with chunks still buffered makes it enqueue on the closed
+  // stream, which is an uncaughtException.
+  const chunks: AsyncIterator<Uint8Array> = gzip[Symbol.asyncIterator]();
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        body = controller;
+      },
+      async pull(controller) {
+        // Rejects, erroring the response, if the export failed.
+        const next = await chunks.next();
+        if (next.done) return controller.close();
+        controller.enqueue(next.value);
+        // Progress is the client taking a chunk, so a slow but active download never times out.
+        watchdog.refresh();
+      },
+      cancel: () => settle(new Error("export stream cancelled")),
+    },
+    // Nothing is queued ahead of the client, so backpressure reaches the media store.
+    { highWaterMark: 0 },
+  );
+
+  const watchdog = setTimeout(() => {
+    console.error(JSON.stringify({ level: "warn", event: "export_stalled", requestId, key: currentKey }));
+    settle(new Error("export stalled"));
+  }, options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS);
+  // A signal that aborted before the listener or controller existed.
+  if (signal?.aborted) onAbort();
 
   void produce().catch((error: unknown) => {
     // An abort or cancel has already ended the export and is not a server fault.

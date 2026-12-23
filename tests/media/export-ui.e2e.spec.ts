@@ -7,6 +7,8 @@ import { closeSeedDb, query, signInCoHost } from "../support/sessions";
 
 const BUTTON = "Download Portable Backup (.tar.gz)";
 
+test.skip(({ viewport }) => viewport?.width !== 360, "360px suite: runs under mobile-360");
+
 test.beforeAll(async () => {
   // Rows left by other suites name media this server's store does not hold, which would (rightly)
   // break a real export. `query` refuses any database not named as a test database.
