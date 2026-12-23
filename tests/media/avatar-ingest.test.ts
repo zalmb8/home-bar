@@ -1,0 +1,487 @@
+import { createHash, randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import https from "node:https";
+import { PassThrough, Readable } from "node:stream";
+
+import sharp from "sharp";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { MediaBlobPutInput, MediaBlobStore } from "@/lib/media/blob-store";
+import {
+  type AvatarIngestOptions,
+  type HttpsTransport,
+  ingestGoogleAvatar,
+  isBlockedIpAddress,
+  validateGoogleAvatarUrl,
+} from "@/modules/media/avatar-ingest";
+import { getActiveSharpSlotCount, withSharpSlot } from "@/modules/media/semaphore";
+
+const USER = "019b3001-0000-7000-8000-000000000002";
+const URL_OK = "https://lh3.googleusercontent.com/a/test";
+const PUBLIC_IP = "142.250.72.1";
+const MAX_BODY = 2_097_152;
+const NONE = { avatarHash16: null };
+
+class MemoryStore implements MediaBlobStore {
+  puts: MediaBlobPutInput[] = [];
+  async put(input: MediaBlobPutInput): Promise<void> {
+    this.puts.push(input);
+  }
+  async delete(): Promise<void> {}
+  async getStream(): Promise<null> {
+    return null;
+  }
+  async *listPrefix(): AsyncGenerator<never> {}
+}
+
+const dnsTo = (...ips: string[]) =>
+  vi.fn(async () => ips.map((address) => ({ address, family: (address.includes(":") ? 6 : 4) as 4 | 6 })));
+
+type Reply = { status?: number; location?: string; body?: Buffer | Readable };
+
+function transportOf(...replies: Reply[]) {
+  let call = 0;
+  return vi.fn<HttpsTransport>(async () => {
+    const { status = 200, location, body = Buffer.alloc(0) } = replies[call++] ?? replies.at(-1)!;
+    return {
+      status,
+      headers: { location },
+      body: Buffer.isBuffer(body) ? Readable.from(body.length ? [body] : []) : body,
+    };
+  });
+}
+
+function setup(replies: Reply[], extra: AvatarIngestOptions = {}) {
+  const store = new MemoryStore();
+  const transport = transportOf(...replies);
+  const dnsLookup = dnsTo(PUBLIC_IP);
+  const opts = { blobStore: store, httpsTransport: transport, dnsLookup, ...extra };
+  return { store, transport, dnsLookup, opts };
+}
+
+const canvas = (width: number, height: number) =>
+  sharp({ create: { width, height, channels: 3, background: { r: 180, g: 40, b: 60 } } });
+const png = (width = 256, height = 200) => canvas(width, height).png().toBuffer();
+
+const warn = vi.fn();
+beforeEach(() => {
+  warn.mockReset();
+  vi.spyOn(console, "warn").mockImplementation(warn);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const logged = () => warn.mock.calls.flat().join("\n");
+
+async function expectFailure(replies: Reply[], reason: string, extra: AvatarIngestOptions = {}) {
+  const { store, transport, opts } = setup(replies, extra);
+  await expect(ingestGoogleAvatar(USER, URL_OK, opts)).resolves.toEqual(NONE);
+  expect(store.puts).toHaveLength(0);
+  expect(getActiveSharpSlotCount()).toBe(0);
+  expect(logged()).toContain(`reason=${reason}`);
+  return transport;
+}
+
+describe("successful ingestion (T9)", () => {
+  it.each(["jpeg", "png", "webp"] as const)("stores a stripped 128x128 sRGB WebP from %s", async (format) => {
+    const source = await canvas(300, 200)
+      .withExif({ IFD0: { Copyright: "secret-owner" } })
+      .withIccProfile("p3")
+      [format]()
+      .toBuffer();
+    const { store, transport, opts } = setup([{ body: source }]);
+
+    const { avatarHash16 } = await ingestGoogleAvatar(USER, URL_OK, opts);
+
+    expect(avatarHash16).toMatch(/^[0-9a-f]{16}$/);
+    expect(store.puts).toHaveLength(1);
+    const put = store.puts[0]!;
+    expect(put).toMatchObject({ key: `avatars/${USER}/${avatarHash16}.webp`, contentType: "image/webp" });
+    const out = put.body as Buffer;
+    expect(out.length).toBeLessThanOrEqual(25_600);
+    expect(createHash("sha256").update(out).digest("hex").slice(0, 16)).toBe(avatarHash16);
+    const meta = await sharp(out).metadata();
+    expect(meta).toMatchObject({ format: "webp", width: 128, height: 128, space: "srgb", hasProfile: false });
+    expect(meta.exif).toBeUndefined();
+    expect(meta.xmp).toBeUndefined();
+    expect(out.includes("secret-owner")).toBe(false);
+    expect(transport).toHaveBeenCalledExactlyOnceWith(
+      PUBLIC_IP,
+      "lh3.googleusercontent.com",
+      new URL(URL_OK),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("skips the upload when the hash matches the stored one", async () => {
+    const source = await png();
+    const first = setup([{ body: source }]);
+    const { avatarHash16 } = await ingestGoogleAvatar(USER, URL_OK, first.opts);
+    const second = setup([{ body: source }], { existingAvatarHash16: avatarHash16 });
+
+    await expect(ingestGoogleAvatar(USER, URL_OK, second.opts)).resolves.toEqual({ avatarHash16 });
+    expect(second.store.puts).toHaveLength(0);
+  });
+
+  it("upscales a small source to exactly 128x128", async () => {
+    const { store, opts } = setup([{ body: await png(40, 30) }]);
+    await ingestGoogleAvatar(USER, URL_OK, opts);
+    await expect(sharp(store.puts[0]!.body as Buffer).metadata()).resolves.toMatchObject({
+      width: 128,
+      height: 128,
+    });
+  });
+
+  it("converts 16-bit Display P3 to sRGB", async () => {
+    const source = await canvas(64, 64).toColourspace("rgb16").withIccProfile("p3").png().toBuffer();
+    expect(await sharp(source).metadata()).toMatchObject({ depth: "ushort", hasProfile: true });
+    const { store, opts } = setup([{ body: source }]);
+    await ingestGoogleAvatar(USER, URL_OK, opts);
+    const [r, g, b] = await sharp(store.puts[0]!.body as Buffer).raw().toBuffer();
+    expect(Math.abs(r! - 180)).toBeLessThanOrEqual(4);
+    expect(Math.abs(g! - 40)).toBeLessThanOrEqual(4);
+    expect(Math.abs(b! - 60)).toBeLessThanOrEqual(4);
+  });
+
+  it("keeps a high-entropy image within the byte budget", async () => {
+    const noise = await sharp(randomBytes(512 * 512 * 3), { raw: { width: 512, height: 512, channels: 3 } })
+      .png()
+      .toBuffer();
+    const { store, opts } = setup([{ body: noise }]);
+    await ingestGoogleAvatar(USER, URL_OK, opts);
+    expect((store.puts[0]!.body as Buffer).length).toBeLessThanOrEqual(25_600);
+  });
+
+  it("has no database access", () => {
+    const source = readFileSync(new URL("../../src/modules/media/avatar-ingest.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/@\/db|drizzle|from "pg"|DbExecutor|DbTransaction/);
+  });
+});
+
+describe("URL rejections (T10)", () => {
+  it.each([
+    "",
+    "not a url",
+    "http://lh3.googleusercontent.com/x",
+    "data:image/png;base64,AAAA",
+    "https://lh3.googleusercontent.com:8443/x",
+    "https://lh3.googleusercontent.com:80/x",
+    "https://user@lh3.googleusercontent.com/x",
+    "https://user:pass@lh3.googleusercontent.com/x",
+    "https://lh2.googleusercontent.com/x",
+    "https://lh7.googleusercontent.com/x",
+    "https://googleusercontent.com/x",
+    "https://evil.lh3.googleusercontent.com/x",
+    "https://lh3.googleusercontent.com.evil.test/x",
+    "https://lh3.googleusercontent.com./x",
+    "https://169.254.169.254/latest",
+    "https://2130706433/x",
+    "https://[::1]/x",
+    "https://[::ffff:127.0.0.1]/x",
+    `https://lh3.googleusercontent.com/${"a".repeat(2048)}`,
+  ])("never connects for %j", async (url) => {
+    const { store, transport, dnsLookup, opts } = setup([{ body: await png() }]);
+    expect(() => validateGoogleAvatarUrl(url)).toThrow();
+    await expect(ingestGoogleAvatar(USER, url, opts)).resolves.toEqual(NONE);
+    expect(transport).not.toHaveBeenCalled();
+    expect(dnsLookup).not.toHaveBeenCalled();
+    expect(store.puts).toHaveLength(0);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "https://lh3.googleusercontent.com/a",
+    "https://lh4.googleusercontent.com:443/a",
+    "https://LH5.GoogleUserContent.com/a",
+    "https://lh6.googleusercontent.com/a=s96-c",
+  ])("accepts %s", (url) => {
+    expect(validateGoogleAvatarUrl(url).protocol).toBe("https:");
+  });
+
+  it.each(["../x", "not-a-uuid", ""])("fails safely for user ID %j", async (userId) => {
+    const { transport, opts } = setup([{ body: await png() }]);
+    await expect(ingestGoogleAvatar(userId, URL_OK, opts)).resolves.toEqual(NONE);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("never logs the URL, query string or error message", async () => {
+    const { opts } = setup([{ body: await png() }], {
+      requestId: "req_1",
+      httpsTransport: async (_ip, _name, url) => {
+        throw new Error(`failed for ${url.href}`);
+      },
+    });
+    await ingestGoogleAvatar(USER, `${URL_OK}?token=hunter2`, opts);
+    expect(logged()).toBe(`[media] avatar ingest failed requestId=req_1 userId=${USER} reason=fetch_failed`);
+  });
+});
+
+describe("address blocking (T11)", () => {
+  it.each([
+    "0.0.0.0", "0.255.255.255", "10.0.0.1", "10.255.255.255", "100.64.0.1", "100.127.255.255",
+    "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.0.0.1", "192.0.2.1",
+    "198.51.100.1", "203.0.113.1", "192.168.1.1", "198.18.0.1", "198.19.255.255", "224.0.0.1",
+    "239.255.255.255", "240.0.0.1", "255.255.255.255",
+    "::", "::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1",
+    "::ffff:a9fe:a9fe", "0:0:0:0:0:ffff:c0a8:101", "fe80::1", "febf::1", "fc00::1", "fd12:3456::1",
+    "ff02::1", "64:ff9b::a00:1", "64:ff9b::8.8.8.8", "64:ff9b:1::1", "2002:0a00:0001::1", "100::1",
+    "2001:db8::1", "2001:0:4136:e378::1", "::127.0.0.1", "fec0::1", "fe80::1%en0",
+    "", "localhost", "999.1.1.1",
+  ])("blocks %j", (ip) => {
+    expect(isBlockedIpAddress(ip)).toBe(true);
+  });
+
+  it.each([
+    "8.8.8.8", PUBLIC_IP, "100.63.255.255", "100.128.0.1", "172.15.255.255", "172.32.0.1",
+    "192.0.1.1", "198.17.255.255", "198.20.0.1", "223.255.255.255",
+    "2607:f8b0:4005:80a::2001", "2a00:1450:4001:80b::2001", "::ffff:8.8.8.8",
+  ])("allows %s", (ip) => {
+    expect(isBlockedIpAddress(ip)).toBe(false);
+  });
+
+  it.each([
+    "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "::1", "fc00::1",
+    "::ffff:127.0.0.1", "64:ff9b::a00:1", "2002:0a00:0001::1",
+  ])("never connects when DNS returns %s", async (ip) => {
+    const transport = await expectFailure([{ body: await png() }], "dns_blocked_address", {
+      dnsLookup: dnsTo(ip),
+    });
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("rejects the host when any one record is private", async () => {
+    const transport = await expectFailure([{ body: await png() }], "dns_blocked_address", {
+      dnsLookup: dnsTo(PUBLIC_IP, "10.0.0.1"),
+    });
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("rejects an empty DNS answer and a DNS error", async () => {
+    await expectFailure([{}], "dns_no_addresses", { dnsLookup: dnsTo() });
+    await expectFailure([{}], "fetch_failed", {
+      dnsLookup: async () => {
+        throw new Error("ENOTFOUND");
+      },
+    });
+  });
+});
+
+describe("redirects (T12)", () => {
+  const NEXT = "https://lh5.googleusercontent.com/b";
+
+  it.each([301, 302, 303, 307, 308])("follows one %i after re-validating", async (status) => {
+    const { transport, dnsLookup, opts } = setup([{ status, location: NEXT }, { body: await png() }]);
+    const result = await ingestGoogleAvatar(USER, URL_OK, opts);
+    expect(result.avatarHash16).toMatch(/^[0-9a-f]{16}$/);
+    expect(dnsLookup.mock.calls).toEqual([["lh3.googleusercontent.com"], ["lh5.googleusercontent.com"]]);
+    expect(transport.mock.calls[1]?.slice(0, 3)).toEqual([PUBLIC_IP, "lh5.googleusercontent.com", new URL(NEXT)]);
+  });
+
+  it("resolves a relative Location against the current URL", async () => {
+    const { transport, opts } = setup([{ status: 302, location: "/c" }, { body: await png() }]);
+    await ingestGoogleAvatar(USER, URL_OK, opts);
+    expect(transport.mock.calls[1]?.[2].href).toBe("https://lh3.googleusercontent.com/c");
+  });
+
+  it.each([
+    ["https://evil.test/a", "url_host_not_allowed"],
+    ["http://lh3.googleusercontent.com/a", "url_scheme"],
+    ["https://127.0.0.1/a", "url_ip_literal"],
+    ["//internal.local/a", "url_host_not_allowed"],
+  ])("aborts a redirect to %s", async (location, reason) => {
+    const transport = await expectFailure([{ status: 302, location }], reason);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts when the redirect target resolves to a private address", async () => {
+    const dnsLookup = dnsTo(PUBLIC_IP);
+    dnsLookup.mockResolvedValueOnce([{ address: PUBLIC_IP, family: 4 }]);
+    dnsLookup.mockResolvedValueOnce([{ address: "10.0.0.1", family: 4 }]);
+    const transport = await expectFailure([{ status: 302, location: NEXT }], "dns_blocked_address", { dnsLookup });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts on a second redirect", async () => {
+    const transport = await expectFailure([{ status: 302, location: NEXT }], "too_many_redirects");
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("limits and failures (T13)", () => {
+  it.each([204, 302, 404, 500])("rejects status %i without a Location", async (status) => {
+    await expectFailure([{ status, body: await png() }], "http_status");
+  });
+
+  it("rejects an empty body", async () => {
+    await expectFailure([{ body: Buffer.alloc(0) }], "body_empty");
+  });
+
+  it("destroys the stream at 2 MB + 1 byte", async () => {
+    const body = Readable.from([Buffer.alloc(MAX_BODY), Buffer.alloc(1), Buffer.alloc(1)]);
+    await expectFailure([{ body }], "body_too_large");
+    expect(body.destroyed).toBe(true);
+  });
+
+  it("lets exactly 2 MB through to the format check", async () => {
+    await expectFailure([{ body: Buffer.alloc(MAX_BODY) }], "unsupported_format");
+  });
+
+  const riffAnimated = Buffer.from("RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0", "latin1");
+  it.each([
+    ["SVG", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')],
+    ["HTML", Buffer.from("<!doctype html>")],
+    ["GIF", Buffer.from("GIF89a\x01\0\x01\0\0\0\0;", "latin1")],
+    ["HEIC", Buffer.from("\0\0\0\x18ftypheic\0\0\0\0mif1heic", "latin1")],
+    ["animated WebP", riffAnimated],
+  ])("rejects %s", async (_name, body) => {
+    await expectFailure([{ body }], "unsupported_format");
+  });
+
+  it("rejects APNG", async () => {
+    const still = await png(8, 8);
+    const actl = Buffer.alloc(20);
+    actl.writeUInt32BE(8);
+    actl.write("acTL", 4, "latin1");
+    const body = Buffer.concat([still.subarray(0, 33), actl, still.subarray(33)]);
+    await expectFailure([{ body }], "unsupported_format");
+  });
+
+  it("rejects a truncated image", async () => {
+    const jpeg = await canvas(200, 200).jpeg().toBuffer();
+    await expectFailure([{ body: jpeg.subarray(0, jpeg.length / 2) }], "image_failed");
+  });
+
+  it.each([
+    [5000, 5000, "image_failed"], // over the pixel limit, so sharp refuses the header
+    [4097, 10, "image_dimensions"],
+  ])("rejects %i x %i", async (width, height, reason) => {
+    await expectFailure([{ body: await png(width, height) }], reason);
+  });
+
+  it("returns null when the upload fails", async () => {
+    const blobStore = new MemoryStore();
+    vi.spyOn(blobStore, "put").mockRejectedValue(new Error("R2 503"));
+    const { opts } = setup([{ body: await png() }], { blobStore });
+    await expect(ingestGoogleAvatar(USER, URL_OK, opts)).resolves.toEqual(NONE);
+    expect(logged()).toContain("reason=store_failed");
+  });
+
+  it("does not hold a sharp slot during the fetch or the upload", async () => {
+    const active: number[] = [];
+    const source = await png();
+    const { opts } = setup([{}], {
+      httpsTransport: async () => {
+        active.push(getActiveSharpSlotCount());
+        return { status: 200, headers: {}, body: Readable.from([source]) };
+      },
+    });
+    vi.spyOn(opts.blobStore, "put").mockImplementation(async () => {
+      active.push(getActiveSharpSlotCount());
+    });
+    await ingestGoogleAvatar(USER, URL_OK, opts);
+    expect(active).toEqual([0, 0]);
+  });
+
+  it("returns null when both sharp slots stay busy past 3 s", async () => {
+    let free!: () => void;
+    const gate = new Promise<void>((resolve) => (free = resolve));
+    const held = [withSharpSlot(() => gate), withSharpSlot(() => gate)];
+    const { store, opts } = setup([{ body: await png() }]);
+    try {
+      await expect(ingestGoogleAvatar(USER, URL_OK, opts)).resolves.toEqual(NONE);
+    } finally {
+      free();
+      await Promise.all(held);
+    }
+    expect(store.puts).toHaveLength(0);
+    expect(logged()).toContain("reason=image_pipeline_busy");
+    expect(getActiveSharpSlotCount()).toBe(0);
+  }, 10_000);
+
+  it.each(["dns", "headers", "body"])("gives up after 5 s when the %s stalls", async (stall) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const body = new PassThrough();
+    const never = () => new Promise<never>(() => {});
+    const { store, opts } = setup(
+      [{ body }],
+      stall === "dns" ? { dnsLookup: never } : stall === "headers" ? { httpsTransport: never } : {},
+    );
+    let settled = false;
+    const result = ingestGoogleAvatar(USER, URL_OK, opts).finally(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toEqual(NONE);
+    expect(logged()).toContain("reason=total_timeout");
+    expect(store.puts).toHaveLength(0);
+    if (stall === "body") expect(body.destroyed).toBe(true);
+  });
+});
+
+describe("default HTTPS transport", () => {
+  function fakeRequest() {
+    const request = Object.assign(new EventEmitter(), {
+      end: vi.fn(),
+      destroy: vi.fn((error: Error) => void request.emit("error", error)),
+    });
+    const spy = vi.spyOn(https, "request").mockReturnValue(request as never);
+    return { request, spy };
+  }
+
+  const start = () =>
+    ingestGoogleAvatar(USER, URL_OK, { blobStore: new MemoryStore(), dnsLookup: dnsTo(PUBLIC_IP) });
+
+  it("pins the validated IP and sends the hostname for SNI", async () => {
+    const { request, spy } = fakeRequest();
+    const result = start();
+    await vi.waitFor(() => expect(request.end).toHaveBeenCalled());
+    const [url, options] = spy.mock.calls[0] as unknown as [URL, https.RequestOptions];
+    expect(url.href).toBe(URL_OK);
+    expect(options).toMatchObject({ servername: "lh3.googleusercontent.com", agent: false });
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+    expect(options.rejectUnauthorized).toBeUndefined();
+    const pinned = vi.fn();
+    options.lookup!("lh3.googleusercontent.com", {}, pinned);
+    expect(pinned).toHaveBeenLastCalledWith(null, PUBLIC_IP, 4);
+    options.lookup!("lh3.googleusercontent.com", { all: true }, pinned);
+    expect(pinned).toHaveBeenLastCalledWith(null, [{ address: PUBLIC_IP, family: 4 }]);
+
+    request.emit("response", Object.assign(Readable.from([]), { statusCode: 302, headers: {} }));
+    await expect(result).resolves.toEqual(NONE);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("destroys the request when TLS is not established within 2 s", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { request } = fakeRequest();
+    const result = start();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = new EventEmitter();
+    request.emit("socket", socket);
+    socket.emit("connect"); // TCP alone does not stop the timer
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(request.destroy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request.destroy).toHaveBeenCalledTimes(1);
+    await expect(result).resolves.toEqual(NONE);
+    expect(logged()).toContain("reason=connect_timeout");
+  });
+
+  it("stops the connect timer once TLS is established", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { request } = fakeRequest();
+    const result = start();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = new EventEmitter();
+    request.emit("socket", socket);
+    socket.emit("secureConnect");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(request.destroy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(result).resolves.toEqual(NONE);
+    expect(logged()).toContain("reason=total_timeout");
+  });
+});
