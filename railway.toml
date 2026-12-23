@@ -1,0 +1,8 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+# Railway's release-phase hook: applies SQL migrations before the new version takes traffic.
+preDeployCommand = ["node dist/scripts/migrate.js"]
+healthcheckPath = "/api/health"
