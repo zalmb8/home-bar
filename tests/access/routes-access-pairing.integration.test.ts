@@ -1,0 +1,718 @@
+// VER-002 T17-T20, T29 (pairing buckets) and T30-T33, against the real STR-010 route handlers.
+import { randomUUID } from "node:crypto";
+
+import { and, eq, sql } from "drizzle-orm";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { v7 as uuidv7 } from "uuid";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { GET as getHouseCode, POST as rotate } from "@/app/api/v1/access/house-code/route";
+import { POST as invite } from "@/app/api/v1/access/invite-links/route";
+import { POST as unlock } from "@/app/api/v1/auth/house-code/route";
+import { POST as logout } from "@/app/api/v1/auth/logout/route";
+import { GET as getSession } from "@/app/api/v1/auth/session/route";
+import { DELETE as revokeOne } from "@/app/api/v1/promotion/displays/[id]/route";
+import { POST as localUnpair } from "@/app/api/v1/promotion/displays/local-unpair/route";
+import { DELETE as revokeAll, GET as listDisplays } from "@/app/api/v1/promotion/displays/route";
+import { POST as approve } from "@/app/api/v1/promotion/pairings/approve/route";
+import { POST as claim } from "@/app/api/v1/promotion/pairings/claim/route";
+import { POST as createPairing } from "@/app/api/v1/promotion/pairings/route";
+import { GET as enterInvite } from "@/app/enter/invite/route";
+import { GET as enterQr } from "@/app/enter/qr/route";
+import { closeDb, getDb } from "@/db";
+import * as schema from "@/db/schema";
+import { resetEnvForTest } from "@/env";
+import { buildOpenApiDocument } from "@/lib/openapi/manifest";
+import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
+import {
+  generateApiToken,
+  generateOpaqueToken,
+  sha256Bytes,
+  signGuestPassToken,
+  signInviteLinkToken,
+  signRollingQrToken,
+  verifyGuestPassToken,
+} from "@/modules/access/crypto";
+import * as limits from "@/modules/access/rate-limit";
+import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+
+const ORIGIN = "http://127.0.0.1:3000";
+const HOST_EMAIL = "cohost@example.com";
+const DAY = 86_400_000;
+const hostId = "01930000-0000-7000-8000-000000000001";
+const guestId = "01930000-0000-7000-8000-000000000002";
+const longHostId = "01930000-0000-7000-8000-000000000003";
+const cocktailId = "01930000-0000-7000-8000-0000000000c1";
+// 120 code points, each two UTF-16 units.
+const LONG_NAME = "\u{1F378}".repeat(120);
+
+let database: EphemeralDb;
+const logs: string[] = [];
+let ipCounter = 0;
+const nextIp = () => `10.1.${Math.floor(++ipCounter / 250)}.${ipCounter % 250}`;
+
+const now = () => Math.floor(Date.now() / 1000);
+const ago = (ms: number) => new Date(Date.now() - ms);
+
+interface Options {
+  method?: string;
+  cookie?: string[];
+  headers?: Record<string, string>;
+  body?: unknown;
+  raw?: string;
+  ip?: string;
+}
+
+function request(path: string, options: Options = {}) {
+  const { method = "GET", cookie = [], headers = {}, body, raw, ip = "10.0.0.1" } = options;
+  const all = new Headers({ "x-forwarded-for": ip, ...headers });
+  if (cookie.length) {
+    all.set("cookie", cookie.join("; "));
+    if (method !== "GET") all.set("origin", ORIGIN);
+  }
+  const payload = raw ?? (body === undefined ? undefined : JSON.stringify(body));
+  return new Request(`${ORIGIN}${path}`, { method, headers: all, body: payload });
+}
+
+async function send(handler: (req: Request) => Promise<Response>, path: string, options: Options = {}) {
+  const response = await handler(request(path, options));
+  const type = response.headers.get("content-type") ?? "";
+  const text = await response.text();
+  const body = type.startsWith("application/json") ? JSON.parse(text) : null;
+  const cookies = response.headers.getSetCookie();
+  return {
+    status: response.status,
+    headers: response.headers,
+    text,
+    body,
+    code: body?.error?.code as string | undefined,
+    cookies,
+    /** `name=value` of the last Set-Cookie for a name, ready to send back. */
+    cookie: (name: string) => cookies.filter((c) => c.startsWith(`${name}=`)).at(-1)?.split(";")[0],
+  };
+}
+
+const post = (handler: (req: Request) => Promise<Response>, path: string, options: Options = {}) =>
+  send(handler, path, { method: "POST", ...options });
+
+async function session(userProfileId: string) {
+  const raw = generateOpaqueToken();
+  const id = randomUUID();
+  await getDb()
+    .insert(schema.userSessions)
+    .values({ id, userProfileId, tokenHash: sha256Bytes(raw), deploymentGen: "1", expiresAt: ago(-DAY) });
+  return { id, cookie: `hb_identity=${raw}` };
+}
+
+async function display(extra: Partial<typeof schema.promotionDisplaySessions.$inferInsert> = {}) {
+  const raw = generateOpaqueToken();
+  const id = uuidv7();
+  await getDb()
+    .insert(schema.promotionDisplaySessions)
+    .values({ id, tokenHash: sha256Bytes(raw), pairedByActorType: "cohost_browser", pairedByLabel: "Host", ...extra });
+  return { id, cookie: `hb_display=${raw}` };
+}
+
+async function apiToken(scope: "read" | "write" | "admin") {
+  const { rawToken, tokenPrefix, tokenHash } = generateApiToken();
+  const id = uuidv7();
+  await getDb().insert(schema.apiTokens).values({
+    id,
+    tokenPrefix,
+    tokenHash,
+    label: `${scope} script`,
+    scope,
+    deploymentGen: "1",
+    createdByDisplayName: "Host",
+    expiresAt: ago(-DAY),
+  });
+  return { id, headers: { authorization: `Bearer ${rawToken}` } };
+}
+
+async function epoch() {
+  const [row] = await getDb().select().from(schema.guestAccessPolicy);
+  return row!.accessEpoch;
+}
+
+const qr = async (dsid: string, cid: string | null = null, ep?: number) =>
+  signRollingQrToken({ v: 1, ep: ep ?? (await epoch()), dsid, iat: now(), exp: now() + 2700, cid });
+const inv = async () => signInviteLinkToken({ v: 1, ep: await epoch(), iat: now(), exp: now() + 3600 });
+const pass = async (iat = now()) =>
+  `hb_guest_pass=${signGuestPassToken({ v: 1, ep: await epoch(), iat, exp: iat + 86_400, src: "code" })}`;
+
+const enter = (kind: "qr" | "invite", token: string, options: Options = {}) =>
+  send(kind === "qr" ? enterQr : enterInvite, `/enter/${kind}?t=${token}`, options);
+
+async function newPairing(ip = nextIp()) {
+  const res = await post(createPairing, "/api/v1/promotion/pairings", { ip });
+  expect(res.status).toBe(201);
+  return { ...res.body, poll: res.cookie("hb_pair_poll")! } as { pairingId: string; pairingCode: string; poll: string };
+}
+
+const approveWith = (pairingCode: string, options: Options) =>
+  post(approve, "/api/v1/promotion/pairings/approve", { body: { pairingCode }, ...options });
+const claimWith = (poll: string, ip = nextIp()) =>
+  post(claim, "/api/v1/promotion/pairings/claim", { cookie: [poll], ip });
+const pairingRow = async (id: string) =>
+  (await getDb().select().from(schema.displayPairingCodes).where(eq(schema.displayPairingCodes.id, id)))[0]!;
+const displayRow = async (id: string) =>
+  (await getDb().select().from(schema.promotionDisplaySessions).where(eq(schema.promotionDisplaySessions.id, id)))[0]!;
+const revoke = (id: string, cookie: string[]) =>
+  send((req) => revokeOne(req, { params: Promise.resolve({ id }) }), `/api/v1/promotion/displays/${id}`, {
+    method: "DELETE",
+    cookie,
+  });
+const bucketCount = async (key: string) =>
+  (await getDb().select().from(schema.rateLimitBuckets).where(eq(schema.rateLimitBuckets.bucketKey, key)))[0]?.count;
+
+beforeAll(async () => {
+  database = await createEphemeralDb("ver002_routes");
+  const values = {
+    DATABASE_URL: database.url,
+    APP_ENV: "test",
+    APP_ORIGIN: ORIGIN,
+    APP_SIGNING_SECRET: "33".repeat(32),
+    GOOGLE_CLIENT_ID: "test-client",
+    GOOGLE_CLIENT_SECRET: "test-secret",
+    COHOST_ALLOWLIST: HOST_EMAIL,
+    TRUSTED_PROXY_IP_HEADER: "x-forwarded-for",
+  };
+  for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
+  resetEnvForTest();
+  await migrate(getDb(), { migrationsFolder: "./drizzle" });
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  await bootstrapGuestAccessPolicy(getDb());
+  await getDb()
+    .insert(schema.userProfiles)
+    .values([
+      { id: hostId, googleSub: "host", displayName: "Host", verifiedEmail: HOST_EMAIL },
+      {
+        id: guestId,
+        googleSub: "guest",
+        displayName: "Guest",
+        verifiedEmail: "guest@example.com",
+        avatarHash16: "0123456789abcdef",
+      },
+      { id: longHostId, googleSub: "long", displayName: LONG_NAME, verifiedEmail: HOST_EMAIL },
+    ]);
+  await getDb().insert(schema.cocktails).values({ id: cocktailId, name: "Negroni", preparationSteps: ["Stir"] });
+});
+
+beforeEach(async () => {
+  limits.resetRateLimitStateForTest();
+  await getDb().delete(schema.rateLimitBuckets);
+  logs.length = 0;
+  for (const method of ["log", "warn", "error"] as const) {
+    vi.spyOn(console, method).mockImplementation((...args) => void logs.push(args.join(" ")));
+  }
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  await limits.flushThrottledWritesForTest();
+});
+
+afterAll(async () => {
+  await closeDb();
+  await database?.drop();
+  vi.unstubAllEnvs();
+  resetEnvForTest();
+});
+
+describe("T17 entry redirects", () => {
+  const privacy = (headers: Headers) => {
+    expect(headers.get("cache-control")).toBe("no-store");
+    expect(headers.get("referrer-policy")).toBe("no-referrer");
+    expect(headers.get("x-robots-tag")).toBe("noindex, nofollow");
+  };
+
+  it("redirects by cocktail existence and issues a fresh 24h pass", async () => {
+    const tv = await display();
+    for (const [cid, location] of [
+      [cocktailId, `/cocktails/${cocktailId}`],
+      [uuidv7(), "/?notice=cocktail_unavailable"],
+      [null, "/"],
+    ] as const) {
+      const res = await enter("qr", await qr(tv.id, cid));
+      expect([res.status, res.headers.get("location")]).toEqual([303, location]);
+      privacy(res.headers);
+      expect(res.cookies.find((c) => c.startsWith("hb_guest_pass="))).toContain("Max-Age=86400");
+    }
+  });
+
+  it("refreshes an older pass and records the source", async () => {
+    const old = await pass(now() - 43_200);
+    const res = await enter("invite", await inv(), { cookie: [old] });
+    expect([res.status, res.headers.get("location")]).toEqual([303, "/"]);
+    privacy(res.headers);
+    const token = res.cookie("hb_guest_pass")!.split("=")[1]!;
+    const verified = verifyGuestPassToken(token, await epoch());
+    expect(verified.valid && verified.payload.src).toBe("invite");
+    expect(verified.valid && verified.payload.exp).toBeGreaterThan(now() + 86_000);
+  });
+
+  it("keeps a Co-Host as a Co-Host", async () => {
+    const host = await session(hostId);
+    const tv = await display();
+    for (const res of [
+      await enter("invite", await inv(), { cookie: [host.cookie] }),
+      await enter("qr", await qr(tv.id), { cookie: [host.cookie] }),
+    ]) {
+      expect(res.status).toBe(303);
+      expect(res.cookie("hb_guest_pass")).toBeUndefined();
+    }
+  });
+
+  it("does not let a dead display cookie block a valid token", async () => {
+    const res = await enter("invite", await inv(), { cookie: [`hb_display=${generateOpaqueToken()}`] });
+    expect([res.status, res.headers.get("location")]).toEqual([303, "/"]);
+    expect(res.cookie("hb_guest_pass")).toBeDefined();
+  });
+
+  it("rejects stale, revoked and idle tokens without setting a cookie", async () => {
+    const revoked = await display({ revokedAt: new Date(), revokedReason: "individual" });
+    const idle = await display({ createdAt: ago(31 * DAY) });
+    const live = await display({ createdAt: ago(31 * DAY), lastCheckInAt: ago(DAY) });
+    for (const token of [await qr(revoked.id), await qr(idle.id), await qr(uuidv7()), await qr(live.id, null, 999), ""]) {
+      const res = await enter("qr", token);
+      expect([res.status, res.headers.get("location"), res.cookies]).toEqual([303, "/gate?error=entry_invalid", []]);
+      privacy(res.headers);
+    }
+    expect((await enter("qr", await qr(live.id))).headers.get("location")).toBe("/");
+  });
+
+  it("serves a zero-data HTML 429 from the 31st attempt", async () => {
+    const ip = nextIp();
+    for (let i = 0; i < 30; i++) expect((await enter("invite", "junk", { ip })).status).toBe(303);
+    for (const token of ["junk", await inv()]) {
+      const res = await enter("invite", token, { ip });
+      expect(res.status).toBe(429);
+      expect(res.headers.get("content-type")).toContain("text/html");
+      expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(res.text).not.toContain("Negroni");
+      expect(res.cookies).toEqual([]);
+      privacy(res.headers);
+    }
+  });
+
+  it("cuts a 120-character paired_by_label to 80 code points", async () => {
+    const host = await session(longHostId);
+    const pairing = await newPairing();
+    const res = await approveWith(pairing.pairingCode, { cookie: [host.cookie] });
+    expect(res.status).toBe(201);
+    expect((await displayRow(res.body.displaySessionId)).pairedByLabel).toBe("\u{1F378}".repeat(80));
+  });
+});
+
+describe("T18 House Code", () => {
+  const rotateWith = (options: Options) => post(rotate, "/api/v1/access/house-code", options);
+
+  it("requires confirmation and a 6..64 character code", async () => {
+    const host = await session(hostId);
+    const cookie = [host.cookie];
+    for (const body of [{}, { houseCode: "VESPER-42" }, { confirmEpochRotation: "true" }]) {
+      const res = await rotateWith({ cookie, body });
+      expect([res.status, res.code]).toEqual([409, "CONFIRMATION_REQUIRED"]);
+      expect(res.body.error.details.requiredField).toBe("confirmEpochRotation");
+    }
+    for (const houseCode of ["   ", "abcde", "x".repeat(65)]) {
+      const res = await rotateWith({ cookie, body: { houseCode, confirmEpochRotation: true } });
+      expect([res.status, res.code]).toEqual([422, "VALIDATION_ERROR"]);
+    }
+  });
+
+  it("rotates, replays without plaintext and revokes every guest credential", async () => {
+    const host = await session(hostId);
+    const tv = await display();
+    const admin = await apiToken("admin");
+    const before = await epoch();
+    const oldPass = await pass();
+    const oldInvite = await inv();
+    const oldQr = await qr(tv.id);
+    const options = {
+      cookie: [host.cookie],
+      headers: { "idempotency-key": "rotate-1" },
+      body: { houseCode: " vesper-42 ", confirmEpochRotation: true },
+    };
+
+    const first = await rotateWith(options);
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ houseCode: "VESPER-42", accessEpoch: before + 1 });
+    const replay = await rotateWith(options);
+    expect(replay.status).toBe(200);
+    expect(replay.body).toEqual({ ...first.body, houseCode: null });
+    expect(await epoch()).toBe(before + 1);
+    const stored = await getDb().select().from(schema.idempotencyKeys);
+    expect(JSON.stringify(stored).toUpperCase()).not.toContain("VESPER");
+    const conflict = await rotateWith({ ...options, body: { houseCode: "OTHER-99", confirmEpochRotation: true } });
+    expect(conflict.code).toBe("IDEMPOTENCY_KEY_CONFLICT");
+
+    const stale = await send(getSession, "/api/v1/auth/session", { cookie: [oldPass] });
+    expect(stale.body).toMatchObject({ principalType: "ANONYMOUS", hasGuestAccess: false });
+    for (const res of [await enter("invite", oldInvite), await enter("qr", oldQr)]) {
+      expect(res.headers.get("location")).toBe("/gate?error=entry_invalid");
+    }
+    const view = await send(getHouseCode, "/api/v1/access/house-code", { cookie: [host.cookie] });
+    expect(view.body).toMatchObject({ houseCode: "VESPER-42", accessEpoch: before + 1 });
+    expect((await send(getHouseCode, "/api/v1/access/house-code", { headers: admin.headers })).status).toBe(200);
+    expect((await enter("qr", await qr(tv.id))).headers.get("location")).toBe("/");
+    const [policy] = await getDb().select().from(schema.guestAccessPolicy);
+    expect(policy).toMatchObject({ rotatedByActorType: "cohost_browser", rotatedByActorId: hostId });
+  });
+
+  it("generates a code when none is given, and limits viewing to admin scope", async () => {
+    const admin = await apiToken("admin");
+    const res = await rotateWith({ headers: admin.headers, body: { houseCode: null, confirmEpochRotation: true } });
+    expect(res.body.houseCode).toMatch(/^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/);
+    expect(res.headers.get("x-ratelimit-limit")).toBe("30");
+    for (const scope of ["read", "write"] as const) {
+      const token = await apiToken(scope);
+      const denied = await send(getHouseCode, "/api/v1/access/house-code", { headers: token.headers });
+      expect([denied.status, denied.code]).toEqual([403, "API_TOKEN_INSUFFICIENT_SCOPE"]);
+    }
+  });
+
+  it("logs a secret-free diagnostic when the ciphertext cannot be opened", async () => {
+    const host = await session(hostId);
+    const [saved] = await getDb().select().from(schema.guestAccessPolicy);
+    await getDb().update(schema.guestAccessPolicy).set({ houseCodeCiphertext: Buffer.alloc(32) });
+    const res = await send(getHouseCode, "/api/v1/access/house-code", { cookie: [host.cookie] });
+    await getDb().update(schema.guestAccessPolicy).set({ houseCodeCiphertext: saved!.houseCodeCiphertext });
+    expect([res.status, res.code]).toEqual([503, "SERVICE_UNAVAILABLE"]);
+    expect(logs.join("\n")).toContain("crypto_decryption_failed");
+  });
+});
+
+describe("House Code unlock", () => {
+  const unlockWith = (houseCode: unknown, options: Options = {}) =>
+    post(unlock, "/api/v1/auth/house-code", { body: { houseCode }, ...options });
+
+  beforeAll(async () => {
+    const admin = await apiToken("admin");
+    await post(rotate, "/api/v1/access/house-code", {
+      headers: admin.headers,
+      body: { houseCode: "NEGRONI-2026", confirmEpochRotation: true },
+    });
+  });
+
+  it("sets a pass for guests and preserves a Co-Host", async () => {
+    const res = await unlockWith("  negroni-2026 ");
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ unlocked: true, preservedCoHostSession: false, accessEpoch: await epoch() });
+    expect(res.cookie("hb_guest_pass")).toBeDefined();
+    const host = await session(hostId);
+    const kept = await unlockWith("NEGRONI-2026", { cookie: [host.cookie] });
+    expect(kept.body).toMatchObject({ preservedCoHostSession: true, guestPassExpiresAt: null });
+    expect(kept.cookie("hb_guest_pass")).toBeUndefined();
+  });
+
+  it("validates length and blocks after 10 failures, even for parallel guesses", async () => {
+    for (const bad of ["", "x".repeat(129), 7]) expect((await unlockWith(bad)).status).toBe(422);
+    const ip = nextIp();
+    const burst = await Promise.all(Array.from({ length: 15 }, () => unlockWith("WRONG-CODE", { ip })));
+    expect(burst.filter((r) => r.code === "HOUSE_CODE_INVALID")).toHaveLength(10);
+    const locked = await unlockWith("NEGRONI-2026", { ip });
+    expect(locked.status).toBe(429);
+    expect(locked.body.error.details.bucket).toBe("hc");
+    expect(locked.headers.get("x-ratelimit-remaining")).toBe("0");
+    expect(Number(locked.headers.get("retry-after"))).toBeGreaterThan(0);
+  });
+
+  it("rejects API Tokens and a sole display session", async () => {
+    const admin = await apiToken("admin");
+    expect((await unlockWith("NEGRONI-2026", { headers: admin.headers })).code).toBe("API_TOKEN_ACTION_FORBIDDEN");
+    const tv = await display();
+    expect((await unlockWith("NEGRONI-2026", { cookie: [tv.cookie] })).code).toBe("FORBIDDEN_SCOPE");
+  });
+});
+
+describe("T31 and T32 session and logout", () => {
+  const view = (cookie: string[] = []) => send(getSession, "/api/v1/auth/session", { cookie });
+
+  it("never exposes the epoch, avatar or email without guest access", async () => {
+    expect((await view()).body).toMatchObject({ principalType: "ANONYMOUS", accessEpoch: null, user: null });
+    const guest = await session(guestId);
+    const locked = await view([guest.cookie]);
+    expect(locked.body).toMatchObject({ principalType: "BAR_GUEST_AUTH_LOCKED", accessEpoch: null });
+    expect(locked.body.user.avatarUrl).toBeNull();
+    const passOnly = await view([await pass()]);
+    expect(passOnly.body).toMatchObject({ principalType: "GUEST_PASS", user: null, accessEpoch: await epoch() });
+    expect(passOnly.body.guestPassExpiresAt).toMatch(/Z$/);
+    const unlocked = await view([guest.cookie, await pass()]);
+    expect(unlocked.body.user.avatarUrl).toBe(`/api/v1/media/avatars/${guestId}/0123456789abcdef`);
+    for (const res of [locked, passOnly, unlocked]) expect(res.text).not.toContain("@");
+  });
+
+  it("revokes the session and clears the pass only on request", async () => {
+    for (const clearGuestPass of [false, true]) {
+      const guest = await session(guestId);
+      const cookie = [guest.cookie, await pass()];
+      const res = await post(logout, "/api/v1/auth/logout", { cookie, body: { clearGuestPass } });
+      expect(res.body).toMatchObject({ loggedOut: true, clearedGuestPass: clearGuestPass });
+      expect(res.cookies.some((c) => c.startsWith("hb_identity=;"))).toBe(true);
+      expect(res.cookies.some((c) => c.startsWith("hb_guest_pass=;"))).toBe(clearGuestPass);
+      expect((await view([guest.cookie])).body.principalType).toBe("ANONYMOUS");
+    }
+  });
+});
+
+describe("T19 Invite Links", () => {
+  const mint = (options: Options) => post(invite, "/api/v1/access/invite-links", options);
+
+  it("defaults to 24h, never clamps and enforces scope", async () => {
+    const write = await apiToken("write");
+    const res = await mint({ headers: write.headers, body: {} });
+    expect(res.status).toBe(201);
+    expect(res.body.ttlSeconds).toBe(86_400);
+    expect(res.body.inviteUrl).toContain(`${ORIGIN}/enter/invite?t=inv1.`);
+    expect((await enter("invite", res.body.inviteUrl.split("?t=")[1])).headers.get("location")).toBe("/");
+    for (const ttlSeconds of [3599, 604_801]) {
+      const bad = await mint({ headers: write.headers, body: { ttlSeconds } });
+      expect([bad.status, bad.body.error.details.fields[0].code]).toEqual([422, "out_of_range"]);
+    }
+    for (const ttlSeconds of [3600, 604_800]) {
+      expect((await mint({ headers: write.headers, body: { ttlSeconds } })).status).toBe(201);
+    }
+    const read = await apiToken("read");
+    expect((await mint({ headers: read.headers, body: {} })).code).toBe("API_TOKEN_INSUFFICIENT_SCOPE");
+  });
+
+  it("replays under an Idempotency-Key", async () => {
+    const host = await session(hostId);
+    const options = { cookie: [host.cookie], headers: { "idempotency-key": "invite-1" }, body: {} };
+    const first = await mint(options);
+    expect((await mint(options)).body).toEqual(first.body);
+  });
+});
+
+describe("T20 pairing, claim race and revocation", () => {
+  it("pairs once, wipes the handoff and revokes everything the display minted", async () => {
+    const host = await session(hostId);
+    const pairing = await newPairing();
+    expect(pairing.pairingCode).toMatch(/^.{4}-.{4}$/);
+    const pending = await claimWith(pairing.poll);
+    expect(pending.body).toMatchObject({ status: "pending", displaySessionId: null, label: null });
+    expect(pending.cookies).toEqual([]);
+
+    const approved = await post(approve, "/api/v1/promotion/pairings/approve", {
+      cookie: [host.cookie],
+      headers: { "idempotency-key": "approve-1" },
+      body: { pairingCode: ` ${pairing.pairingCode.toLowerCase()} `, label: "  Living Room TV " },
+    });
+    expect(approved.status).toBe(201);
+    expect(approved.body).toMatchObject({ label: "Living Room TV", status: "active", lastCheckInAt: null });
+    expect((await pairingRow(pairing.pairingId)).handoffCiphertext).not.toBeNull();
+
+    const race = await Promise.all([claimWith(pairing.poll), claimWith(pairing.poll)]);
+    expect(race.map((r) => r.status).sort()).toEqual([200, 401]);
+    const winner = race.find((r) => r.status === 200)!;
+    expect(race.find((r) => r.status === 401)!.code).toBe("PAIRING_CODE_INVALID");
+    expect(winner.body).toMatchObject({ status: "claimed", label: "Living Room TV" });
+    expect(winner.cookies.find((c) => c.startsWith("hb_display="))).toContain("Max-Age=31536000");
+    expect(winner.cookies.some((c) => c.startsWith("hb_pair_poll=;"))).toBe(true);
+    expect(await pairingRow(pairing.pairingId)).toMatchObject({
+      status: "claimed",
+      handoffCiphertext: null,
+      handoffNonce: null,
+    });
+
+    const tvCookie = winner.cookie("hb_display")!;
+    const id = approved.body.displaySessionId;
+    const minted = await qr(id);
+    expect((await enter("qr", minted)).headers.get("location")).toBe("/");
+
+    const revoked = await revoke(id, [host.cookie]);
+    expect(revoked.body).toMatchObject({ id, status: "revoked", alreadyRevoked: false });
+    const again = await revoke(id, [host.cookie]);
+    expect(again.body).toEqual({ ...revoked.body, alreadyRevoked: true });
+    expect((await enter("qr", minted)).headers.get("location")).toBe("/gate?error=entry_invalid");
+    expect((await send(getSession, "/api/v1/auth/session", { cookie: [tvCookie] })).code).toBe(
+      "DISPLAY_SESSION_REVOKED",
+    );
+    const unpaired = await post(localUnpair, "/api/v1/promotion/displays/local-unpair", { cookie: [tvCookie] });
+    expect(unpaired.status).toBe(200);
+    expect(unpaired.cookie("hb_display")).toBe("hb_display=");
+  });
+
+  it("local-unpair clears the cookie without revoking", async () => {
+    const tv = await display();
+    const res = await post(localUnpair, "/api/v1/promotion/displays/local-unpair", { cookie: [tv.cookie] });
+    expect(res.body.clearedLocalCookie).toBe(true);
+    expect((await displayRow(tv.id)).revokedAt).toBeNull();
+    const admin = await apiToken("admin");
+    const banned = await post(localUnpair, "/api/v1/promotion/displays/local-unpair", { headers: admin.headers });
+    expect(banned.code).toBe("API_TOKEN_ACTION_FORBIDDEN");
+  });
+
+  it("rejects a missing poll secret, bad ids and unknown displays", async () => {
+    expect((await post(claim, "/api/v1/promotion/pairings/claim")).code).toBe("PAIRING_CODE_INVALID");
+    const host = await session(hostId);
+    expect((await revoke("nope", [host.cookie])).status).toBe(400);
+    expect((await revoke(uuidv7(), [host.cookie])).code).toBe("NOT_FOUND");
+  });
+
+  it("lets an admin API Token approve under its label", async () => {
+    const admin = await apiToken("admin");
+    const pairing = await newPairing();
+    const res = await approveWith(pairing.pairingCode, { headers: admin.headers });
+    expect(await displayRow(res.body.displaySessionId)).toMatchObject({
+      pairedByActorType: "api_token",
+      pairedByActorId: admin.id,
+      pairedByLabel: "admin script",
+    });
+  });
+});
+
+describe("T30 expiry", () => {
+  const expire = (id: string) =>
+    getDb()
+      .update(schema.displayPairingCodes)
+      .set({ expiresAt: ago(1000) })
+      .where(eq(schema.displayPairingCodes.id, id));
+
+  async function approvedPairing() {
+    const host = await session(hostId);
+    const pairing = await newPairing();
+    expect((await approveWith(pairing.pairingCode, { cookie: [host.cookie] })).status).toBe(201);
+    return pairing;
+  }
+
+  it("expires and wipes an approved pairing claimed too late", async () => {
+    const pairing = await approvedPairing();
+    await expire(pairing.pairingId);
+    const res = await claimWith(pairing.poll);
+    expect([res.status, res.code]).toEqual([401, "PAIRING_CODE_INVALID"]);
+    expect(res.cookie("hb_pair_poll")).toBe("hb_pair_poll=");
+    expect(await pairingRow(pairing.pairingId)).toMatchObject({
+      status: "expired",
+      handoffCiphertext: null,
+      handoffNonce: null,
+    });
+  });
+
+  it("wipes unclaimed handoffs opportunistically on create and approve", async () => {
+    for (const trigger of [
+      () => newPairing(),
+      async () => approveWith("ABCD-EFGH", { cookie: [(await session(hostId)).cookie] }),
+    ]) {
+      const pairing = await approvedPairing();
+      await expire(pairing.pairingId);
+      await trigger();
+      expect(await pairingRow(pairing.pairingId)).toMatchObject({ status: "expired", handoffCiphertext: null });
+    }
+  });
+});
+
+describe("T33 and display listing", () => {
+  it("revokes an idle-expired display individually", async () => {
+    const host = await session(hostId);
+    const tv = await display({ createdAt: ago(31 * DAY) });
+    expect((await revoke(tv.id, [host.cookie])).body.alreadyRevoked).toBe(false);
+    expect((await displayRow(tv.id)).revokedReason).toBe("individual");
+    const later = await send(getSession, "/api/v1/auth/session", { cookie: [tv.cookie] });
+    expect(later.code).toBe("DISPLAY_SESSION_REVOKED");
+  });
+
+  it("filters by derived status, pages strictly and revokes all", async () => {
+    await getDb().delete(schema.promotionDisplaySessions);
+    const host = await session(hostId);
+    const createdAt = ago(40 * DAY);
+    const idle = await display({ createdAt });
+    const checkedIn = await display({ createdAt, lastCheckInAt: ago(DAY) });
+    const fresh = await display();
+    const gone = await display({ revokedAt: new Date(), revokedReason: "individual" });
+    const list = (query = "") => send(listDisplays, `/api/v1/promotion/displays${query}`, { cookie: [host.cookie] });
+    const ids = (res: { body: { items: { id: string }[] } }) => res.body.items.map((item) => item.id);
+
+    expect(ids(await list())).toEqual([fresh.id, checkedIn.id]);
+    expect(ids(await list("?status=idle_expired"))).toEqual([idle.id]);
+    expect(ids(await list("?status=revoked"))).toEqual([gone.id]);
+    const page = await list("?status=all&limit=2&offset=2");
+    // Equal createdAt ties break on id, descending.
+    expect(ids(page)).toEqual([checkedIn.id, idle.id]);
+    expect(page.body.pagination).toEqual({ limit: 2, offset: 2, total: 4, hasMore: false });
+    for (const query of ["?limit=500", "?limit=0", "?offset=-1", "?status=nope"]) {
+      expect((await list(query)).status).toBe(422);
+    }
+    const write = await apiToken("write");
+    const denied = await send(listDisplays, "/api/v1/promotion/displays", { headers: write.headers });
+    expect(denied.body.error.details).toEqual({ requiredScope: "admin", actualScope: "write" });
+
+    const all = await send(revokeAll, "/api/v1/promotion/displays", { method: "DELETE", cookie: [host.cookie] });
+    expect(all.body.revokedCount).toBe(3);
+    const rows = await getDb()
+      .select()
+      .from(schema.promotionDisplaySessions)
+      .where(and(sql`revoked_at IS NULL`));
+    expect(rows).toEqual([]);
+  });
+});
+
+describe("T29 pairing rate limits", () => {
+  const exhausted = (res: Awaited<ReturnType<typeof send>>, bucket: string, limit: string) => {
+    expect([res.status, res.code]).toEqual([429, "RATE_LIMITED"]);
+    expect(res.body.error.details.bucket).toBe(bucket);
+    expect(res.headers.get("x-ratelimit-limit")).toBe(limit);
+    expect(res.headers.get("x-ratelimit-remaining")).toBe("0");
+    expect(res.headers.get("x-ratelimit-reset")).toMatch(/^\d+$/);
+    expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
+  };
+
+  it("pair_create allows 10 per IP and refuses the 11th", async () => {
+    const ip = nextIp();
+    for (let i = 0; i < 10; i++) {
+      const res = await post(createPairing, "/api/v1/promotion/pairings", { ip });
+      expect([res.status, res.headers.get("x-ratelimit-remaining")]).toEqual([201, String(9 - i)]);
+    }
+    exhausted(await post(createPairing, "/api/v1/promotion/pairings", { ip }), "pair_create", "10");
+  });
+
+  it("pair_approve_actor follows the caller across IPs", async () => {
+    const host = await session(hostId);
+    const attempt = () => approveWith("ABCD-EFGH", { cookie: [host.cookie], ip: nextIp() });
+    for (let i = 0; i < 10; i++) expect((await attempt()).code).toBe("PAIRING_CODE_INVALID");
+    exhausted(await attempt(), "pair_approve_actor", "10");
+    expect(await bucketCount(`pair_approve_actor:cohost:${hostId}`)).toBe(10);
+  });
+
+  it("pair_approve_ip follows the IP across callers", async () => {
+    const ip = nextIp();
+    for (let i = 0; i < 10; i++) {
+      const token = await apiToken("admin");
+      expect((await approveWith("ABCD-EFGH", { headers: token.headers, ip })).code).toBe("PAIRING_CODE_INVALID");
+    }
+    const token = await apiToken("admin");
+    exhausted(await approveWith("ABCD-EFGH", { headers: token.headers, ip }), "pair_approve_ip", "10");
+  });
+
+  it("returns 422 for a malformed code without spending the budget", async () => {
+    const host = await session(hostId);
+    const ip = nextIp();
+    for (let i = 0; i < 12; i++) {
+      const res = await approveWith("O0O0-1111", { cookie: [host.cookie], ip });
+      expect([res.status, res.code]).toEqual([422, "VALIDATION_ERROR"]);
+    }
+    expect(await bucketCount(`pair_approve_ip:${ip}`)).toBeUndefined();
+  });
+
+  it("pairing_claim is keyed by IP and by poll secret", async () => {
+    const byIp = nextIp();
+    const polls = [(await newPairing()).poll, (await newPairing()).poll];
+    for (let i = 0; i < 30; i++) expect((await claimWith(polls[0]!, byIp)).status).toBe(200);
+    exhausted(await claimWith(polls[1]!, byIp), "pairing_claim", "30");
+    // Same secret, fresh IP: the poll-secret key alone refuses it.
+    exhausted(await claimWith(polls[0]!), "pairing_claim", "30");
+    expect((await claimWith(polls[1]!)).status).toBe(200);
+  });
+});
+
+describe("OpenAPI registrations", () => {
+  it("documents every STR-010 operation", () => {
+    const paths = buildOpenApiDocument().paths!;
+    const operations = Object.entries(paths).flatMap(([path, item]) =>
+      Object.keys(item!).map((method) => `${method} ${path}`),
+    );
+    expect(operations).toHaveLength(13);
+  });
+});
