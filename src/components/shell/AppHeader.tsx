@@ -38,6 +38,7 @@ const LINKS = [
   ["/admin/access", "Access"],
   ["/admin/displays", "Displays"],
   ["/admin/tokens", "Tokens"],
+  ["/admin/export", "Export"],
   ["/", "Home"],
 ] as const;
 
