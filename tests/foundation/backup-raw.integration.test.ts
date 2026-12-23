@@ -212,44 +212,52 @@ beforeAll(async () => {
   await withClient(source.url, seed);
   before = await withClient(source.url, snapshot);
 
-  // The writer locks cocktails, so pg_dump blocks after the script has exported its snapshot.
-  // The rows are then committed while the backup is provably still running.
+  // The writer locks user_profiles, so the first export (01-user-profiles.sql) blocks after the
+  // snapshot is taken and before pg_dump starts. Rows committed then are visible to any reader
+  // that does not import that snapshot, so dropping --snapshot from the script fails T17.
   await withClient(source.url, async (writer) => {
     await writer.query("BEGIN");
-    await writer.query("LOCK TABLE cocktails IN ACCESS EXCLUSIVE MODE");
+    await writer.query("LOCK TABLE user_profiles IN ACCESS EXCLUSIVE MODE");
     const running = backup(source.url, ["--output-dir", outputDir], {
       MEDIA_STORE_MODE: "local",
       LOCAL_MEDIA_DIR: mediaDir,
       TMPDIR: stagingParent,
     });
-    let finished: Run | undefined;
-    void running.then((run) => (finished = run));
-    await withClient(source.url, async (observer) => {
-      for (let tries = 0; ; tries++) {
-        const waiting = await observer.query(
-          "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'public.cocktails'::regclass",
-        );
-        if (waiting.rows.length > 0) return;
-        if (finished || tries > 300) throw new Error(`pg_dump never blocked: ${finished?.output ?? "timeout"}`);
-        await new Promise((r) => setTimeout(r, 100));
-      }
-    });
-    await writer.query(
-      "INSERT INTO user_profiles (id, google_sub, display_name, verified_email) VALUES ($1, 'google-sub-late', 'Late', $2)",
-      [id.lateGuest, CONCURRENT_EMAIL],
-    );
-    await writer.query(
-      `INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars, visibility)
-       VALUES ($1, $2, $3, 8, 'hidden')`,
-      [id.lateReview, id.cocktail, id.lateGuest],
-    );
-    await writer.query(
-      `INSERT INTO review_hides (id, cocktail_id, author_user_id, hidden_by_actor_type, hidden_by_user_id)
-       VALUES ($1, $2, $3, 'cohost', $4)`,
-      [id.lateHide, id.cocktail, id.lateGuest, id.cohost],
-    );
-    await writer.query("COMMIT");
-    result = await running;
+    try {
+      let finished: Run | undefined;
+      void running.then((run) => (finished = run));
+      await withClient(source.url, async (observer) => {
+        for (let tries = 0; ; tries++) {
+          const waiting = await observer.query(
+            "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'public.user_profiles'::regclass",
+          );
+          if (waiting.rows.length > 0) return;
+          if (finished || tries > 300) throw new Error(`the backup never blocked: ${finished?.output ?? "timeout"}`);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      });
+      await writer.query(
+        "INSERT INTO user_profiles (id, google_sub, display_name, verified_email) VALUES ($1, 'google-sub-late', 'Late', $2)",
+        [id.lateGuest, CONCURRENT_EMAIL],
+      );
+      await writer.query(
+        `INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars, visibility)
+         VALUES ($1, $2, $3, 8, 'hidden')`,
+        [id.lateReview, id.cocktail, id.lateGuest],
+      );
+      await writer.query(
+        `INSERT INTO review_hides (id, cocktail_id, author_user_id, hidden_by_actor_type, hidden_by_user_id)
+         VALUES ($1, $2, $3, 'cohost', $4)`,
+        [id.lateHide, id.cocktail, id.lateGuest, id.cohost],
+      );
+      await writer.query("COMMIT");
+      result = await running;
+    } catch (error) {
+      // Releasing the lock lets the script finish, so no backup is left running during teardown.
+      await writer.query("ROLLBACK").catch(() => {});
+      await running.catch(() => {});
+      throw error;
+    }
   });
 
   archives = (await readdir(outputDir)).map((name) => path.join(outputDir, name));
@@ -257,9 +265,15 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await restored?.drop();
-  await source?.drop();
-  if (work) await rm(work, { recursive: true, force: true });
+  try {
+    await restored?.drop();
+  } finally {
+    try {
+      await source?.drop();
+    } finally {
+      if (work) await rm(work, { recursive: true, force: true });
+    }
+  }
 });
 
 describe("T16: raw backup archive", () => {
@@ -291,6 +305,9 @@ describe("T16: raw backup archive", () => {
     const { stdout } = await exec(command as string, args as string[], { cwd: extracted });
     expect(stdout.trim().split("\n")).toHaveLength(files.length - 1);
     expect(stdout.trim().split("\n").every((line) => line.endsWith(": OK"))).toBe(true);
+    for (const [key, bytes] of Object.entries(MEDIA)) {
+      expect(await readFile(path.join(extracted, "media", key), "utf8")).toBe(bytes);
+    }
   });
 
   it("copies only the 10 restorable tables and omits verified_email", async () => {
@@ -312,7 +329,10 @@ describe("T16: raw backup archive", () => {
       id.token,
       "house-code-hash-sentinel",
       "outbox-sentinel",
-      ...["session", "display", "api-token"].map((value) => hash(value).toString("hex")),
+      "192.0.2.1",
+      "abcd1234",
+      Buffer.from("house-code-ciphertext-sentinel").toString("hex"),
+      ...["session", "display", "api-token", "code", "poll", "request"].map((value) => hash(value).toString("hex")),
     ];
     for (const file of await filesUnder(extracted)) {
       const content = await readFile(path.join(extracted, file), "utf8");
@@ -329,7 +349,9 @@ describe("T16: raw backup archive", () => {
       const run = await backup(broken.url, ["--output-dir", outputDir, "--skip-media"], {
         TMPDIR: path.join(work, "tmp"),
       });
-      expect(run.code).not.toBe(0);
+      expect(run.code, run.output).toBe(1);
+      expect(run.output).toContain("pg_dump failed");
+      expect(run.output).not.toMatch(/postgres(ql)?:\/\//);
       expect(await readdir(outputDir)).toEqual([]);
       expect(await readdir(path.join(work, "tmp"))).toEqual([]);
     } finally {
@@ -343,7 +365,7 @@ describe("T17: fresh-database restore", () => {
     restored = await createEphemeralDb("homebar_restore_test");
     await provisionCanonicalSchema(restored.url);
     // Exactly the documented command, from the archive root. A failure rejects with psql's stderr.
-    await exec("psql", [restored.url, "--set", "ON_ERROR_STOP=1", "-f", "sql/restore.sql"], { cwd: extracted });
+    await exec("psql", [restored.url, "--set", "ON_ERROR_STOP=1", "-f", "sql/restore.sql"], { cwd: extracted, timeout: 45_000 });
   }, 60_000);
 
   it("restores all 10 tables row for row, minus emails and the token reference", async () => {

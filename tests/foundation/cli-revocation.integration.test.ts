@@ -15,15 +15,21 @@ let client: pg.Client;
 const userId = randomUUID();
 
 /** Only PATH, HOME and DATABASE_URL: an emergency revocation must not need the app's other secrets. */
-function homebar(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+function homebar(
+  args: string[],
+  databaseUrl = database.url,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     execFile(
       "node_modules/.bin/tsx",
       ["scripts/homebar-cli.ts", ...args],
       {
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, DATABASE_URL: database.url } as unknown as NodeJS.ProcessEnv,
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, DATABASE_URL: databaseUrl } as unknown as NodeJS.ProcessEnv,
+        timeout: 20_000,
       },
-      (error, stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, stdout, stderr }),
+      // A killed or timed-out process has no numeric exit code.
+      (error, stdout, stderr) =>
+        resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout, stderr }),
     );
   });
 }
@@ -56,7 +62,7 @@ describe("T14: auth signout-all-cohosts", () => {
     }
 
     for (const revokedCount of [2, 0]) {
-      const run = await homebar("auth", "signout-all-cohosts", "--json");
+      const run = await homebar(["auth", "signout-all-cohosts", "--json"]);
       expect(run.code, run.stderr).toBe(0);
       const output = JSON.parse(run.stdout) as Record<string, unknown>;
       expect(output).toMatchObject({ command: "auth.signout-all-cohosts", revokedCount });
@@ -92,7 +98,7 @@ describe("T15: auth revoke-all-api-tokens", () => {
     }
 
     for (const revokedCount of [3, 0]) {
-      const run = await homebar("auth", "revoke-all-api-tokens", "--json");
+      const run = await homebar(["auth", "revoke-all-api-tokens", "--json"]);
       expect(run.code, run.stderr).toBe(0);
       const output = JSON.parse(run.stdout) as Record<string, unknown>;
       expect(output).toMatchObject({
@@ -101,6 +107,7 @@ describe("T15: auth revoke-all-api-tokens", () => {
         revokedReason: "cli_revoke_all",
       });
       expect(output.nextStep).toContain("API_TOKEN_GENERATION");
+      expect(run.stdout + run.stderr).not.toMatch(/postgres(ql)?:\/\/|cohost@example\.com/);
     }
 
     const summary = await client.query(
@@ -114,10 +121,17 @@ describe("T15: auth revoke-all-api-tokens", () => {
     expect((kept.rows[0].revoked_at as Date).toISOString()).toBe(T0);
   });
 
+  it("exits 1 without echoing the connection string when the database is unreachable", async () => {
+    const run = await homebar(["auth", "revoke-all-api-tokens", "--json"], "postgresql://u:cli-pw-sentinel@127.0.0.1:1/x");
+    expect(run.code).toBe(1);
+    expect(run.stdout + run.stderr).not.toContain("cli-pw-sentinel");
+    expect(run.stdout + run.stderr).not.toMatch(/postgres(ql)?:\/\//);
+  });
+
   it.each(["create-token", "mint-token", "bootstrap-token"])("exits 2 for %s without minting", async (subcommand) => {
     const count = () => client.query("SELECT count(*)::int AS n FROM api_tokens");
     const before = (await count()).rows[0].n;
-    const run = await homebar("auth", subcommand);
+    const run = await homebar(["auth", subcommand]);
     expect(run.code).toBe(2);
     expect(run.stderr).toContain("Usage:");
     expect((await count()).rows[0].n).toBe(before);

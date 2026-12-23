@@ -5,8 +5,8 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 
 export function testDatabaseUrl(): string {
-  const url = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL;
-  if (!url) throw new Error("TEST_DATABASE_URL (or DATABASE_URL) must point at the disposable postgres_test server");
+  const url = process.env.TEST_DATABASE_URL;
+  if (!url) throw new Error("TEST_DATABASE_URL must point at the disposable postgres_test server");
   return url;
 }
 
@@ -50,14 +50,16 @@ export async function withClient<T>(url: string, work: (client: pg.Client) => Pr
 
 /**
  * Real migrations first, then the fixture DDL for the tables EPC-002..006 have not migrated yet.
- * Once those migrations exist the fixture is skipped entirely (VER-001, note on T14-T17).
+ * Each group is skipped once its migration exists, so the epics can land one at a time.
  */
 export async function provisionCanonicalSchema(url: string): Promise<void> {
   const pool = new pg.Pool({ connectionString: url, max: 1 });
   try {
     await migrate(drizzle(pool), { migrationsFolder: "./drizzle" });
-    const { rows } = await pool.query("SELECT to_regclass('public.user_profiles') AS found");
-    if (rows[0].found === null) await pool.query(FIXTURE_DDL);
+    for (const [sentinel, ddl] of FIXTURE_GROUPS) {
+      const { rows } = await pool.query("SELECT to_regclass($1) AS found", [`public.${sentinel}`]);
+      if (rows[0].found === null) await pool.query(ddl);
+    }
   } finally {
     await pool.end();
   }
@@ -89,9 +91,7 @@ export const EXCLUDED_TABLES = [
 
 // DOM-001..DOM-006 with the physical names of STR-006, STR-018, STR-025 and STR-030.
 // media_deletion_outbox is not here: it comes from the real STR-004 migration.
-const FIXTURE_DDL = `
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-
+const ACCESS_DDL = `
 CREATE TABLE user_profiles (
   id uuid PRIMARY KEY,
   google_sub varchar(255) NOT NULL UNIQUE,
@@ -197,6 +197,10 @@ CREATE TABLE idempotency_keys (
   PRIMARY KEY (actor_key, idempotency_key)
 );
 CREATE INDEX idx_idempotency_keys_expires_at ON idempotency_keys (expires_at);
+`;
+
+const CATALOG_DDL = `
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 CREATE TABLE canonical_ingredients (
   id uuid PRIMARY KEY,
@@ -288,7 +292,9 @@ CREATE TABLE cocktail_photos (
 );
 CREATE UNIQUE INDEX cocktail_photos_one_hero_per_cocktail_uniq ON cocktail_photos (cocktail_id) WHERE is_hero = true;
 CREATE INDEX cocktail_photos_cocktail_order_tiebreak_idx ON cocktail_photos (cocktail_id, display_order, created_at, id);
+`;
 
+const REVIEWS_DDL = `
 CREATE TABLE reviews (
   id uuid PRIMARY KEY,
   cocktail_id uuid NOT NULL,
@@ -332,7 +338,9 @@ CREATE TABLE review_hides (
 );
 CREATE INDEX idx_review_hides_author ON review_hides (author_user_id);
 CREATE INDEX idx_review_hides_hidden_at ON review_hides (hidden_at DESC, id ASC);
+`;
 
+const PROMOTION_DDL = `
 CREATE TABLE promotion_mode_settings (
   id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   slide_duration_seconds integer NOT NULL DEFAULT 15 CHECK (slide_duration_seconds BETWEEN 5 AND 60),
@@ -351,3 +359,11 @@ CREATE TABLE promotion_cocktail_overrides (
 );
 CREATE INDEX idx_promotion_overrides_type_order ON promotion_cocktail_overrides (override_type, pin_order, cocktail_id);
 `;
+
+// In dependency order, each keyed by the table whose presence means its migration has landed.
+const FIXTURE_GROUPS = [
+  ["user_profiles", ACCESS_DDL],
+  ["canonical_ingredients", CATALOG_DDL],
+  ["reviews", REVIEWS_DDL],
+  ["promotion_mode_settings", PROMOTION_DDL],
+] as const;

@@ -1,6 +1,9 @@
 // VER-001 T6: robots.txt and the 360px root shell.
 import { expect, test } from "@playwright/test";
 
+// Pinned here so the 360px assertions also hold under the display-1080p project.
+test.use({ viewport: { width: 360, height: 800 } });
+
 test("T6: robots.txt disallows every crawler", async ({ request }) => {
   const response = await request.get("/robots.txt");
   expect(response.status()).toBe(200);

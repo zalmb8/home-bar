@@ -51,6 +51,7 @@ async function render(error: unknown) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 const STATUS_BY_CODE: Record<ApiErrorCode, number> = {
@@ -160,6 +161,7 @@ describe("T7: ADR-004 error envelope", () => {
 
   it("emits matching Retry-After and details on 429", async () => {
     const { response, body } = await render(rateLimited(30, "entry"));
+    expect([response.status, body.code]).toEqual([429, "RATE_LIMITED"]);
     expect(response.headers.get("retry-after")).toBe("30");
     expect(body.retryable).toBe(true);
     expect(body.details).toEqual({ retryAfterSeconds: 30, bucket: "entry" });
@@ -171,8 +173,14 @@ describe("T7: ADR-004 error envelope", () => {
       new Error("SELECT * FROM user_profiles WHERE verified_email='a@b.com'"),
     );
     expect(response.status).toBe(500);
-    expect(body.code).toBe("INTERNAL_ERROR");
-    expect(body.retryable).toBe(true);
+    expect(body).toEqual({
+      code: "INTERNAL_ERROR",
+      message: "An unexpected server error occurred.",
+      retryable: true,
+      requestId: REQUEST_ID,
+      details: null,
+    });
+    expect(log).toHaveBeenCalledTimes(1);
     expect(response.headers.get("vary")).toBe("Authorization, Cookie");
     const logged = log.mock.calls.flat().join("\n");
     for (const fragment of ["SELECT", "user_profiles", "verified_email", "a@b.com"]) {
@@ -256,10 +264,16 @@ describe("T9: headers and cookies", () => {
 
   it("builds conditional JSON headers", () => {
     const headers = buildConditionalJsonHeaders(REQUEST_ID, '"v1"', rate);
-    expect(headers.get("cache-control")).toBe("private, no-cache");
-    expect(headers.get("etag")).toBe('"v1"');
-    expect(headers.get("vary")).toBe("Authorization, Cookie");
-    expect(headers.get("x-ratelimit-limit")).toBe("10");
+    expect(Object.fromEntries(headers)).toEqual({
+      "cache-control": "private, no-cache",
+      "content-type": "application/json; charset=utf-8",
+      etag: '"v1"',
+      vary: "Authorization, Cookie",
+      "x-ratelimit-limit": "10",
+      "x-ratelimit-remaining": "9",
+      "x-request-id": REQUEST_ID,
+      "x-robots-tag": "noindex, nofollow",
+    });
   });
 
   it("builds gated media headers for 200 and 304", () => {
@@ -278,8 +292,14 @@ describe("T9: headers and cookies", () => {
       "x-robots-tag": "noindex, nofollow",
     });
     const notModified = buildGatedMediaHeaders(REQUEST_ID, '"v1"', { is304: true, byteSize: 12 });
-    expect(notModified.has("content-type")).toBe(false);
-    expect(notModified.has("content-length")).toBe(false);
+    expect(Object.fromEntries(notModified)).toEqual({
+      "cache-control": "private, max-age=900, must-revalidate",
+      etag: '"v1"',
+      vary: "Cookie, Authorization",
+      "x-content-type-options": "nosniff",
+      "x-request-id": REQUEST_ID,
+      "x-robots-tag": "noindex, nofollow",
+    });
   });
 
   it("builds entry redirect headers", () => {
@@ -354,6 +374,5 @@ describe("T10: static OpenAPI document", () => {
     );
     expect(json).not.toContain("sentinel");
     expect(json).not.toMatch(/[\w.+-]+@[\w-]+\.[a-z]{2,}/i);
-    vi.unstubAllEnvs();
   });
 });

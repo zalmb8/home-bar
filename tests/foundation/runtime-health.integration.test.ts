@@ -89,7 +89,7 @@ describe("T5: GET /api/health", () => {
     expect(JSON.parse(text)).toEqual({
       status: "degraded",
       checks: { postgres: "unavailable", libheif: "ok" },
-      serverTime: expect.any(String),
+      serverTime: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/),
     });
     for (const fragment of ["sentinel", "postgresql://", "127.0.0.1", "ECONNREFUSED", "    at "]) {
       expect(text).not.toContain(fragment);
@@ -105,6 +105,7 @@ describe("T13: media_deletion_outbox migration", () => {
     database = await createEphemeralDb("ver001_outbox");
     await promisify(execFile)("npm", ["run", "db:migrate"], {
       env: { ...process.env, DATABASE_URL: database.url },
+      timeout: 45_000,
     });
     client = new pg.Client({ connectionString: database.url });
     await client.connect();

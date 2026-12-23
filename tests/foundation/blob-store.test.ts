@@ -25,7 +25,7 @@ const UUID_B = "0198f000-0000-7000-8000-000000000002";
 const COCKTAIL_KEY = `cocktails/${UUID_A}/${UUID_B}/thumb.webp`;
 const AVATAR_KEY = `avatars/${UUID_A}/0123456789abcdef.webp`;
 const contentType = "image/webp";
-const INVALID_KEYS = ["../x", "/etc/passwd", `cocktails/${UUID_A}/../thumb.webp`, COCKTAIL_KEY.replace(".webp", ".png")];
+const INVALID_KEYS = ["../x", "/etc/passwd", "../x.webp", "/etc/passwd.webp", `cocktails/${UUID_A}/../thumb.webp`, COCKTAIL_KEY.replace(".webp", ".png")];
 
 async function read(stream: Readable): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -109,6 +109,14 @@ describe("T12: key safety and mocked R2 behavior", () => {
       expect(body.destroyed).toBe(true);
       await expect(store.getStream(key)).rejects.toBeInstanceOf(InvalidMediaKeyError);
       await expect(store.delete(key)).rejects.toBeInstanceOf(InvalidMediaKeyError);
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("rejects a traversing list prefix in both adapters", async () => {
+    send.mockReset();
+    for (const store of [new LocalFsMediaBlobStore({ localMediaDir: root }), r2]) {
+      await expect(list(store.listPrefix("../"))).rejects.toBeInstanceOf(InvalidMediaKeyError);
     }
     expect(send).not.toHaveBeenCalled();
   });
