@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798004209722,
+      "tag": "0000_media_deletion_outbox",
+      "breakpoints": true
+    }
+  ]
+}
