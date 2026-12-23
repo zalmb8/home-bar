@@ -1,0 +1,450 @@
+// VER-001 T16 and T17 (T18 waits for STR-007).
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  createEphemeralDb,
+  EXCLUDED_TABLES,
+  provisionCanonicalSchema,
+  RESTORABLE_TABLES,
+  withClient,
+  type EphemeralDb,
+} from "./helpers/pg-fixtures";
+
+const exec = promisify(execFile);
+const SCRIPT = path.resolve("scripts/backup-raw.sh");
+const EMAILS = ["cohost@example.com", "guest@example.com"];
+const CONCURRENT_EMAIL = "late-guest@example.com";
+const COMMENT = "Ask friend@example.org about the words api_tokens verified_email";
+const hash = (value: string) => createHash("sha256").update(value).digest();
+
+const id = {
+  cohost: randomUUID(),
+  guest: randomUUID(),
+  lateGuest: randomUUID(),
+  token: randomUUID(),
+  display: randomUUID(),
+  gin: randomUUID(),
+  tonic: randomUUID(),
+  bottle: randomUUID(),
+  cocktail: randomUUID(),
+  cocktail2: randomUUID(),
+  photo: randomUUID(),
+  review: randomUUID(),
+  hiddenReview: randomUUID(),
+  lateReview: randomUUID(),
+  apiHide: randomUUID(),
+  cohostHide: randomUUID(),
+  lateHide: randomUUID(),
+};
+
+const MEDIA = {
+  [`cocktails/${id.cocktail}/${id.photo}/thumb.webp`]: "RIFF-thumb",
+  [`cocktails/${id.cocktail}/${id.photo}/detail.webp`]: "RIFF-detail",
+  [`cocktails/${id.cocktail}/${id.photo}/display.webp`]: "RIFF-display",
+  [`avatars/${id.guest}/0123456789abcdef.webp`]: "RIFF-avatar",
+};
+
+async function seed(client: pg.Client): Promise<void> {
+  const run = (text: string, values: unknown[] = []) => client.query(text, values);
+  await run(
+    `INSERT INTO user_profiles (id, google_sub, display_name, verified_email, avatar_hash16) VALUES
+       ($1, 'google-sub-cohost', 'Casey Co-Host', $3, NULL),
+       ($2, 'google-sub-guest', 'Gale Guest', $4, '0123456789abcdef')`,
+    [id.cohost, id.guest, ...EMAILS],
+  );
+  await run(
+    `INSERT INTO user_sessions (id, user_profile_id, token_hash, deployment_gen, expires_at)
+     VALUES ($1, $2, $3, '1', now() + interval '14 days')`,
+    [randomUUID(), id.cohost, hash("session")],
+  );
+  await run(
+    `INSERT INTO guest_access_policy (id, access_epoch, house_code_hash, house_code_ciphertext, house_code_nonce,
+       rotated_by_actor_type, rotated_by_label)
+     VALUES (1, 4, 'house-code-hash-sentinel', $1, $2, 'bootstrap', 'System Bootstrap')`,
+    [Buffer.from("house-code-ciphertext-sentinel"), Buffer.alloc(12, 7)],
+  );
+  await run(
+    `INSERT INTO promotion_display_sessions (id, token_hash, paired_by_actor_type, paired_by_label)
+     VALUES ($1, $2, 'cohost_browser', 'Casey')`,
+    [id.display, hash("display")],
+  );
+  await run(
+    `INSERT INTO display_pairing_codes (id, code_hash, poll_secret_hash, status, expires_at)
+     VALUES ($1, $2, $3, 'pending', now() + interval '10 minutes')`,
+    [randomUUID(), hash("code"), hash("poll")],
+  );
+  await run(
+    `INSERT INTO api_tokens (id, token_prefix, token_hash, label, scope, deployment_gen, created_by_user_id,
+       created_by_display_name, expires_at)
+     VALUES ($1, 'abcd1234', $2, 'moderator', 'admin', '1', $3, 'Casey', now() + interval '30 days')`,
+    [id.token, hash("api-token"), id.cohost],
+  );
+  await run("INSERT INTO rate_limit_buckets (bucket_key, count, window_start) VALUES ('entry:192.0.2.1', 1, now())");
+  await run(
+    `INSERT INTO idempotency_keys (actor_key, idempotency_key, method, path, request_sha256, status_code,
+       response_body, expires_at)
+     VALUES ('actor', 'key', 'POST', '/api/v1/x', $1, 200, '{}', now() + interval '1 day')`,
+    [hash("request")],
+  );
+  await run(
+    `INSERT INTO media_deletion_outbox (id, object_key) VALUES ($1, 'cocktails/outbox-sentinel.webp')`,
+    [randomUUID()],
+  );
+  await run(
+    `INSERT INTO canonical_ingredients (id, name, category, direct_in_stock) VALUES
+       ($1, 'Gin', 'spirit', false), ($2, 'Tonic Water', 'mixer', true)`,
+    [id.gin, id.tonic],
+  );
+  await run("INSERT INTO stocked_bottles (id, ingredient_id, brand_name, note) VALUES ($1, $2, 'Empress', 'floral')", [
+    id.bottle,
+    id.gin,
+  ]);
+  await run(
+    `INSERT INTO cocktails (id, name, description, preparation_steps, base_spirit, flavor_profiles, tags) VALUES
+       ($1, 'Gin & Tonic', E'Line one\\nTab\\there \\\\ backslash', ARRAY['Build over ice', 'Stir, "gently"'], 'gin',
+        ARRAY['bitter'], ARRAY['highball']),
+       ($2, 'Tonic Only', NULL, ARRAY['Pour'], NULL, '{}', '{}')`,
+    [id.cocktail, id.cocktail2],
+  );
+  await run(
+    `INSERT INTO recipe_items (id, cocktail_id, ingredient_id, pinned_bottle_id, quantity, unit, is_required, display_order)
+     VALUES ($1, $5, $7, $8, 2.000, 'oz', true, 0), ($2, $5, $9, NULL, NULL, 'top', true, 1),
+            ($3, $6, $9, NULL, 4.500, 'oz', true, 0), ($4, $6, $9, NULL, NULL, 'garnish', false, 1)`,
+    [randomUUID(), randomUUID(), randomUUID(), randomUUID(), id.cocktail, id.cocktail2, id.gin, id.bottle, id.tonic],
+  );
+  await run(
+    `INSERT INTO cocktail_photos (id, cocktail_id, is_hero, display_order, thumb_width, thumb_height, thumb_byte_size,
+       detail_width, detail_height, detail_byte_size, display_width, display_height, display_byte_size)
+     VALUES ($1, $2, true, 0, 640, 480, 10, 1200, 900, 20, 2048, 1536, 30)`,
+    [id.photo, id.cocktail],
+  );
+  await run(
+    `INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars, comment, visibility) VALUES
+       ($1, $3, $5, 9, $7, 'visible'), ($2, $4, $5, 3, 'hidden one', 'hidden'),
+       ($8, $3, $6, 10, NULL, 'visible')`,
+    [id.review, id.hiddenReview, id.cocktail, id.cocktail2, id.guest, id.cohost, COMMENT, randomUUID()],
+  );
+  // One hide by an api_token (on a live review) and one retained tombstone by a Co-Host with no review.
+  await run(
+    `INSERT INTO review_hides (id, cocktail_id, author_user_id, hidden_by_actor_type, hidden_by_user_id,
+       hidden_by_api_token_id, reason)
+     VALUES ($1, $3, $4, 'api_token', NULL, $6, 'spam'), ($2, $3, $5, 'cohost', $5, NULL, NULL)`,
+    [id.apiHide, id.cohostHide, id.cocktail2, id.guest, id.cohost, id.token],
+  );
+  await run("UPDATE promotion_mode_settings SET slide_duration_seconds = 42, rotate_comments_within_slide = false");
+  await run(
+    `INSERT INTO promotion_cocktail_overrides (cocktail_id, override_type, pin_order) VALUES
+       ($1, 'pinned', 0), ($2, 'excluded', NULL)`,
+    [id.cocktail, id.cocktail2],
+  );
+}
+
+type Snapshot = Record<string, Record<string, unknown>[]>;
+
+async function snapshot(client: pg.Client): Promise<Snapshot> {
+  const result: Snapshot = {};
+  for (const table of RESTORABLE_TABLES) {
+    const key = table === "promotion_cocktail_overrides" ? "cocktail_id" : "id";
+    const { rows } = await client.query(`SELECT to_jsonb(t) AS row FROM public.${table} t ORDER BY ${key}`);
+    result[table] = rows.map((r) => r.row as Record<string, unknown>);
+  }
+  return result;
+}
+
+async function filesUnder(root: string): Promise<string[]> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)))
+    .sort();
+}
+
+interface Run {
+  code: number | null;
+  output: string;
+}
+
+function backup(databaseUrl: string, args: string[], extraEnv: Record<string, string>): Promise<Run> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("bash", [SCRIPT, ...args], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, DATABASE_URL: databaseUrl, ...extraEnv } as unknown as NodeJS.ProcessEnv,
+      timeout: 90_000,
+    });
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.stderr.on("data", (chunk) => (output += chunk));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, output }));
+  });
+}
+
+let work: string;
+let extracted: string;
+let source: EphemeralDb;
+let restored: EphemeralDb | undefined;
+let before: Snapshot;
+let result: Run;
+let archives: string[];
+
+beforeAll(async () => {
+  work = await mkdtemp(path.join(tmpdir(), "ver001-backup-"));
+  extracted = path.join(work, "extracted");
+  const mediaDir = path.join(work, "media");
+  const outputDir = path.join(work, "out");
+  const stagingParent = path.join(work, "tmp");
+  await Promise.all([mkdir(extracted), mkdir(stagingParent)]);
+  for (const [key, bytes] of Object.entries(MEDIA)) {
+    await mkdir(path.dirname(path.join(mediaDir, key)), { recursive: true });
+    await writeFile(path.join(mediaDir, key), bytes);
+  }
+
+  source = await createEphemeralDb("ver001_backup");
+  await provisionCanonicalSchema(source.url);
+  await withClient(source.url, seed);
+  before = await withClient(source.url, snapshot);
+
+  // The writer locks user_profiles, so the first export (01-user-profiles.sql) blocks after the
+  // snapshot is taken and before pg_dump starts. Rows committed then are visible to any reader
+  // that does not import that snapshot, so dropping --snapshot from the script fails T17.
+  await withClient(source.url, async (writer) => {
+    await writer.query("BEGIN");
+    await writer.query("LOCK TABLE user_profiles IN ACCESS EXCLUSIVE MODE");
+    const running = backup(source.url, ["--output-dir", outputDir], {
+      MEDIA_STORE_MODE: "local",
+      LOCAL_MEDIA_DIR: mediaDir,
+      TMPDIR: stagingParent,
+    });
+    try {
+      let finished: Run | undefined;
+      void running.then((run) => (finished = run));
+      await withClient(source.url, async (observer) => {
+        for (let tries = 0; ; tries++) {
+          const waiting = await observer.query(
+            "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'public.user_profiles'::regclass",
+          );
+          if (waiting.rows.length > 0) return;
+          if (finished || tries > 300) throw new Error(`the backup never blocked: ${finished?.output ?? "timeout"}`);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      });
+      await writer.query(
+        "INSERT INTO user_profiles (id, google_sub, display_name, verified_email) VALUES ($1, 'google-sub-late', 'Late', $2)",
+        [id.lateGuest, CONCURRENT_EMAIL],
+      );
+      await writer.query(
+        `INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars, visibility)
+         VALUES ($1, $2, $3, 8, 'hidden')`,
+        [id.lateReview, id.cocktail, id.lateGuest],
+      );
+      await writer.query(
+        `INSERT INTO review_hides (id, cocktail_id, author_user_id, hidden_by_actor_type, hidden_by_user_id)
+         VALUES ($1, $2, $3, 'cohost', $4)`,
+        [id.lateHide, id.cocktail, id.lateGuest, id.cohost],
+      );
+      await writer.query("COMMIT");
+      result = await running;
+    } catch (error) {
+      // Releasing the lock lets the script finish, so no backup is left running during teardown.
+      await writer.query("ROLLBACK").catch(() => {});
+      await running.catch(() => {});
+      throw error;
+    }
+  });
+
+  archives = (await readdir(outputDir)).map((name) => path.join(outputDir, name));
+  if (result.code === 0) await exec("tar", ["-xzf", archives[0]!, "-C", extracted]);
+}, 120_000);
+
+afterAll(async () => {
+  try {
+    await restored?.drop();
+  } finally {
+    try {
+      await source?.drop();
+    } finally {
+      if (work) await rm(work, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("T16: raw backup archive", () => {
+  it("exits 0 and writes exactly one private archive", async () => {
+    expect(result.code, result.output).toBe(0);
+    expect(archives).toHaveLength(1);
+    expect(archives[0]).toMatch(/home-bar-raw-backup-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.tar\.gz$/);
+    expect((await stat(archives[0]!)).mode & 0o777).toBe(0o600);
+    // The staging directory is gone and nothing sensitive was logged.
+    expect(await readdir(path.join(work, "tmp"))).toEqual([]);
+    expect(result.output).not.toMatch(/postgres(ql)?:\/\/|[\w.+-]+@[\w-]+\.[a-z]{2,}/i);
+  });
+
+  it("contains the SQL files, media and valid checksums", async () => {
+    const files = await filesUnder(extracted);
+    expect(files).toEqual(
+      [
+        "CHECKSUMS.sha256",
+        "sql/01-user-profiles.sql",
+        "sql/02-domain-tables.sql",
+        "sql/03-review-hides.sql",
+        "sql/restore.sql",
+        ...Object.keys(MEDIA).map((key) => `media/${key}`),
+      ].sort(),
+    );
+    const [command, args] = existsSync("/usr/bin/sha256sum")
+      ? ["sha256sum", ["-c", "CHECKSUMS.sha256"]]
+      : ["shasum", ["-a", "256", "-c", "CHECKSUMS.sha256"]];
+    const { stdout } = await exec(command as string, args as string[], { cwd: extracted });
+    expect(stdout.trim().split("\n")).toHaveLength(files.length - 1);
+    expect(stdout.trim().split("\n").every((line) => line.endsWith(": OK"))).toBe(true);
+    for (const [key, bytes] of Object.entries(MEDIA)) {
+      expect(await readFile(path.join(extracted, "media", key), "utf8")).toBe(bytes);
+    }
+  });
+
+  it("copies only the 10 restorable tables and omits verified_email", async () => {
+    let sql = "";
+    for (const name of ["01-user-profiles.sql", "02-domain-tables.sql", "03-review-hides.sql"]) {
+      sql += await readFile(path.join(extracted, "sql", name), "utf8");
+    }
+    const headers = [...sql.matchAll(/^COPY public\.([a-z0-9_]+) \(([^)]*)\) FROM stdin;$/gm)];
+    expect(headers.map((header) => header[1]).sort()).toEqual([...RESTORABLE_TABLES].sort());
+    for (const table of EXCLUDED_TABLES) expect(headers.map((header) => header[1])).not.toContain(table);
+    for (const [, , columns] of headers) expect(columns).not.toContain("verified_email");
+    expect(sql).toContain(COMMENT);
+  });
+
+  it("leaks no verified email, token id or excluded-table data anywhere", async () => {
+    const forbidden = [
+      ...EMAILS,
+      CONCURRENT_EMAIL,
+      id.token,
+      "house-code-hash-sentinel",
+      "outbox-sentinel",
+      "192.0.2.1",
+      "abcd1234",
+      Buffer.from("house-code-ciphertext-sentinel").toString("hex"),
+      ...["session", "display", "api-token", "code", "poll", "request"].map((value) => hash(value).toString("hex")),
+    ];
+    for (const file of await filesUnder(extracted)) {
+      const content = await readFile(path.join(extracted, file), "utf8");
+      for (const value of forbidden) expect(content, `${file} contains ${value}`).not.toContain(value);
+    }
+  });
+
+  it("leaves no archive or staging directory behind when the export fails", async () => {
+    const broken = await createEphemeralDb("ver001_broken");
+    try {
+      await provisionCanonicalSchema(broken.url);
+      await withClient(broken.url, (client) => client.query("DROP TABLE promotion_cocktail_overrides"));
+      const outputDir = path.join(work, "failed-out");
+      const run = await backup(broken.url, ["--output-dir", outputDir, "--skip-media"], {
+        TMPDIR: path.join(work, "tmp"),
+      });
+      expect(run.code, run.output).toBe(1);
+      expect(run.output).toContain("pg_dump failed");
+      expect(run.output).not.toMatch(/postgres(ql)?:\/\//);
+      expect(await readdir(outputDir)).toEqual([]);
+      expect(await readdir(path.join(work, "tmp"))).toEqual([]);
+    } finally {
+      await broken.drop();
+    }
+  }, 60_000);
+});
+
+describe("T17: fresh-database restore", () => {
+  beforeAll(async () => {
+    restored = await createEphemeralDb("homebar_restore_test");
+    await provisionCanonicalSchema(restored.url);
+    // Exactly the documented command, from the archive root. A failure rejects with psql's stderr.
+    await exec("psql", [restored.url, "--set", "ON_ERROR_STOP=1", "-f", "sql/restore.sql"], { cwd: extracted, timeout: 45_000 });
+  }, 60_000);
+
+  it("restores all 10 tables row for row, minus emails and the token reference", async () => {
+    const after = await withClient(restored!.url, snapshot);
+    const expected: Snapshot = {
+      ...before,
+      user_profiles: before.user_profiles!.map((row) => ({ ...row, verified_email: null })),
+      review_hides: before.review_hides!.map((row) => ({ ...row, hidden_by_api_token_id: null })),
+    };
+    for (const table of RESTORABLE_TABLES) {
+      expect(after[table], table).toEqual(expected[table]);
+      expect(after[table]!.length, table).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps the concurrent profile and review atomic (both after the snapshot)", async () => {
+    const counts = (url: string) =>
+      withClient(url, async (client) => {
+        const { rows } = await client.query(
+          `SELECT (SELECT count(*)::int FROM user_profiles WHERE id = $1) AS profile,
+                  (SELECT count(*)::int FROM reviews WHERE id = $2) AS review,
+                  (SELECT count(*)::int FROM review_hides WHERE id = $3) AS hide`,
+          [id.lateGuest, id.lateReview, id.lateHide],
+        );
+        return rows[0];
+      });
+    expect(await counts(source.url)).toEqual({ profile: 1, review: 1, hide: 1 });
+    expect(await counts(restored!.url)).toEqual({ profile: 0, review: 0, hide: 0 });
+  });
+
+  it("preserves google_sub and the api_token moderation record", async () => {
+    await withClient(restored!.url, async (client) => {
+      const profiles = await client.query("SELECT google_sub, verified_email FROM user_profiles ORDER BY google_sub");
+      expect(profiles.rows).toEqual([
+        { google_sub: "google-sub-cohost", verified_email: null },
+        { google_sub: "google-sub-guest", verified_email: null },
+      ]);
+      const hide = await client.query(
+        "SELECT hidden_by_actor_type, hidden_by_api_token_id, hidden_by_user_id FROM review_hides WHERE id = $1",
+        [id.apiHide],
+      );
+      expect(hide.rows).toEqual([
+        { hidden_by_actor_type: "api_token", hidden_by_api_token_id: null, hidden_by_user_id: null },
+      ]);
+    });
+  });
+
+  it("has no orphaned foreign keys", async () => {
+    await withClient(restored!.url, async (client) => {
+      const { rows: keys } = await client.query(
+        `SELECT conname, conrelid::regclass::text AS child, confrelid::regclass::text AS parent,
+           (SELECT string_agg(format('c.%I = p.%I', a.attname, f.attname), ' AND ')
+              FROM unnest(conkey, confkey) AS k(child_no, parent_no)
+              JOIN pg_attribute a ON a.attrelid = conrelid AND a.attnum = k.child_no
+              JOIN pg_attribute f ON f.attrelid = confrelid AND f.attnum = k.parent_no) AS on_clause,
+           (SELECT string_agg(format('c.%I IS NOT NULL', a.attname), ' AND ')
+              FROM unnest(conkey) AS n(child_no)
+              JOIN pg_attribute a ON a.attrelid = conrelid AND a.attnum = n.child_no) AS present
+         FROM pg_constraint WHERE contype = 'f'`,
+      );
+      expect(keys.length).toBeGreaterThanOrEqual(13);
+      for (const key of keys) {
+        const orphans = await client.query(
+          `SELECT count(*)::int AS n FROM ${key.child} c WHERE ${key.present}
+             AND NOT EXISTS (SELECT 1 FROM ${key.parent} p WHERE ${key.on_clause})`,
+        );
+        expect(orphans.rows[0].n, key.conname).toBe(0);
+      }
+    });
+  });
+
+  it("leaves all 8 excluded tables empty", async () => {
+    await withClient(restored!.url, async (client) => {
+      for (const table of EXCLUDED_TABLES) {
+        const { rows } = await client.query(`SELECT count(*)::int AS n FROM public.${table}`);
+        expect(rows[0].n, table).toBe(0);
+      }
+    });
+  });
+
+  it.skip("T18: post-restore idempotent GuestAccessPolicy startup bootstrap (enabled after STR-007 lands)", () => {});
+});
