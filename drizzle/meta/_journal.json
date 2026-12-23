@@ -8,6 +8,13 @@
       "when": 1798004209722,
       "tag": "0000_media_deletion_outbox",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798032595746,
+      "tag": "0001_access_identity_schema",
+      "breakpoints": true
     }
   ]
 }
