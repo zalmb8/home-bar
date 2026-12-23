@@ -171,6 +171,8 @@ function requestFor(url: string, options: Options) {
 async function read(request: Request, raw: Response) {
   const response = await audit.capture(request, raw);
   const text = await response.text();
+  // The shared audit covers emails, tokens and headers, but not upstream hostnames (NFR-001).
+  expect(`${JSON.stringify([...response.headers])}\n${text}`).not.toMatch(/googleusercontent|r2\.cloudflarestorage/i);
   const json = response.headers.get("content-type")?.startsWith("application/json") ? JSON.parse(text) : undefined;
   return {
     status: response.status,

@@ -16,11 +16,11 @@ import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { POST } from "@/app/api/v1/admin/export/route";
+import { GET as openApiRoute } from "@/app/api/v1/openapi.json/route";
 import { closeDb } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { getMediaBlobStore, resetMediaBlobStoreForTest } from "@/lib/media/blob-store";
-import { buildOpenApiDocument } from "@/lib/openapi/manifest";
 import { encryptHouseCode, generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import { flushThrottledWritesForTest, peekLruQuota, resetRateLimitStateForTest } from "@/modules/access/rate-limit";
 import {
@@ -296,7 +296,14 @@ function exportRequest(headers: Record<string, string>, signal?: AbortSignal) {
   });
 }
 
-const exportAs = (cookie: string, signal?: AbortSignal) => POST(exportRequest({ cookie }, signal));
+/** Every export response is held to the NFR-001 headers, whatever its status. */
+async function send(request: Request) {
+  const response = await POST(request);
+  expectPublicHeaders(response);
+  return response;
+}
+
+const exportAs = (cookie: string, signal?: AbortSignal) => send(exportRequest({ cookie }, signal));
 const bytesOf = async (response: Response) => Buffer.from(await response.arrayBuffer());
 
 async function untar(archive: Buffer) {
@@ -318,16 +325,24 @@ async function tarList(archive: Buffer): Promise<string[]> {
   return stdout.trim().split("\n");
 }
 
+/** Upstream hosts that no response may name. Emails and tokens are `leaksIn`'s job. */
+const UPSTREAM_HOSTS = /googleusercontent|r2\.cloudflarestorage/i;
+
 function expectPublicHeaders(response: Response) {
   expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
   expect(response.headers.get("x-request-id")).toMatch(/^req_/);
-  expect(leaksIn(JSON.stringify([...response.headers]))).toEqual([]);
+  const headers = JSON.stringify([...response.headers]);
+  expect(leaksIn(headers)).toEqual([]);
+  expect(headers).not.toMatch(UPSTREAM_HOSTS);
 }
 
 async function expectError(response: Response, status: number, code: string) {
   expectPublicHeaders(response);
   expect(response.headers.get("cache-control")).toBe("no-store");
-  const { error } = await response.json();
+  const text = await response.text();
+  expect(leaksIn(text)).toEqual([]);
+  expect(text).not.toMatch(UPSTREAM_HOSTS);
+  const { error } = JSON.parse(text);
   expect([response.status, error.code]).toEqual([status, code]);
   return error;
 }
@@ -476,14 +491,14 @@ describe("T23 authorization", () => {
   it("refuses every credential that is not a Co-Host browser session", async () => {
     const seed = await seedHousehold();
     const token = await expectError(
-      await POST(exportRequest({ authorization: `Bearer ${seed.apiToken}` })),
+      await send(exportRequest({ authorization: `Bearer ${seed.apiToken}` })),
       403,
       "API_TOKEN_ACTION_FORBIDDEN",
     );
     expect(token.details).toEqual({ reason: "ADMIN_EXPORT_REQUIRES_COHOST_BROWSER" });
 
     const csrf = await expectError(
-      await POST(exportRequest({ cookie: seed.host.cookie, origin: "https://evil.example" })),
+      await send(exportRequest({ cookie: seed.host.cookie, origin: "https://evil.example" })),
       400,
       "BAD_REQUEST",
     );
@@ -496,7 +511,7 @@ describe("T23 authorization", () => {
     const display = await exportAs(`hb_display=${seed.displayToken}`);
     expect(display.headers.get("set-cookie")).toBeNull();
     await expectError(display, 403, "FORBIDDEN_SCOPE");
-    await expectError(await POST(exportRequest({})), 401, "AUTH_REQUIRED");
+    await expectError(await send(exportRequest({})), 401, "AUTH_REQUIRED");
     // Signed in with Google, not allowlisted, no Guest Pass.
     const locked = await signedIn("locked.guest@example.com");
     await expectError(await exportAs(locked.cookie), 403, "FORBIDDEN_COHOST_REQUIRED");
@@ -754,12 +769,25 @@ describe("memory flatness (ADR-001 512 MB)", () => {
   }, 120_000);
 });
 
-describe("OpenAPI", () => {
-  it("publishes the export operation for Co-Host browsers only", () => {
-    const operation = buildOpenApiDocument().paths!["/api/v1/admin/export"]!.post!;
+describe("OpenAPI single-owner boundary", () => {
+  it("serves all three CTR-007 operations and no cocktail photo management routes", async () => {
+    const host = await coHost();
+    const response = await openApiRoute(
+      new Request(`${ORIGIN}/api/v1/openapi.json`, {
+        headers: { cookie: host.cookie, "x-forwarded-for": "127.0.0.1" },
+      }),
+    );
+    expect(response.status).toBe(200);
+    const { openapi, paths } = await response.json();
+    expect(openapi).toBe("3.1.0");
+    expect(paths["/api/v1/media/cocktails/{photoId}/{variant}"]).toHaveProperty("get");
+    expect(paths["/api/v1/media/avatars/{userId}/{avatarHash16}"]).toHaveProperty("get");
+    expect(Object.keys(paths).filter((name) => name.startsWith("/api/v1/cocktails/{cocktailId}/photos"))).toEqual([]);
+
+    const operation = paths["/api/v1/admin/export"].post;
     expect(operation.security).toEqual([{ CoHostCookie: [] }]);
     expect(operation.description).toContain("API_TOKEN_ACTION_FORBIDDEN");
-    expect(Object.keys(operation.responses!)).toEqual(["200", "400", "401", "403", "429", "503"]);
-    expect(Object.keys((operation.responses!["200"] as { content: object }).content)).toEqual(["application/gzip"]);
+    expect(Object.keys(operation.responses)).toEqual(["200", "400", "401", "403", "429", "503"]);
+    expect(Object.keys(operation.responses["200"].content)).toEqual(["application/gzip"]);
   });
 });

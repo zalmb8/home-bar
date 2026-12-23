@@ -511,8 +511,8 @@ describe("default HTTPS transport", () => {
     return { request, spy };
   }
 
-  const start = () =>
-    ingestGoogleAvatar(USER, URL_OK, { blobStore: new MemoryStore(), dnsLookup: dnsTo(PUBLIC_IP) });
+  const start = (blobStore = new MemoryStore()) =>
+    ingestGoogleAvatar(USER, URL_OK, { blobStore, dnsLookup: dnsTo(PUBLIC_IP) });
 
   it("pins the validated IP and sends the hostname for SNI", async () => {
     const { request, spy } = fakeRequest();
@@ -537,7 +537,8 @@ describe("default HTTPS transport", () => {
   it("destroys the request when TLS is not established within 2 s", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { request } = fakeRequest();
-    const result = start();
+    const store = new MemoryStore();
+    const result = start(store);
     await vi.advanceTimersByTimeAsync(0);
     const socket = new EventEmitter();
     request.emit("socket", socket);
@@ -548,6 +549,7 @@ describe("default HTTPS transport", () => {
     expect(request.destroy).toHaveBeenCalledTimes(1);
     await expect(result).resolves.toEqual(NONE);
     expect(logged()).toContain("reason=connect_timeout");
+    expect(store.puts).toHaveLength(0);
   });
 
   it("stops the connect timer once TLS is established", async () => {

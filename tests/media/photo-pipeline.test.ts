@@ -479,7 +479,9 @@ describe("upload failure and rollback (T8)", () => {
   it("removes uploaded keys when a later put fails", async () => {
     const store = new MemoryStore();
     const put = store.put.bind(store);
+    const contentTypes: string[] = [];
     store.put = async (input) => {
+      contentTypes.push(input.contentType);
       if (input.key === KEYS.display) throw new Error("r2 down");
       await put(input);
     };
@@ -488,6 +490,7 @@ describe("upload failure and rollback (T8)", () => {
       retryable: true,
       details: { reason: "media_upload_failed" },
     });
+    expect(contentTypes).toEqual(["image/webp", "image/webp", "image/webp"]);
     expect(store.deletes).toEqual([KEYS.thumb, KEYS.detail]);
     expect(store.objects.size).toBe(0);
   });

@@ -13,7 +13,16 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["tests/**/*.test.ts"],
-          exclude: ["tests/**/*.integration.test.ts", "tests/**/*.e2e.spec.ts"],
+          exclude: ["tests/**/*.integration.test.ts", "tests/**/*.e2e.spec.ts", "tests/media/heic-decode.test.ts"],
+          environment: "node",
+        },
+      },
+      {
+        // Needs the HEVC decoder, so it runs only in the Docker `builder` image (VER-003 step 5).
+        extends: true,
+        test: {
+          name: "heic",
+          include: ["tests/media/heic-decode.test.ts"],
           environment: "node",
         },
       },
