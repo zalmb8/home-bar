@@ -318,7 +318,11 @@ export async function getAvatarReviewVisibility(
 ): Promise<AvatarReviewVisibility> {
   const rows = UUID.test(userId)
     ? await txOrDb
-        .select(REVIEW_COLUMNS)
+        .select({
+          cocktailId: reviews.cocktailId,
+          ratingHalfStars: reviews.ratingHalfStars,
+          comment: reviews.comment,
+        })
         .from(reviews)
         .where(and(eq(reviews.authorUserId, userId), eq(reviews.visibility, VISIBLE)))
     : [];

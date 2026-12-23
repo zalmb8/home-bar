@@ -231,6 +231,17 @@ describe("T4: listVisibleReviews", () => {
     expect(json).not.toContain("@example.com");
   });
 
+  it("returns no viewer review to a signed-in viewer who has not reviewed the cocktail", async () => {
+    const { drink } = await seed(); // includes another author's hidden review
+    const viewerUserId = await profile();
+    // A review on another cocktail must not be picked up either.
+    await review(await cocktail(), 8, { authorUserId: viewerUserId });
+    const page = await listVisibleReviews(drink, options({ viewerUserId }));
+    expect(page.viewerReview).toBeNull();
+    expect(page.items.map((item) => item.id)).not.toContain(orderedId(6));
+    expect(JSON.stringify(page)).not.toContain("Meh");
+  });
+
   it("returns no viewer review without a viewer, and an empty page for an unrated cocktail", async () => {
     const { drink } = await seed();
     for (const viewerUserId of [null, undefined, ""]) {
@@ -249,23 +260,24 @@ describe("T4: listVisibleReviews", () => {
 
 describe("T5: counts inside the caller's transaction", () => {
   it("counts visible and hidden reviews, and orphaned tombstones", async () => {
-    const [c1, c2] = [await cocktail(), await cocktail()];
+    const [c1, c2, c3] = [await cocktail(), await cocktail(), await cocktail()];
     const user = await profile();
     await review(c1, 8, { authorUserId: user });
+    await review(c3, 4, { authorUserId: user, visibility: "hidden" });
     await review(c1, 8);
     await review(c1, 8, { visibility: "hidden" });
-    await hide(c1, user);
+    await hide(c3, user);
     await hide(c2, user); // no review on c2: DeletedWithRetainedHide
 
     await db.transaction(async (tx) => {
       expect(await getCocktailTotalReviewCount(tx, c1)).toBe(3);
       expect((await getAggregateRatings([c1], tx)).get(c1)!.reviewCount).toBe(2);
-      expect(await getUserReviewAndHideCounts(tx, user)).toEqual({ remainingReviews: 1, retainedHides: 2 });
+      expect(await getUserReviewAndHideCounts(tx, user)).toEqual({ remainingReviews: 2, retainedHides: 2 });
       expect(await getCocktailTotalReviewCount(tx, c2)).toBe(0);
       // Uncommitted writes are visible, so the counts run on the transaction's own connection.
       await review(c2, 6, { authorUserId: user }, tx);
       expect(await getCocktailTotalReviewCount(tx, c2)).toBe(1);
-      expect(await getUserReviewAndHideCounts(tx, user)).toEqual({ remainingReviews: 2, retainedHides: 2 });
+      expect(await getUserReviewAndHideCounts(tx, user)).toEqual({ remainingReviews: 3, retainedHides: 2 });
     });
   });
 
@@ -350,6 +362,15 @@ describe("T6: High-Rater Comments and avatar visibility", () => {
     });
     expect(await getAvatarReviewVisibility(await profile())).toEqual({
       hasVisibleReview: false,
+      eligibleHighRaterCocktailIds: [],
+    });
+  });
+
+  it("does not treat a whitespace-only comment as a High-Rater Comment for avatars", async () => {
+    const author = await profile();
+    await review(await cocktail(), 10, { authorUserId: author, comment: " \n\t " });
+    expect(await getAvatarReviewVisibility(author)).toEqual({
+      hasVisibleReview: true,
       eligibleHighRaterCocktailIds: [],
     });
   });
