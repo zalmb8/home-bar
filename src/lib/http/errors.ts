@@ -72,6 +72,15 @@ type ErrorDetails = Record<string, unknown>;
 /** The most field issues a Zod failure puts in a response. */
 export const MAX_VALIDATION_ISSUES = 50;
 
+/** The most characters one issue message holds: Zod echoes every unrecognized key into it. */
+export const MAX_VALIDATION_MESSAGE_LENGTH = 512;
+
+const boundedMessage = (message: string): string =>
+  message.length > MAX_VALIDATION_MESSAGE_LENGTH
+    ? // A cut between the halves of a surrogate pair drops the pair.
+      `${message.slice(0, MAX_VALIDATION_MESSAGE_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, "")}…`
+    : message;
+
 export interface AppErrorOptions {
   status: number;
   code: ApiErrorCode;
@@ -244,9 +253,9 @@ export function fromZodError(zodError: z.core.$ZodError): ValidationError {
   const totalIssues = zodError.issues.length;
   return new ValidationError(
     zodError.issues.slice(0, MAX_VALIDATION_ISSUES).map(({ path, code, message }) => ({
-      field: path.map(String).join("."),
+      field: boundedMessage(path.map(String).join(".")),
       code,
-      message,
+      message: boundedMessage(message),
     })),
     totalIssues > MAX_VALIDATION_ISSUES ? { truncated: true, totalIssues } : undefined,
   );

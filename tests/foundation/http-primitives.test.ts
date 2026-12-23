@@ -18,6 +18,7 @@ import {
   forbidden,
   fromZodError,
   MAX_VALIDATION_ISSUES,
+  MAX_VALIDATION_MESSAGE_LENGTH,
   NotFoundError,
   PayloadTooLargeError,
   rateLimited,
@@ -36,6 +37,7 @@ import {
   buildEntryRedirectHeaders,
   buildGatedMediaHeaders,
 } from "@/lib/http/headers";
+import { DEFAULT_MAX_JSON_BODY_BYTES, readJsonBody } from "@/lib/http/json";
 import {
   buildPaginatedResponse,
   parsePaginationParams,
@@ -445,5 +447,69 @@ describe("T10: static OpenAPI document", () => {
     );
     expect(json).not.toContain("sentinel");
     expect(json).not.toMatch(/[\w.+-]+@[\w-]+\.[a-z]{2,}/i);
+  });
+});
+
+describe("bounded validation messages and JSON bodies", () => {
+  const post = (body: BodyInit, headers: Record<string, string> = { "content-type": "application/json" }) =>
+    new Request("http://127.0.0.1/api", { method: "POST", headers, body, duplex: "half" } as RequestInit);
+
+  it("truncates a message that echoes thousands of unrecognized keys", () => {
+    const input = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`key${i}`, 1]));
+    const result = z.strictObject({}).safeParse(input);
+    const { fields } = fromZodError(result.error!).details as { fields: { message: string }[] };
+    expect(fields).toHaveLength(1);
+    expect(fields[0]!.message).toHaveLength(MAX_VALIDATION_MESSAGE_LENGTH);
+    expect(fields[0]!.message.endsWith("…")).toBe(true);
+  });
+
+  const issueFields = (path: string[], message: string) => {
+    const error = new z.ZodError([{ code: "custom", path, message }]);
+    return (fromZodError(error).details as { fields: { field: string; message: string }[] }).fields;
+  };
+
+  it("never splits a surrogate pair when truncating", () => {
+    const head = "x".repeat(MAX_VALIDATION_MESSAGE_LENGTH - 2);
+    const [issue] = issueFields([], `${head}😀 tail`);
+    expect(issue!.message).toBe(`${head}…`);
+  });
+
+  it("bounds the field path", () => {
+    const [issue] = issueFields(["k".repeat(5000)], "bad");
+    expect(issue!.field).toHaveLength(MAX_VALIDATION_MESSAGE_LENGTH);
+  });
+
+  it("rejects invalid UTF-8 with 400 and strips a BOM", async () => {
+    await expect(readJsonBody(post(new Uint8Array([0x22, 0xff, 0x22])))).rejects.toMatchObject({ status: 400 });
+    expect(await readJsonBody(post(new Uint8Array([0xef, 0xbb, 0xbf, 0x31])))).toBe(1);
+  });
+
+  it("parses JSON media types up to the limit", async () => {
+    expect(await readJsonBody(post('{"a":1}'))).toEqual({ a: 1 });
+    expect(await readJsonBody(post("[1]", { "content-type": "Application/Problem+JSON; charset=utf-8" }))).toEqual([1]);
+    expect(await readJsonBody(post('"ab"'), { maxBytes: 4 })).toBe("ab");
+  });
+
+  it("rejects an oversized body with 413, with or without a truthful Content-Length", async () => {
+    const tooLarge = { status: 413, code: "PAYLOAD_TOO_LARGE" };
+    const big = JSON.stringify("x".repeat(DEFAULT_MAX_JSON_BODY_BYTES));
+    await expect(readJsonBody(post(big))).rejects.toMatchObject(tooLarge);
+    await expect(
+      readJsonBody(post("{}", { "content-type": "application/json", "content-length": "999999999" })),
+    ).rejects.toMatchObject(tooLarge);
+
+    const cancel = vi.fn();
+    const endless = new ReadableStream({ pull: (c) => c.enqueue(new Uint8Array(1024)), cancel });
+    await expect(readJsonBody(post(endless), { maxBytes: 4096 })).rejects.toMatchObject(tooLarge);
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("rejects other media types with 415 and malformed or empty JSON with 400", async () => {
+    for (const headers of [{ "content-type": "text/plain" }, { "content-type": "application/jsonp" }]) {
+      await expect(readJsonBody(post("{}", headers))).rejects.toMatchObject({ status: 415 });
+    }
+    for (const body of ["{", ""]) {
+      await expect(readJsonBody(post(body))).rejects.toMatchObject({ status: 400, code: "BAD_REQUEST" });
+    }
   });
 });

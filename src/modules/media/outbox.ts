@@ -2,7 +2,7 @@
 import { and, asc, DrizzleQueryError, eq, lte, sql } from "drizzle-orm";
 import { v7 as uuidv7 } from "uuid";
 
-import { getDb, type DbExecutor, type DbTransaction } from "@/db";
+import { getDb, guardedTransaction, type DbClient, type DbExecutor, type DbTransaction } from "@/db";
 import { userProfiles } from "@/db/schema/access";
 import { mediaDeletionOutbox } from "@/db/schema/media-outbox";
 import { assertValidMediaKey, getMediaBlobStore, type MediaBlobStore } from "@/lib/media/blob-store";
@@ -140,7 +140,7 @@ function drainAvatarRow(
   [, userId, hash]: RegExpExecArray,
   now: Date,
 ): Promise<RowOutcome> {
-  return executor.transaction(async (tx) => {
+  const work = async (tx: DbTransaction): Promise<RowOutcome> => {
     const [profile] = await tx
       .select({ avatarHash16: userProfiles.avatarHash16 })
       .from(userProfiles)
@@ -169,7 +169,9 @@ function drainAvatarRow(
     await blobStore.delete(row.objectKey, { signal });
     await removeRow(tx, row.id);
     return "deleted";
-  });
+  };
+  // Only a pool owner needs the leak-proof checkout; a caller's transaction nests as a savepoint.
+  return "$client" in executor ? guardedTransaction(work, undefined, executor as DbClient) : executor.transaction(work);
 }
 
 /** One batch of due rows, one at a time. A failed row is backed off and the batch continues. */

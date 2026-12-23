@@ -121,7 +121,7 @@ function leakScan() {
 const test = base.extend<{ scan: ReturnType<typeof leakScan>; problems: Problems }>({
   scan: async ({}, provide) => provide(leakScan()),
   problems: [
-    async ({ page, scan }, use) => {
+    async ({ page, scan }, use, testInfo) => {
       const seen: string[] = [];
       const expected: [string, string][] = [];
       page.on("response", (response) => {
@@ -154,6 +154,8 @@ const test = base.extend<{ scan: ReturnType<typeof leakScan>; problems: Problems
         expectHttp: (status, path) => expected.push([`status of ${status}`, path]),
         expectAbort: (path) => expected.push(["net::ERR_FAILED", path]),
       });
+      // Auto fixtures are torn down for skipped tests too, and those have nothing to scan.
+      if (testInfo.status === "skipped") return;
       expect([...seen, ...(await scan.violations())]).toEqual([]);
     },
     { auto: true },

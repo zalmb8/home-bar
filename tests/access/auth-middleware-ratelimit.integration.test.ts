@@ -11,8 +11,10 @@ import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import { guardedTransaction, lookupIdempotencyKey, withIdempotencyKey } from "@/modules/access/idempotency";
+import { authenticateRequest } from "@/modules/access/auth-middleware";
 import { authenticatePage } from "@/modules/access/page-auth";
 import * as limits from "@/modules/access/rate-limit";
+import type { RoutePolicy } from "@/modules/access/types";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 import { handle, policies } from "./support/test-routes";
@@ -795,5 +797,27 @@ describe("PostgreSQL outage", () => {
         execute: async () => ({ statusCode: 200, body: {} }),
       }),
     ).rejects.toMatchObject(unavailable);
+  });
+});
+
+describe("#38 SEC-N2 runtime guard", () => {
+  it.each([undefined, "owner", "toString"])("refuses a token with 503 when the policy scope is %s", async (scope) => {
+    const unscoped = {
+      requiredApiTokenScope: scope,
+      allowedPrincipals: ["API_TOKEN"],
+      isPromotionRoute: false,
+      failureMode: "api_json",
+    } as unknown as RoutePolicy;
+    const token = await apiToken("read");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await authenticateRequest(request({ headers: token.headers }), unscoped);
+      expect(result).toMatchObject({ ok: false, code: "SERVICE_UNAVAILABLE" });
+      const logged = warn.mock.calls.flat().join("\n");
+      expect(logged).toContain('"event":"api_token_route_policy_missing_scope"');
+      expect(logged).not.toContain(token.raw);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

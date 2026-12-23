@@ -6,7 +6,7 @@ import { createGzip } from "node:zlib";
 
 import * as tar from "tar-stream";
 
-import { getDb, type DbClient } from "@/db";
+import { getDb, guardedTransaction, type DbClient } from "@/db";
 import { getMediaBlobStore, type MediaBlobGetResult, type MediaBlobStore } from "@/lib/media/blob-store";
 import { toIsoUtcSeconds } from "@/lib/http/headers";
 import { getUserProfilesForExport } from "@/modules/access/projections";
@@ -45,7 +45,7 @@ export function resetExportLockForTest(): void {
 
 /** All four projections read the same snapshot; the transaction is over before any media is read. */
 function readSnapshot(db: DbClient) {
-  return db.transaction(
+  return guardedTransaction(
     async (tx) => ({
       userProfiles: await getUserProfilesForExport(tx),
       ...(await getCatalogExportProjection(tx)),
@@ -53,6 +53,7 @@ function readSnapshot(db: DbClient) {
       ...(await getPromotionExportProjection(tx)),
     }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
+    db,
   );
 }
 

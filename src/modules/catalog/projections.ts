@@ -2,7 +2,7 @@
 import { and, asc, eq, exists, is, or, sql } from "drizzle-orm";
 import { PgTransaction } from "drizzle-orm/pg-core";
 
-import { db, type DbExecutor } from "@/db";
+import { db, guardedTransaction, type DbExecutor } from "@/db";
 import {
   canonicalIngredients,
   cocktailPhotos,
@@ -374,5 +374,5 @@ async function readExport(tx: DbExecutor): Promise<CatalogExportProjection> {
 /** A caller's transaction is used as is; otherwise the five reads share one read-only snapshot. */
 export async function getCatalogExportProjection(txOrDb: DbExecutor = db): Promise<CatalogExportProjection> {
   if (is(txOrDb, PgTransaction)) return readExport(txOrDb);
-  return txOrDb.transaction(readExport, { isolationLevel: "repeatable read", accessMode: "read only" });
+  return guardedTransaction(readExport, { isolationLevel: "repeatable read", accessMode: "read only" }, txOrDb);
 }

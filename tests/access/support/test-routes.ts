@@ -3,8 +3,9 @@ import { authenticateRequest } from "@/modules/access/auth-middleware";
 import type { PrincipalType, RoutePolicy } from "@/modules/access/types";
 
 const base = { isPromotionRoute: false, failureMode: "api_json" } as const;
-const READERS: PrincipalType[] = ["GUEST_PASS", "BAR_GUEST_AUTH_UNLOCKED", "COHOST_BROWSER"];
-const BROWSERS: PrincipalType[] = ["ANONYMOUS", "BAR_GUEST_AUTH_LOCKED", ...READERS];
+type BrowserPrincipal = Exclude<PrincipalType, "API_TOKEN">;
+const READERS: BrowserPrincipal[] = ["GUEST_PASS", "BAR_GUEST_AUTH_UNLOCKED", "COHOST_BROWSER"];
+const BROWSERS: BrowserPrincipal[] = ["ANONYMOUS", "BAR_GUEST_AUTH_LOCKED", ...READERS];
 const ADMIN: PrincipalType[] = ["COHOST_BROWSER", "API_TOKEN"];
 
 export const policies = {
