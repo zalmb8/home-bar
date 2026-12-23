@@ -1,3 +1,4 @@
+import { registerAccessRoutes } from "../../modules/access/openapi-access";
 import { buildOpenApiDocumentFrom, openApiRegistry } from "./registry";
 
 let registered = false;
@@ -10,6 +11,7 @@ let registered = false;
 export function registerApiRoutes(): void {
   if (registered) return;
   // Append openApiRegistry.registerPath(...) calls here.
+  registerAccessRoutes();
 
   // Set last, so a registration that throws is retried instead of being latched as done.
   registered = true;
