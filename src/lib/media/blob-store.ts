@@ -187,7 +187,8 @@ export class R2MediaBlobStore implements MediaBlobStore {
         abortSignal: opts?.signal,
       });
     } catch (error) {
-      if (!isMissingObject(error)) throw error;
+      // Stricter than isMissingObject: a bare 404 may be a wrong endpoint, and nothing was deleted.
+      if ((error as { name?: string } | null)?.name !== "NoSuchKey") throw error;
     }
   }
 

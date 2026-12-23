@@ -1,5 +1,5 @@
 // CTR-007 media deletion outbox and orphan blob reconciliation (ADR-003 §5), owned by CMP-005.
-import { and, asc, eq, lte, sql } from "drizzle-orm";
+import { and, asc, DrizzleQueryError, eq, lte, sql } from "drizzle-orm";
 import { v7 as uuidv7 } from "uuid";
 
 import { getDb, type DbExecutor, type DbTransaction } from "@/db";
@@ -45,14 +45,24 @@ export function computeNextRetryAt(attempts: number, now: Date): Date {
   return new Date(now.getTime() + delaySeconds * 1_000);
 }
 
+const ERROR_CODE = /^[0-9A-Z_]{2,32}$/;
+
 // Redacts before truncating, so a cut can never leave part of a secret that no longer matches.
 function sanitizeError(error: unknown): string {
-  const message = (error as { message?: unknown } | null | undefined)?.message ?? error;
-  return String(message)
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[redacted]@")
+  const failure = error as { message?: unknown; code?: unknown; cause?: { code?: unknown } } | null | undefined;
+  const message = String(failure?.message ?? error);
+  // A failed query's message carries the SQL and its bound parameters, so only the code is kept.
+  if (error instanceof DrizzleQueryError || message.startsWith("Failed query:")) {
+    const code = failure?.cause?.code ?? failure?.code;
+    return typeof code === "string" && ERROR_CODE.test(code)
+      ? `database query failed (${code})`
+      : "database query failed";
+  }
+  return message
+    .replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/]+@/gi, "$1[redacted]@")
     .replace(/\b(bearer|basic)\s+[^\s,;"']+/gi, "$1 [redacted]")
     .replace(
-      /((?:secret|token|password|passwd|signature|credential|authorization|access[_-]?key(?:[_-]?id)?|x-amz-[a-z-]+)["']?\s*[=:]\s*["']?)(?!(?:bearer|basic)\b)[^\s&,;"']+/gi,
+      /((?:secret|token|password|passwd|signature|credential|authorization|access[_-]?key(?:[_-]?id)?|x-amz-[a-z-]{1,40})["']?\s*[=:]\s*["']?)(?!(?:bearer|basic)\b)[^\s&,;"']+/gi,
       "$1[redacted]",
     )
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{12,}\b/g, "[redacted]")

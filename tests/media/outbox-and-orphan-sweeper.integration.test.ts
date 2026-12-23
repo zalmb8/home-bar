@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { S3Client } from "@aws-sdk/client-s3";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
@@ -15,6 +15,7 @@ import { closeDb, type DbExecutor } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import {
+  getMediaBlobStore,
   LocalFsMediaBlobStore,
   R2MediaBlobStore,
   resetMediaBlobStoreForTest,
@@ -162,6 +163,45 @@ describe("T14 transactional enqueue", () => {
     await vi.waitFor(async () => expect(await rows()).toHaveLength(0), { timeout: 10_000 });
   });
 
+  it("coalesces triggers made while a pass is in flight into one follow-up pass", async () => {
+    const [first, second] = [await blob(photoKey()), await blob(photoKey())];
+    const shared = getMediaBlobStore();
+    const original = shared.delete.bind(shared);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let active = 0;
+    let maxActive = 0;
+    const remove = vi.spyOn(shared, "delete").mockImplementation(async (key, opts) => {
+      maxActive = Math.max(maxActive, ++active);
+      try {
+        await gate;
+        await original(key, opts);
+      } finally {
+        active -= 1;
+      }
+    });
+    try {
+      await enqueue(first);
+      triggerOutboxDrain();
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+
+      // Queued after the first pass read its batch, so only a rerun can reach it.
+      await enqueue(second);
+      triggerOutboxDrain();
+      triggerOutboxDrain();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(remove).toHaveBeenCalledTimes(1);
+
+      release();
+      await vi.waitFor(async () => expect(await rows()).toHaveLength(0), { timeout: 5_000 });
+      expect(remove.mock.calls.map(([key]) => key)).toEqual([first, second]);
+      expect(maxActive).toBe(1);
+    } finally {
+      release();
+      remove.mockRestore();
+    }
+  });
+
   it.each(["../secret", "secret/a.webp", "cocktails/", "cocktails/../avatars/x", "avatars/abc/def.webp"])(
     "rejects %s before any insert",
     async (bad) => {
@@ -225,6 +265,47 @@ describe("T15 retry with backoff", () => {
     expect(await rows()).toHaveLength(0);
   });
 
+  it("keeps SQL and bound parameters out of last_error and stderr", async () => {
+    const userId = await profile(null);
+    await enqueue(await blob(avatarKey(userId), HOUR));
+    const badQuery = () => db.execute(sql`SELECT * FROM no_such_table WHERE x = ${"bound-secret"}`);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // The avatar row's transaction fails with a real DrizzleQueryError, which lands in last_error.
+      const failingTx = {
+        select: db.select.bind(db),
+        update: db.update.bind(db),
+        transaction: badQuery,
+      } as unknown as DbExecutor;
+      expect(await drainMediaDeletionOutbox({ db: failingTx, blobStore: store })).toMatchObject({ failed: 1 });
+      expect((await rows())[0]!.lastError).toBe("database query failed (42P01)");
+
+      // A failure of the drain itself reaches the sweeper's log.
+      const stop = startOutboxRetrySweeper({
+        intervalMs: 10,
+        db: countingDb(badQuery as unknown as () => Promise<[]>),
+      });
+      try {
+        await vi.waitFor(() => expect(errors).toHaveBeenCalled());
+      } finally {
+        stop();
+      }
+      const logged = errors.mock.calls.flat().join("\n");
+      expect(logged).toContain("database query failed (42P01)");
+      for (const leaked of ["Failed query", "params:", "bound-secret", "no_such_table"]) {
+        expect(logged).not.toContain(leaked);
+      }
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("redacts a URL password that contains @", async () => {
+    await enqueue(await blob(photoKey()));
+    await drainMediaDeletionOutbox({ db, blobStore: failingStore("connect postgres://u:p@ss@db/x failed") });
+    expect((await rows())[0]!.lastError).toBe("connect postgres://[redacted]@db/x failed");
+  });
+
   it("continues the batch past a failed row", async () => {
     const bad = await blob(photoKey());
     const good = await blob(photoKey());
@@ -260,8 +341,9 @@ describe("T16 orphan reconciliation", () => {
     const hash = randomBytes(8).toString("hex");
     const userId = await profile(hash);
     const referenced: string[] = [];
-    for (const variant of ["thumb", "detail", "display"]) {
-      referenced.push(await blob(`cocktails/${cocktailId}/${photoId}/${variant}.webp`, 90 * 24 * HOUR));
+    // The new thumb is referenced too; it must count as young, because the grace window is checked first.
+    for (const [variant, age] of [["thumb", 0], ["detail", 90 * 24 * HOUR], ["display", 90 * 24 * HOUR]] as const) {
+      referenced.push(await blob(`cocktails/${cocktailId}/${photoId}/${variant}.webp`, age));
     }
     referenced.push(await blob(avatarKey(userId, hash), 48 * HOUR));
     const young = await blob(photoKey(), 12 * HOUR);
@@ -269,7 +351,7 @@ describe("T16 orphan reconciliation", () => {
     const oldPhoto = await blob(photoKey(), 24 * HOUR + MINUTE);
     const oldAvatar = await blob(avatarKey(userId), 30 * HOUR);
 
-    const expected = { scanned: 8, skippedGraceWindow: 2, referenced: 4, errors: 0 };
+    const expected = { scanned: 8, skippedGraceWindow: 3, referenced: 3, errors: 0 };
     expect(await reconcileOrphanMediaBlobs({ blobStore: store, dryRun: true })).toEqual({
       ...expected,
       orphansDeleted: 0,

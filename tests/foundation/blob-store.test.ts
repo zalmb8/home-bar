@@ -146,6 +146,11 @@ describe("T12: key safety and mocked R2 behavior", () => {
     await expect(r2.delete(COCKTAIL_KEY)).rejects.toThrow("NoSuchBucket");
   });
 
+  it.each(["NotFound", "Error"])("rejects a delete that fails with a bare 404 named %s", async (name) => {
+    send.mockReset().mockRejectedValue(s3Error(name));
+    await expect(r2.delete(COCKTAIL_KEY)).rejects.toThrow(name);
+  });
+
   it("follows NextContinuationToken across two pages", async () => {
     const lastModified = new Date("2026-01-01T00:00:00Z");
     const second = COCKTAIL_KEY.replace("thumb", "detail");
