@@ -91,9 +91,12 @@ export function createLeakAudit() {
     expectHeader("x-request-id", (value) => value.startsWith("req_"));
     const isApi = path.startsWith("/api/v1/") && status !== 303 && !headers.get("content-type")?.startsWith("text/html");
     const cacheable = path === "/api/v1/openapi.json" && status === 200;
-    expectHeader("cache-control", (value) => value === (cacheable ? "private, no-cache" : "no-store"));
+    // Gated media is the other exception: delivered bytes and their revalidations are privately cacheable.
+    const media = path.startsWith("/api/v1/media/") && (status === 200 || status === 304);
+    const cacheControl = media ? "private, max-age=900, must-revalidate" : cacheable ? "private, no-cache" : "no-store";
+    expectHeader("cache-control", (value) => value === cacheControl);
     if (isApi) {
-      expectHeader("vary", (value) => value === "Authorization, Cookie");
+      expectHeader("vary", (value) => value === (media ? "Cookie, Authorization" : "Authorization, Cookie"));
       if (status >= 400) {
         const requestId = parseJson(body)?.error?.requestId;
         if (requestId === undefined) problems.push(`${where}: the error body is not a JSON error envelope`);
