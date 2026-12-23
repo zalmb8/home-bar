@@ -1,0 +1,26 @@
+import { NextResponse, type NextRequest } from "next/server";
+
+export const config = { matcher: ["/(.*)"] };
+
+export function middleware(request: NextRequest) {
+  // Always server-generated: a client-supplied X-Request-Id is overwritten.
+  const requestId = `req_${crypto.randomUUID().replaceAll("-", "")}`;
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-request-id", requestId);
+
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  const { pathname } = request.nextUrl;
+  const carriesEntrySecret = pathname.startsWith("/enter/") || pathname.startsWith("/auth/google/");
+
+  response.headers.set("X-Request-Id", requestId);
+  response.headers.set("X-Robots-Tag", "noindex, nofollow");
+  response.headers.set("X-Content-Type-Options", "nosniff");
+  response.headers.set(
+    "Referrer-Policy",
+    carriesEntrySecret ? "no-referrer" : "strict-origin-when-cross-origin",
+  );
+  if (process.env.APP_ENV === "production") {
+    response.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  return response;
+}
