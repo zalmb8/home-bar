@@ -26,6 +26,29 @@ describe("normalizePlainText", () => {
       }),
     );
   });
+
+  it("refuses a long combining-mark run without normalizing it", () => {
+    const hostile = "a" + "\u0301".repeat(65000) + "\u0323".repeat(65000);
+    const started = performance.now();
+    expect(() => normalize(hostile)).toThrowError(
+      expect.objectContaining({
+        status: 422,
+        code: "VALIDATION_ERROR",
+        details: { fields: [expect.objectContaining({ field: "comment", code: "too_big" })] },
+      }),
+    );
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("refuses an unpaired surrogate", () => {
+    expect(() => normalize("a\ud800b")).toThrowError(
+      expect.objectContaining({
+        status: 422,
+        code: "VALIDATION_ERROR",
+        details: { fields: [expect.objectContaining({ field: "comment", code: "invalid_value" })] },
+      }),
+    );
+  });
 });
 
 describe("parseRatingToHalfStars", () => {

@@ -7,6 +7,7 @@ import { reviewHides, reviews, type ReviewVisibility } from "@/db/schema/reviews
 import { AppError, notFound, serviceUnavailable, unauthorized, validationError } from "@/lib/http/errors";
 import { formatUtcIso } from "@/lib/http/headers";
 import { getUserProfilePublic } from "@/modules/access/projections";
+import { logDbWarning } from "@/modules/access/rate-limit";
 import { getCocktailSummary } from "@/modules/catalog/projections";
 import {
   buildGatedAvatarUrl,
@@ -24,19 +25,26 @@ export function normalizePlainText(
   fieldName: string,
 ): string | null {
   if (raw === null || raw === undefined) return null;
-  const normalized = raw
+  // PostgreSQL would store an unpaired surrogate as U+FFFD.
+  if (/\p{Surrogate}/u.test(raw)) {
+    throw validationError([{ field: fieldName, code: "invalid_value", message: "Must be valid Unicode text." }]);
+  }
+  const tooBig = () =>
+    validationError([
+      { field: fieldName, code: "too_big", message: `Must be at most ${maxCodePoints} characters.` },
+    ]);
+  const trimmed = raw
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
-    .trim()
-    .normalize("NFC");
+    .trim();
+  // NFC is quadratic in a long run of combining marks, so bound the input first. One composed code point can
+  // decompose to 6 UTF-16 units (U+16126), so 8 per code point refuses no text that could fit.
+  if (trimmed.length > maxCodePoints * 8) throw tooBig();
+  const normalized = trimmed.normalize("NFC");
   if (normalized.length === 0) return null;
   // Code points, as PostgreSQL's char_length counts them.
-  if (Array.from(normalized).length > maxCodePoints) {
-    throw validationError([
-      { field: fieldName, code: "too_big", message: `Must be at most ${maxCodePoints} characters.` },
-    ]);
-  }
+  if (Array.from(normalized).length > maxCodePoints) throw tooBig();
   return normalized;
 }
 
@@ -87,7 +95,10 @@ export async function retryOnConflict<T>(work: () => Promise<T>): Promise<T> {
       return await work();
     } catch (error) {
       if (!findPgError(error, RETRYABLE_CODES)) throw error;
-      if (attempt === 2) throw serviceUnavailable();
+      if (attempt === 2) {
+        logDbWarning("review_conflict_retry_exhausted", error);
+        throw serviceUnavailable();
+      }
     }
   }
 }

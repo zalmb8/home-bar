@@ -421,8 +421,7 @@ describe("T11 concurrency", () => {
         put(id, guest.headers, { rating: 5 }),
         moderatorHide(id, guest.id),
       ]);
-      expect([200, 201]).toContain(first.status);
-      expect([200, 201]).toContain(second.status);
+      expect([first.status, second.status].sort()).toEqual(round % 2 === 0 ? [200, 200] : [200, 201]);
       const rows = await reviewRows(id);
       expect(rows).toHaveLength(1);
       expect(await hideRows(id)).toHaveLength(1);
