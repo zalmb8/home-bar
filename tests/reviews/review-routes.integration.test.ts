@@ -1,5 +1,5 @@
 // VER-005 T8-T14 against the STR-027 route handlers on PostgreSQL 16.
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { v7 as uuidv7 } from "uuid";
@@ -523,13 +523,49 @@ describe("T11 concurrency", () => {
       return cocktailDeleteRoute(request, { params: Promise.resolve({ cocktailId: id }) });
     };
 
+    /** The statements of this database's backends that are blocked on a lock. */
+    const blockedQueries = async () =>
+      (
+        await secondConnection((client) =>
+          client.query<{ query: string }>(
+            "SELECT query FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+          ),
+        )
+      ).rows.map((row) => row.query);
+
     it("asks for confirmation when the review commits first", async () => {
       const id = await cocktail();
       const admin = await bearer("admin");
-      expect((await put(id, (await barGuest()).headers)).status).toBe(201);
-      const response = await deleteCocktail(id, admin);
-      expect(response.status).toBe(409);
-      expect((await response.json()).error.code).toBe("CONFIRMATION_REQUIRED");
+      const guest = await barGuest();
+      await secondConnection(async (client) => {
+        // Holds the upsert open after its insert, with the foreign key's lock on the cocktail row.
+        await client.query(`
+          CREATE FUNCTION ver005_gate() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN PERFORM pg_advisory_xact_lock(5005); RETURN NULL; END $$;
+          CREATE TRIGGER ver005_gate AFTER INSERT ON reviews FOR EACH ROW EXECUTE FUNCTION ver005_gate();
+        `);
+        try {
+          await client.query("SELECT pg_advisory_lock(5005)");
+          const reviewing = put(id, guest.headers);
+          await lockWaiters(1);
+          const deleting = deleteCocktail(id, admin);
+          await lockWaiters(2);
+          await client.query("SELECT pg_advisory_unlock(5005)");
+
+          expect((await reviewing).status).toBe(201);
+          const response = await deleting;
+          expect(response.status).toBe(409);
+          expect((await response.json()).error).toMatchObject({
+            code: "CONFIRMATION_REQUIRED",
+            details: { reviewCount: 1 },
+          });
+        } finally {
+          await client.query("SELECT pg_advisory_unlock_all()");
+          await client.query("DROP TRIGGER ver005_gate ON reviews; DROP FUNCTION ver005_gate()");
+        }
+      });
+      expect(await reviewRows(id)).toHaveLength(1);
+      expect(await getDb().select().from(schema.cocktails).where(eq(schema.cocktails.id, id))).toHaveLength(1);
     });
 
     it("answers the review 404 when the delete commits first", async () => {
@@ -544,12 +580,17 @@ describe("T11 concurrency", () => {
         await lockWaiters(1);
         const reviewing = put(id, guest.headers);
         await lockWaiters(2);
+        // Past its existence check and waiting on the foreign key, so the answer comes from 23503.
+        expect(await blockedQueries()).toContainEqual(expect.stringMatching(/^insert into "reviews"/));
         await client.query("COMMIT");
-        expect((await deleting).status).toBe(200);
-        expect((await reviewing).status).toBe(404);
+        const response = await deleting;
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ deleted: true, deletedReviewCount: 0 });
+        const result = await reviewing;
+        expect([result.status, result.error.code]).toEqual([404, "NOT_FOUND"]);
       });
-      const { rows } = await getDb().execute(sql`SELECT 1 FROM reviews WHERE cocktail_id = ${id}`);
-      expect(rows).toHaveLength(0);
+      expect(await reviewRows(id)).toHaveLength(0);
+      expect(await getDb().select().from(schema.cocktails).where(eq(schema.cocktails.id, id))).toHaveLength(0);
     });
   });
 });
