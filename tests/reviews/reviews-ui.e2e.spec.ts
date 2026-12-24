@@ -306,10 +306,19 @@ test("T24 non-Co-Hosts see no moderation data", async ({ context, page }) => {
   const author = await seedProfile("Alex Rivera", EMAIL);
   await seedReview(cocktailId, author, 8, "Private queue text");
 
+  const refused = async (location: string) => {
+    const redirect = await context.request.get("/admin/moderation", { maxRedirects: 0 });
+    expect([303, 307]).toContain(redirect.status());
+    expect(new URL(redirect.headers()["location"]!, ORIGIN).pathname).toBe(location);
+    expect(await redirect.text()).not.toContain("Private queue text");
+  };
+
+  await refused("/gate");
   await page.goto("/admin/moderation");
   await expect(page).toHaveURL(`${ORIGIN}/gate`);
 
   await unlockedGuest(context);
+  await refused("/");
   const response = await page.goto("/admin/moderation");
   expect(await response!.text()).not.toContain("Private queue text");
   await expect(page).toHaveURL(`${ORIGIN}/`);
@@ -338,6 +347,7 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
   const spam = reviews.filter({ hasText: XSS });
   await expect(reviews).toHaveCount(3);
   await expect(page.getByRole("link", { name: "Moderation" })).toBeVisible();
+  await assertNoLeaks(page);
   await assertLayout(page);
 
   // Soft-hide with a reason.
@@ -389,7 +399,16 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
   await guestPage.getByRole("button", { name: "Yes, delete" }).click();
   await expect(guestPage.getByRole("button", { name: "Submit Review" })).toBeVisible();
 
+  // An active hidden Review beside the tombstone, so that the filter has something to leave out.
+  await query("UPDATE reviews SET visibility = 'hidden' WHERE author_user_id = $1", [hostId]);
+  await query(
+    "INSERT INTO review_hides (id, cocktail_id, author_user_id, hidden_by_actor_type) VALUES ($1, $2, $3, 'cohost')",
+    [uuidv7(), negroni, hostId],
+  );
   await page.getByRole("tab", { name: "Retained Hides" }).click();
+  await expect(hides).toHaveCount(2);
+  await expect(hides.filter({ hasText: "Active Hidden Review" })).toHaveCount(1);
+  await assertNoLeaks(page);
   await page.getByRole("checkbox", { name: "Orphaned tombstones only" }).check();
   await expect(hides).toHaveCount(1);
   await expect(hides).toContainText("Author Self-Deleted — Retained Hide");

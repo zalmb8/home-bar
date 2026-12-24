@@ -353,7 +353,7 @@ function HideDialog({
         if the author edits or self-deletes and resubmits.
       </p>
       <p className="text-sm text-neutral-400 wrap-anywhere">
-        <bdi>{review.author.displayName}</bdi> on <bdi>{review.cocktailName}</bdi>
+        <bdi className="block">{review.author.displayName}</bdi>on <bdi>{review.cocktailName}</bdi>
       </p>
       <div className="space-y-1">
         <label htmlFor="hide-reason" className="block text-sm">
@@ -558,7 +558,8 @@ function GuestRemovalDialog({
               <ActionError message={error} />
               <div className={actions}>
                 {close("Keep profile")}
-                {conflict ? danger("Re-run Step 1", removeReviews) : danger("Purge Guest Profile", purgeProfile)}
+                {!conflict && danger("Purge Guest Profile", purgeProfile)}
+                {conflict && !conflict.isActiveCoHost && danger("Re-run Step 1", removeReviews)}
               </div>
             </section>
           )}
@@ -769,6 +770,8 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
             move={(direction) => {
               const offset = Math.max(0, current.page!.pagination.offset + direction * PAGE_SIZE);
               patch({ offset });
+              // After a failed load the offset is the one already asked for, so ask again.
+              reload();
             }}
           />
         )}
@@ -796,7 +799,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
             Review later.
           </p>
           <p className="text-sm text-neutral-400 wrap-anywhere">
-            <bdi>{dialog.review.author.displayName}</bdi> on <bdi>{dialog.review.cocktailName}</bdi>
+            <bdi className="block">{dialog.review.author.displayName}</bdi>on <bdi>{dialog.review.cocktailName}</bdi>
           </p>
         </RemovalDialog>
       )}
@@ -814,7 +817,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
             their active hidden Review to visible).
           </p>
           <p className="text-sm text-neutral-400 wrap-anywhere">
-            <bdi>{dialog.hide.authorDisplayName}</bdi> on <bdi>{dialog.hide.cocktailName}</bdi>
+            <bdi className="block">{dialog.hide.authorDisplayName}</bdi>on <bdi>{dialog.hide.cocktailName}</bdi>
           </p>
         </RemovalDialog>
       )}

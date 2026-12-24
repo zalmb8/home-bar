@@ -297,7 +297,7 @@ test.describe("T27 viewer and detail", () => {
     await expect(page.getByText("On hand:")).toBeVisible();
     await expect(page.getByText("(classic juniper-forward)")).toBeVisible();
     await expect(page.getByText("Optional")).toBeVisible();
-    await expect(page.getByText("Be the first to rate!").first()).toBeVisible();
+    await expect(page.getByText("Be the first to rate!")).toHaveCount(2);
     await expect(page.locator('[data-slot="cocktail-reviews"]')).toHaveCount(1);
     const active = page.getByRole("img", { name: "Negroni" });
     const first = await active.getAttribute("src");

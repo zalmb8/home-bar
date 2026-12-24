@@ -10,6 +10,13 @@ describe("live code-point counter", () => {
     expect(countCodePoints(" \r\n ")).toBe(0);
     expect(countCodePoints("e\u0301")).toBe(1);
   });
+
+  it("does not normalize a huge run of combining marks", () => {
+    const paste = "a" + "\u0301\u0316".repeat(50_000);
+    const started = performance.now();
+    expect(countCodePoints(paste)).toBeGreaterThan(1000);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
 });
 
 describe("hide request body", () => {
