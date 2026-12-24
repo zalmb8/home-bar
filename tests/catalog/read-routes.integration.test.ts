@@ -1,5 +1,5 @@
 // VER-004 T12-T15, plus T6-T9 through GET /api/v1/cocktails, on PostgreSQL 16 (STR-020).
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -211,6 +211,43 @@ async function matches(query: string) {
 const names = (body: { items: Array<{ name: string }> }) => body.items.map((item) => item.name);
 const brand = (value: string) => `brand=${encodeURIComponent(value)}`;
 
+const day = (n: number) => new Date(Date.UTC(2026, 0, n));
+
+// Oldest first. None of these follows name order, its reverse, or another column's order.
+const COCKTAILS_BY_CREATED = ["Charlie", "Alpha", "Echo", "Bravo", "Delta"];
+const COCKTAILS_BY_UPDATED = ["Bravo", "Echo", "Alpha", "Delta", "Charlie"];
+const INGREDIENTS_BY_UPDATED = ["Rum", "Campari", "Vodka", "Tonic", "Gin", "Lime Juice"];
+const BOTTLES_BY_UPDATED = [
+  "Empress 1908",
+  "Tito's",
+  "Cask a_b",
+  "Beefeater London Dry",
+  "Grey Goose",
+  "Cask aXb",
+  "Beefeater 24",
+];
+
+async function seedTimestamps() {
+  for (const [index, name] of COCKTAILS_BY_CREATED.entries()) {
+    await getDb()
+      .update(schema.cocktails)
+      .set({ createdAt: day(index + 1), updatedAt: day(COCKTAILS_BY_UPDATED.indexOf(name) + 11) })
+      .where(eq(schema.cocktails.id, drinks[name]!));
+  }
+  for (const [index, name] of INGREDIENTS_BY_UPDATED.entries()) {
+    await getDb()
+      .update(schema.canonicalIngredients)
+      .set({ updatedAt: day(index + 1) })
+      .where(eq(schema.canonicalIngredients.id, ingredients[name]!));
+  }
+  for (const [index, name] of BOTTLES_BY_UPDATED.entries()) {
+    await getDb()
+      .update(schema.stockedBottles)
+      .set({ updatedAt: day(index + 1) })
+      .where(eq(schema.stockedBottles.id, bottles[name]!));
+  }
+}
+
 beforeAll(async () => {
   database = await createEphemeralDb("ver004_read_routes");
   const values = {
@@ -290,6 +327,7 @@ beforeAll(async () => {
   await review("Detail Sour", "host", 1, "hidden");
   secondPhotoId = await photo("Detail Sour", 1, false);
   heroPhotoId = await photo("Detail Sour", 0, true);
+  await seedTimestamps();
 });
 
 afterEach(() => setReviewProjectionsForTest());
@@ -431,13 +469,15 @@ describe("T12 filters, sorting and validation", () => {
     expect(page.body.items[0].aggregateRating).toEqual({ averageRating: 3, reviewCount: 1 });
   });
 
-  it("applies the other sort keys", async () => {
-    for (const sort of ["-name", "createdAt", "-createdAt", "updatedAt", "-updatedAt"]) {
-      const { body } = await list(`tag=sortset&sort=${sort}&limit=1`);
-      const expected = sort.startsWith("-") ? "Echo" : "Alpha";
-      expect(names(body)).toEqual([expected]);
-      expect(body.pagination).toMatchObject({ total: 5, hasMore: true });
-    }
+  it.each([
+    ["-name", ["Echo", "Delta", "Charlie", "Bravo", "Alpha"]],
+    ["createdAt", COCKTAILS_BY_CREATED],
+    ["-createdAt", [...COCKTAILS_BY_CREATED].reverse()],
+    ["updatedAt", COCKTAILS_BY_UPDATED],
+    ["-updatedAt", [...COCKTAILS_BY_UPDATED].reverse()],
+  ])("sorts cocktails by %s", async (sort, expected) => {
+    const { body } = await list(`tag=sortset&sort=${sort}`);
+    expect(names(body)).toEqual(expected);
   });
 
   it.each([
@@ -656,6 +696,7 @@ describe("T15 ingredients, bottles and authentication", () => {
     expect(await found("inStock=false")).toEqual(["Tonic"]);
     expect(await found("inStock=true&category=spirit&sort=-name")).toEqual(["Vodka", "Rum", "Gin"]);
     expect((await found("sort=category"))[0]).toBe("Lime Juice");
+    expect(await found("sort=-updatedAt")).toEqual([...INGREDIENTS_BY_UPDATED].reverse());
     expect((await ingredientList("sort=-updatedAt&limit=2")).body.pagination).toMatchObject({
       total: 6,
       hasMore: true,
@@ -690,7 +731,7 @@ describe("T15 ingredients, bottles and authentication", () => {
     expect(await brands("q=a_b")).toEqual(["Cask a_b"]);
     expect(await brands(`ingredientId=${ingredients["Vodka"]}&inStock=false`)).toEqual(["Tito's"]);
     expect(await brands(`ingredientId=${ingredients["Vodka"]}&sort=-brandName`)).toEqual(["Tito's", "Grey Goose"]);
-    expect((await brands("sort=-updatedAt")).length).toBe(7);
+    expect(await brands("sort=-updatedAt")).toEqual([...BOTTLES_BY_UPDATED].reverse());
 
     const { body } = await bottleList("q=Goose");
     expect(body.items[0]).toMatchObject({
