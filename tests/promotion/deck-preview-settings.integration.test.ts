@@ -15,6 +15,7 @@ import { resetEnvForTest } from "@/env";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import { mintRollingQrToken, mintRollingQrTokensForDeck } from "@/modules/access/projections";
+import { flushThrottledWritesForTest } from "@/modules/access/rate-limit";
 import { deleteCocktail, setCatalogWriteAdaptersForTest } from "@/modules/catalog/write-service";
 import { handleDeckRequest, matchesIfNoneMatch } from "@/modules/promotion/deck-service";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
@@ -289,8 +290,8 @@ describe("T4: deck authorization", () => {
 
 /** C1-C7 of VER-006 T5. */
 async function seedDeck() {
-  const c1 = await cocktail({ name: "Zombie" });
-  const c2 = await cocktail({ name: "Vesper" });
+  const c1 = await cocktail({ name: "Vesper" });
+  const c2 = await cocktail({ name: "Zombie" });
   const c3 = await cocktail({ name: "aperol Spritz" });
   const c4 = await cocktail({ name: "Negroni" });
   const c5 = await cocktail({ name: "Boulevardier" });
@@ -392,6 +393,7 @@ describe("T6: strong ETag check-in", () => {
     expect(unchanged.headers.get("vary")).toBe("Cookie");
     expect(unchanged.headers.get("x-ratelimit-limit")).toBe("10");
     await vi.waitFor(async () => expect(await lastCheckIn()).toBeGreaterThan(stale.getTime()));
+    await flushThrottledWritesForTest();
     const [kept15] = await getDb()
       .select()
       .from(schema.promotionDisplaySessions)
@@ -545,10 +547,16 @@ describe("T8: settings authorization", () => {
     const active = await getSettings({ cookie: (await display()).cookie });
     expect([active.status, active.body.error.code]).toEqual([403, "FORBIDDEN_SCOPE"]);
     expect(active.headers.get("set-cookie")).toBeNull();
+    const written = await put({ cookie: (await display()).cookie, origin: ORIGIN }, update());
+    expect([written.status, written.body.error.code]).toEqual([403, "FORBIDDEN_SCOPE"]);
+    expect(written.headers.get("set-cookie")).toBeNull();
     const revoked = await display({ revokedAt: new Date(), revokedReason: "individual" });
     const gone = await getSettings({ cookie: revoked.cookie });
     expect([gone.status, gone.body.error.code]).toEqual([401, "DISPLAY_SESSION_REVOKED"]);
     expect(gone.headers.get("set-cookie")).toMatch(/Max-Age=0/);
+    const refused = await put({ cookie: revoked.cookie, origin: ORIGIN }, update());
+    expect([refused.status, refused.body.error.code]).toEqual([401, "DISPLAY_SESSION_REVOKED"]);
+    expect(refused.headers.get("set-cookie")).toMatch(/Max-Age=0/);
   });
 });
 

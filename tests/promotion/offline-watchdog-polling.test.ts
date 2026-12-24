@@ -512,6 +512,10 @@ describe("T14 12-hour offline wipe", () => {
     expect(h.revoke).toHaveBeenCalled();
   }
 
+  it("cuts off at exactly 12 hours", () => {
+    expect(OFFLINE_CUTOFF_MS).toBe(43_200_000);
+  });
+
   it("wipes mid-session, keeps polling at 120s and recovers on 200", async () => {
     const h = harness();
     h.reply(() => ok());

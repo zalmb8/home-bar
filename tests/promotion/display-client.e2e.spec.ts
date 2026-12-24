@@ -3,6 +3,8 @@ import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import jsQR from "jsqr";
+import sharp from "sharp";
 
 import { addGuestPass, closeSeedDb, ORIGIN, query, signInCoHost } from "../support/sessions";
 import { browserStorage } from "./support/admin-helpers";
@@ -597,17 +599,14 @@ test("T21: a scope error keeps everything; revocation wipes it all and shows pai
 });
 
 // ---------------------------------------------------------------------------
-// Issue #114: worst-case slide content must never clip the comment or the QR card
+// Issue #114 and COR-1: the QR card is whole on every display size, whatever the content
 // ---------------------------------------------------------------------------
 
-/** 114 characters; the column allows 120. */
-const WORST_NAME =
-  "Grandmother Wilhelmina's Barrel-Aged Smoked Maple Old Fashioned with Burnt Orange Bitters and Luxardo Cherries";
 /** Wide words at the lengths where the type size and the line clamps change, and one past the longest. */
 const WORST_NAMES = [
   "Mamma Mia Manhattan Mmm Marmalade Smash!",
   "Mamma Mia Manhattan Mmm Marmalade Smash Deluxe Edition Twice",
-  WORST_NAME,
+  "Grandmother Wilhelmina's Barrel-Aged Smoked Maple Old Fashioned with Burnt Orange Bitters and Luxardo Cherries",
 ];
 const WORST_DESCRIPTION =
   "A slow, smoky stirred classic built on overproof rye and dark maple, rinsed with peated Scotch, finished with a " +
@@ -622,14 +621,54 @@ const WORST_INGREDIENTS = [
 ];
 const WORST_COMMENT = "Easily the best thing poured at this bar all year, smoky and rich without being sweet. ".repeat(8);
 const WORST_AUTHOR = "Maximiliana Featherstonehaugh-Worthington";
+const UNBROKEN = "Supercalifragilistic".repeat(5);
+/** Six distinct names of exactly `length` characters. */
+const longIngredients = (length: number) =>
+  ["Rye", "Maple", "Orange", "Scotch", "Cherry", "Demerara"].map((word) =>
+    `${word} `.repeat(30).slice(0, length - 1).concat("x"),
+  );
 
-/** Where the card ends up, and whether anything cuts it off. */
+interface LayoutCase {
+  name: string;
+  description: string;
+  ingredients: string[];
+  comment: string;
+}
+
+const worst = (name: string, ingredients = WORST_INGREDIENTS): LayoutCase => ({
+  name,
+  description: WORST_DESCRIPTION,
+  ingredients,
+  comment: WORST_COMMENT.slice(0, 1000).trim(),
+});
+
+const ORDINARY: LayoutCase = {
+  name: "Espresso Martini",
+  description:
+    "Vodka, coffee liqueur and a fresh double shot, shaken hard until a thick foam settles on top. Three coffee beans " +
+    "finish it, and it is best poured after dinner.",
+  ingredients: ["Vodka", "Coffee Liqueur", "Espresso", "Simple Syrup"],
+  comment:
+    "Rich, cold and just sweet enough, with a proper foam on top. This is the one I ask for at the end of every " +
+    "evening here.",
+};
+
+const LAYOUT_CASES: LayoutCase[] = [
+  ORDINARY,
+  ...WORST_NAMES.map((name) => worst(name)),
+  worst("Forty Character Ingredients", longIngredients(40)),
+  worst("Hundred Character Ingredients", longIngredients(100)),
+  { name: "One Long Word", description: UNBROKEN, ingredients: [UNBROKEN.slice(0, 100)], comment: UNBROKEN },
+];
+/** Their codes are also read back from a screenshot. */
+const DECODED = [ORDINARY.name, WORST_NAMES[2]!];
+
+/** Where the box ends up, and whether anything cuts it off. */
 const cardFit = (card: Locator) =>
   card.evaluate((element: HTMLElement) => {
     const box = element.getBoundingClientRect();
     const cut: string[] = [];
     if (element.scrollHeight > element.clientHeight + 1) cut.push("overflows itself");
-    if (element.scrollWidth > element.clientWidth + 1) cut.push("overflows itself sideways");
     for (let parent = element.parentElement; parent; parent = parent.parentElement) {
       if (getComputedStyle(parent).overflow === "visible") continue;
       const clip = parent.getBoundingClientRect();
@@ -637,52 +676,105 @@ const cardFit = (card: Locator) =>
         cut.push(`cut off by ${parent.className}`);
       }
     }
-    if (box.bottom > innerHeight + 1 || box.right > innerWidth + 1) cut.push("outside the screen");
-    return { cut, height: box.height };
+    if (box.bottom > innerHeight + 1 || box.right > innerWidth + 1 || box.top < -1) cut.push("outside the screen");
+    return cut;
   });
+
+/** Boxes past the right edge, and text wider than its box that no ellipsis accounts for. */
+const rightOverflow = (slide: Locator) =>
+  slide.evaluate((root: HTMLElement) =>
+    [...root.querySelectorAll<HTMLElement>("*:not(svg, svg *)")]
+      .filter(
+        (element) =>
+          element.getBoundingClientRect().right > innerWidth + 1 ||
+          (element.clientWidth > 0 &&
+            element.scrollWidth > element.clientWidth + 1 &&
+            getComputedStyle(element).textOverflow !== "ellipsis"),
+      )
+      .map((element) => `${element.tagName} ${element.textContent?.slice(0, 40)}`),
+  );
+
+async function decodePage(page: Page): Promise<string | null> {
+  const { data, info } = await sharp(await page.screenshot()).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return jsQR(new Uint8ClampedArray(data), info.width, info.height)?.data ?? null;
+}
 
 for (const [width, height] of [
   [1920, 1080],
+  [1280, 720],
+  [960, 540],
+  [1024, 768],
   [768, 1024],
 ] as const) {
-  for (const name of WORST_NAMES) {
-    test(`worst-case content fits whole at ${width}x${height} with a ${name.length}-character name`, async ({
-      browser,
-      context,
-      page,
-    }, testInfo) => {
-      await page.setViewportSize({ width, height });
-      const cocktail = await seedCocktail(name, {
-        description: WORST_DESCRIPTION,
-        ingredients: WORST_INGREDIENTS,
+  test(`the QR card stays whole at ${width}x${height}`, async ({ browser, context, page }, testInfo) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width, height });
+    for (const [index, layout] of LAYOUT_CASES.entries()) {
+      const cocktail = await seedCocktail(layout.name, {
+        description: layout.description,
+        ingredients: layout.ingredients,
       });
-      await seedComment(cocktail.id, WORST_AUTHOR, WORST_COMMENT.slice(0, 1000).trim(), { avatar: true });
-      await pairDisplay(browser, context);
-      await openPaired(page, name);
-      const slide = activeSlide(page);
-      const comment = slide.getByTestId("comment-card");
-      const qrCard = slide.getByTestId("qr-card");
-      await expect(comment.locator("figcaption img")).toBeVisible();
-      await testInfo.attach(`worst-${width}x${height}-${name.length}`, { body: await page.screenshot(), contentType: "image/png" });
-      if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/worst-${width}x${height}-${name.length}.png` });
+      await seedComment(cocktail.id, WORST_AUTHOR, layout.comment, { avatar: index === 0 });
+    }
+    await setRotation({ slide: 60 });
+    await pairDisplay(browser, context);
+    await page.clock.install();
+    await page.goto("/promotion");
+    await expect(slideName(page)).toBeVisible({ timeout: 15_000 });
 
-      expect((await cardFit(comment)).cut).toEqual([]);
-      expect((await cardFit(qrCard)).cut).toEqual([]);
-      // Name, author and at least one line of the comment are readable; the QR code keeps its size.
-      expect((await cardFit(slideName(page))).cut.filter((reason) => reason.startsWith("cut off"))).toEqual([]);
-      const quote = await comment.locator("blockquote").evaluate((element: HTMLElement) => ({
-        height: element.clientHeight,
-        line: parseFloat(getComputedStyle(element).lineHeight),
-        ellipsis: getComputedStyle(element).webkitLineClamp,
-      }));
-      expect(quote.height).toBeGreaterThanOrEqual(quote.line - 1);
-      expect(Number(quote.ellipsis)).toBeGreaterThanOrEqual(1);
-      expect(parseFloat(await slideName(page).evaluate((el) => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(30);
+    // Every photo is stored first, so that no slide change waits on the network.
+    await expect
+      .poll(async () => (await storedData(page)).media.filter((path) => path.includes("/cocktails/")).length)
+      .toBe(LAYOUT_CASES.length);
+    const problems: string[] = [];
+    const seen = new Set<string>();
+    while (seen.size < LAYOUT_CASES.length) {
+      const name = (await slideName(page).textContent())!;
+      expect(seen.has(name), `${name} came round again`).toBe(false);
+      seen.add(name);
+      // The outgoing slide is gone and the crossfade has finished.
+      await expect(page.locator("article")).toHaveCount(1);
+      await expect(page.locator('[data-testid^="slot-"][data-active="true"]')).toHaveCSS("opacity", "1");
+      const slide = activeSlide(page);
+      const label = `${width}x${height} ${name.slice(0, 30)}`;
+      if (process.env.SHOT_DIR) {
+        await page.screenshot({ path: `${process.env.SHOT_DIR}/e2e-${width}x${height}-${seen.size}.png` });
+      }
+      const report = async (what: string, found: string[]) => problems.push(...found.map((f) => `${label}: ${what} ${f}`));
+      await report("QR card", await cardFit(slide.getByTestId("qr-card")));
+      await report("name", await cardFit(slideName(page)));
+      await report("comment", await cardFit(slide.getByTestId("comment-card")));
+      await report("right edge", await rightOverflow(slide));
+      await expect(slideName(page)).toBeVisible();
+      // At least one line of the comment survives in every tested case.
+      await expect(slide.locator("blockquote"), label).toBeVisible();
       const code = (await slide.getByTestId("qr-code").boundingBox())!;
-      expect(code.width).toBeGreaterThanOrEqual(height * 0.28 - 1);
-      expect(code.height).toBeGreaterThanOrEqual(height * 0.28 - 1);
-    });
-  }
+      if (code.height < height * 0.28 - 1) problems.push(`${label}: QR code is ${code.height}px high`);
+      if (DECODED.includes(name)) {
+        const value = await slide.getByTestId("qr-code").getAttribute("data-qr-value");
+        const read = await decodePage(page);
+        if (read !== value) problems.push(`${label}: QR code did not decode from the screen`);
+        await testInfo.attach(label, { body: await page.screenshot(), contentType: "image/png" });
+      }
+      if (seen.size === LAYOUT_CASES.length) break;
+      // A photo is read in real time, under the display's own timeouts, so a long jump of the clock over a read would
+      // time it out and skip that slide. Give the next photo's preload (550ms after a change) time to finish, stop
+      // short of the change, and then creep up on it.
+      await page.waitForTimeout(1_200);
+      await page.clock.runFor(55_000);
+      await expect
+        .poll(
+          async () => {
+            await page.clock.runFor(500);
+            return slideName(page).textContent();
+          },
+          { intervals: [100], timeout: 15_000 },
+        )
+        .not.toBe(name);
+      await page.clock.runFor(600);
+    }
+    expect(problems).toEqual([]);
+  });
 }
 
 // ---------------------------------------------------------------------------

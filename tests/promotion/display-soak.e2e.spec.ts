@@ -182,7 +182,6 @@ test.describe("T22", () => {
       const body = media.get(new URL(route.request().url()).pathname);
       return body ? route.fulfill({ status: 200, contentType: "image/webp", body }) : route.fulfill({ status: 404 });
     });
-    await instrument(page);
     await page.addInitScript(() => {
       // Lets the driver wait for a check-in to land before virtual time moves past its 10s timeout.
       const real = window.fetch.bind(window);
@@ -203,6 +202,8 @@ test.describe("T22", () => {
 
     await page.clock.install({ time: BASE_MS });
     await page.clock.pauseAt(BASE_MS + 1_000);
+    // After the clock: installing it replaces window.setInterval, and with it any counter already there.
+    await instrument(page);
     virtualNow = BASE_MS + 1_000;
     const started = Date.now();
     await page.goto("/promotion");
@@ -236,6 +237,7 @@ test.describe("T22", () => {
     let peakHeroCache = 0;
     let peakAvatarCache = 0;
     let expiredQrs = 0;
+    let codesRead = 0;
     let previous = (await sample()).name;
 
     while (transitions < 2_000 || checkIns < 960 || buckets.size < 23) {
@@ -247,6 +249,7 @@ test.describe("T22", () => {
       });
       const steady = await sample();
       for (const value of steady.qrs) {
+        codesRead += 1;
         const bucket = Number(new URL(value).searchParams.get("t")!.split(".")[0]);
         if ((bucket + 2) * BUCKET_S * 1000 <= steady.now) expiredQrs += 1;
       }
@@ -298,6 +301,7 @@ test.describe("T22", () => {
       cache: { peakHeroes: peakHeroCache, peakAvatars: peakAvatarCache, final: finalCounts },
       heapDeltaMB: Number((heapDelta / 1024 / 1024).toFixed(2)),
       setIntervalCalls: measured.setIntervalCalls,
+      codesRead,
       expiredQrs,
       pageErrors: errors.length,
       runSeconds: Math.round((Date.now() - started) / 1000),
@@ -321,6 +325,8 @@ test.describe("T22", () => {
     expect(finalCounts.avatars).toBeGreaterThan(90);
     expect(heapDelta).toBeLessThan(HEAP_LIMIT);
     expect(measured.setIntervalCalls).toBe(0);
+    // At least one code on screen for every transition, or the expiry count has checked nothing.
+    expect(codesRead).toBeGreaterThanOrEqual(transitions);
     expect(expiredQrs).toBe(0);
     expect(errors).toEqual([]);
   });
@@ -329,6 +335,8 @@ test.describe("T22", () => {
 // ---------------------------------------------------------------------------
 // T23: a next slide whose photo cannot be had
 // ---------------------------------------------------------------------------
+
+const CORRUPT_BYTES = 4_096;
 
 for (const failure of ["uncached and unreachable", "corrupt"] as const) {
   test(`T23: a next Hero Photo that is ${failure} is skipped without a broken frame`, async ({ browser, context, page }) => {
@@ -344,7 +352,7 @@ for (const failure of ["uncached and unreachable", "corrupt"] as const) {
     await page.route(`**${bravo.displayPath}`, (route) => {
       blocked += 1;
       return failure === "corrupt"
-        ? route.fulfill({ status: 200, contentType: "image/webp", body: randomBytes(4_096) })
+        ? route.fulfill({ status: 200, contentType: "image/webp", body: randomBytes(CORRUPT_BYTES) })
         : route.abort("failed");
     });
     const warnings: string[] = [];
@@ -372,7 +380,10 @@ for (const failure of ["uncached and unreachable", "corrupt"] as const) {
     expect(blocked).toBeGreaterThan(0);
     expect(warnings.join("\n")).toContain("Skipping a slide");
     // The visible hero and at most one preload: nothing left over from the failed one.
-    expect(Object.keys((await probe(page)).live).length).toBeLessThanOrEqual(2);
+    const { live } = await probe(page);
+    expect(Object.keys(live).length).toBeLessThanOrEqual(2);
+    // Two URLs could also be one visible hero and one leak of the corrupt body.
+    if (failure === "corrupt") expect(Object.values(live)).not.toContain(CORRUPT_BYTES);
     expect(errors).toEqual([]);
     expect(await audit()).toContain("/api/v1/promotion/deck");
   });

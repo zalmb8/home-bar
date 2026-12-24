@@ -209,7 +209,7 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   for (const response of traffic.promotion) {
     expect(response.headers["x-robots-tag"]).toBe("noindex, nofollow");
     expect(response.headers["x-request-id"]).toBeTruthy();
-    expect(await response.body).not.toContain("googleusercontent.com");
+    expect(await response.body).not.toMatch(/@example\.com|googleusercontent\.com/);
   }
   const display = (await context.cookies()).find((cookie) => cookie.name === "hb_display");
   expect(display?.value).toBeTruthy();

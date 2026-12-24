@@ -49,6 +49,8 @@ export function auditPromotion(context: BrowserContext) {
   });
   return async function check(): Promise<string[]> {
     const responses = await Promise.all(seen);
+    // An audit that saw nothing has checked nothing.
+    expect(responses.length, "audited promotion responses").toBeGreaterThan(0);
     for (const { path, headers, body } of responses) {
       expect(headers["x-robots-tag"], path).toBe("noindex, nofollow");
       expect(headers["x-request-id"], path).toBeTruthy();
@@ -112,10 +114,12 @@ export async function seedCocktail(
     options.description ?? null,
   ]);
   for (const [index, ingredient] of ingredients.entries()) {
-    await query(
-      `INSERT INTO canonical_ingredients (id, name, category, direct_in_stock) VALUES ($1, $2, 'other', true)`,
+    const [stored] = await query<{ id: string }>(
+      `INSERT INTO canonical_ingredients (id, name, category, direct_in_stock) VALUES ($1, $2, 'other', true)
+       ON CONFLICT (LOWER(BTRIM(name))) DO UPDATE SET direct_in_stock = true RETURNING id`,
       [ingredientIds[index], ingredient],
     );
+    ingredientIds[index] = stored!.id;
     await query(
       "INSERT INTO recipe_items (id, cocktail_id, ingredient_id, quantity, unit, is_required, display_order) VALUES ($1,$2,$3,2,'oz',true,$4)",
       [uuidv7(), id, ingredientIds[index], index],
