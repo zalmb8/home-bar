@@ -1,0 +1,609 @@
+"use client";
+
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+
+import {
+  buttonDanger,
+  buttonPrimary,
+  buttonSecondary,
+  cardClass,
+  ConfirmModal,
+  errorClass,
+  inputClass,
+  Pager,
+  useHydrated,
+} from "@/components/access/ui";
+import type { IngredientResource, StockedBottleSummary } from "@/modules/catalog/read-service";
+
+import { describe, type Failure } from "./api";
+import { clearDraft, draftKeys, listDraftKeys } from "./draft-storage";
+import { Badge, Field, Guarded, RestoredBanner, useCatalogApi, useCatalogList, useDraft, type Call } from "./shared";
+
+interface InitialPage {
+  items: IngredientResource[];
+  pagination: { limit: number; offset: number; total: number; hasMore: boolean };
+}
+
+const categoryLabel = (category: string) => category.replaceAll("_", " ");
+
+const affected = (count: number) =>
+  `Stock updated — ${count} ${count === 1 ? "cocktail" : "cocktails"} changed Makeable status.`;
+
+/** Deleting something a recipe uses: name every Cocktail in the way. */
+function ReferenceConflict({ failure, verb }: { failure: Failure; verb: string }) {
+  const { referencingCocktails = [], stockedBottleCount = 0 } = failure.details;
+  return (
+    <div role="alert" className="space-y-1 rounded-lg border border-red-500 bg-red-950 p-3 text-sm">
+      {referencingCocktails.length > 0 && (
+        <>
+          <p>Cannot delete — {verb}:</p>
+          <ul>
+            {referencingCocktails.map((cocktail) => (
+              <li key={cocktail.id}>
+                <a className="inline-flex min-h-[44px] min-w-[44px] items-center break-all underline" href="/admin/cocktails">
+                  {cocktail.name}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {stockedBottleCount > 0 && (
+        <p>
+          Cannot delete — it still has {stockedBottleCount} stocked {stockedBottleCount === 1 ? "bottle" : "bottles"}.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Problem({ failure, verb = "used by" }: { failure: Failure | null; verb?: string }) {
+  if (!failure) return null;
+  if (failure.code === "REFERENCE_CONFLICT") return <ReferenceConflict failure={failure} verb={verb} />;
+  return (
+    <p role="alert" className={errorClass}>
+      {failure.status === 401 ? "Not saved. Your draft is kept." : describe(failure)}
+    </p>
+  );
+}
+
+function StockToggle({
+  name,
+  inStock,
+  url,
+  call,
+  onDone,
+}: {
+  name: string;
+  inStock: boolean;
+  url: string;
+  call: Call;
+  onDone: (affectedCount: number) => Promise<void> | void;
+}) {
+  const hydrated = useHydrated();
+  // The requested value, shown at once and dropped again if the server refuses it.
+  const [pending, setPending] = useState<boolean | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const shown = pending ?? inStock;
+
+  async function toggle() {
+    setPending(!inStock);
+    setFailure(null);
+    const result = await call<{ affectedMakeableCocktailCount: number }>(url, "PUT", { inStock: !inStock });
+    if (result.ok) await onDone(result.data.affectedMakeableCocktailCount);
+    else setFailure(result);
+    setPending(null);
+  }
+
+  return (
+    <div className="space-y-1">
+      <button
+        type="button"
+        aria-pressed={shown}
+        aria-label={`${name}: ${shown ? "In Stock" : "Out of Stock"}`}
+        className={`${shown ? buttonPrimary : buttonSecondary} min-w-32`}
+        disabled={!hydrated || pending !== null}
+        onClick={toggle}
+      >
+        {shown ? "In Stock" : "Out of Stock"}
+      </button>
+      <Problem failure={failure} />
+    </div>
+  );
+}
+
+/** A create or edit form whose fields are kept as a draft until the save succeeds. */
+function DraftForm<T extends object>({
+  label,
+  draftKey,
+  baseline,
+  call,
+  url,
+  method,
+  body,
+  onSaved,
+  onCancel,
+  children,
+}: {
+  label: string;
+  draftKey: string;
+  baseline: T;
+  call: Call;
+  url: string;
+  method: "POST" | "PATCH";
+  body: (value: T) => object;
+  onSaved: (data: { affectedMakeableCocktailCount?: number }) => Promise<void> | void;
+  onCancel: () => void;
+  children: (value: T, set: (patch: Partial<T>) => void) => ReactNode;
+}) {
+  const draft = useDraft<T>(draftKey, baseline);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+
+  return (
+    <form
+      aria-label={label}
+      noValidate
+      className="space-y-3 rounded-lg border border-neutral-700 p-3"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        setBusy(true);
+        setFailure(null);
+        const result = await call<{ affectedMakeableCocktailCount?: number }>(url, method, body(draft.value));
+        setBusy(false);
+        if (!result.ok) return setFailure(result);
+        clearDraft(draftKey);
+        await onSaved(result.data);
+      }}
+    >
+      <p className="break-words font-medium">{label}</p>
+      <RestoredBanner restored={draft.restored} onDiscard={draft.discard} />
+      {children(draft.value, draft.set)}
+      <Problem failure={failure} />
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className={buttonPrimary} disabled={busy}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+        <button
+          type="button"
+          className={buttonSecondary}
+          disabled={busy}
+          onClick={() => {
+            clearDraft(draftKey);
+            onCancel();
+          }}
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+type IngredientForm = { name: string; category: string };
+type BottleForm = { brandName: string; inStock: boolean; note: string };
+
+function ingredientFields(categories: readonly string[]) {
+  return function Fields(value: IngredientForm, set: (patch: Partial<IngredientForm>) => void) {
+    return (
+      <>
+        <Field label="Name">
+          <input maxLength={100} className={inputClass} value={value.name} onChange={(e) => set({ name: e.target.value })} />
+        </Field>
+        <Field label="Category">
+          <select className={inputClass} value={value.category} onChange={(e) => set({ category: e.target.value })}>
+            {categories.map((category) => (
+              <option key={category} value={category}>
+                {categoryLabel(category)}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </>
+    );
+  };
+}
+
+function bottleFields(value: BottleForm, set: (patch: Partial<BottleForm>) => void) {
+  return (
+    <>
+      <Field label="Brand name">
+        <input
+          maxLength={120}
+          className={inputClass}
+          value={value.brandName}
+          onChange={(e) => set({ brandName: e.target.value })}
+        />
+      </Field>
+      <Field label="Note (optional)">
+        <input maxLength={200} className={inputClass} value={value.note} onChange={(e) => set({ note: e.target.value })} />
+      </Field>
+    </>
+  );
+}
+
+interface CardProps {
+  ingredient: IngredientResource;
+  categories: readonly string[];
+  call: Call;
+  toast: (message: string) => void;
+  /** Re-reads this ingredient after a change to it or its bottles. */
+  refresh: () => Promise<void>;
+  onDeleted: () => void;
+}
+
+function BottleRow({ bottle, ingredient, call, toast, refresh }: CardProps & { bottle: StockedBottleSummary }) {
+  const [editing, setEditing] = useState(() => listDraftKeys().includes(draftKeys.bottle(bottle.id)));
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const last = ingredient.bottleCount === 1;
+
+  async function remove() {
+    setBusy(true);
+    setFailure(null);
+    const result = await call<{ revertedToDirectOutOfStock: boolean }>(`/api/v1/bottles/${bottle.id}`, "DELETE");
+    setBusy(false);
+    setConfirming(false);
+    if (!result.ok) return setFailure(result);
+    clearDraft(draftKeys.bottle(bottle.id));
+    toast(
+      result.data.revertedToDirectOutOfStock
+        ? `Bottle deleted. ${ingredient.name} is now tracked directly and Out of Stock.`
+        : "Bottle deleted.",
+    );
+    await refresh();
+  }
+
+  return (
+    <li className="space-y-2 rounded-lg border border-neutral-800 p-3">
+      <p className="break-words font-medium">{bottle.brandName}</p>
+      {bottle.note && <p className="break-words text-sm text-neutral-400">{bottle.note}</p>}
+      <StockToggle
+        name={bottle.brandName}
+        inStock={bottle.inStock}
+        url={`/api/v1/bottles/${bottle.id}/stock`}
+        call={call}
+        onDone={async (count) => {
+          toast(affected(count));
+          await refresh();
+        }}
+      />
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          aria-label={`Edit ${bottle.brandName}`}
+          className={buttonSecondary}
+          onClick={() => setEditing(true)}
+        >
+          Edit
+        </button>
+        <button
+          type="button"
+          aria-label={`Delete ${bottle.brandName}`}
+          className={buttonDanger}
+          onClick={() => setConfirming(true)}
+        >
+          Delete
+        </button>
+      </div>
+      {editing && (
+        <DraftForm<BottleForm>
+          label={`Edit bottle ${bottle.brandName}`}
+          draftKey={draftKeys.bottle(bottle.id)}
+          baseline={{ brandName: bottle.brandName, inStock: bottle.inStock, note: bottle.note ?? "" }}
+          call={call}
+          url={`/api/v1/bottles/${bottle.id}`}
+          method="PATCH"
+          // Stock is left to the toggle, so an old draft cannot undo a later tap.
+          body={({ brandName, note }) => ({ brandName, note })}
+          onSaved={async () => {
+            setEditing(false);
+            toast("Bottle saved.");
+            await refresh();
+          }}
+          onCancel={() => setEditing(false)}
+        >
+          {bottleFields}
+        </DraftForm>
+      )}
+      <Problem failure={failure} verb="pinned by" />
+      {confirming && (
+        <ConfirmModal
+          title={`Delete ${bottle.brandName}?`}
+          confirmLabel="Delete bottle"
+          busy={busy}
+          onConfirm={remove}
+          onCancel={() => setConfirming(false)}
+        >
+          <p className="break-words">
+            {last
+              ? `Deleting the last bottle under ${ingredient.name} will revert ${ingredient.name} to direct tracking and default it to Out of Stock.`
+              : "This removes the bottle from inventory."}
+          </p>
+        </ConfirmModal>
+      )}
+    </li>
+  );
+}
+
+function IngredientCard(props: CardProps) {
+  const { ingredient, categories, call, toast, refresh, onDeleted } = props;
+  const hydrated = useHydrated();
+  // A card can be server-rendered, so stored drafts are only looked for after hydration.
+  const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const direct = ingredient.stockMode === "direct";
+
+  useEffect(() => {
+    const keys = listDraftKeys();
+    if (keys.includes(draftKeys.ingredient(ingredient.id))) setEditing(true);
+    if (keys.includes(draftKeys.newBottle(ingredient.id))) setAdding(true);
+  }, [ingredient.id]);
+
+  async function remove() {
+    setBusy(true);
+    setFailure(null);
+    const result = await call(`/api/v1/ingredients/${ingredient.id}`, "DELETE");
+    setBusy(false);
+    setConfirming(false);
+    if (!result.ok) return setFailure(result);
+    clearDraft(draftKeys.ingredient(ingredient.id));
+    clearDraft(draftKeys.newBottle(ingredient.id));
+    toast(`${ingredient.name} deleted.`);
+    onDeleted();
+  }
+
+  return (
+    <li aria-label={ingredient.name} className={cardClass}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="min-w-0 break-words font-semibold">{ingredient.name}</h2>
+        <div className="flex flex-wrap gap-1">
+          <Badge on={false}>{categoryLabel(ingredient.category)}</Badge>
+          <Badge on={false}>{direct ? "Direct" : "Bottle-Derived"}</Badge>
+        </div>
+      </div>
+      {direct ? (
+        <StockToggle
+          name={ingredient.name}
+          inStock={ingredient.inStock}
+          url={`/api/v1/ingredients/${ingredient.id}/stock`}
+          call={call}
+          onDone={async (count) => {
+            toast(affected(count));
+            await refresh();
+          }}
+        />
+      ) : (
+        <p>
+          <Badge on={ingredient.inStock}>
+            {ingredient.inStock ? "In Stock" : "Out of Stock"} — {ingredient.inStockBottleCount} of{" "}
+            {ingredient.bottleCount} {ingredient.bottleCount === 1 ? "bottle" : "bottles"}
+          </Badge>
+        </p>
+      )}
+      {!!ingredient.bottles?.length && (
+        <ul aria-label={`${ingredient.name} bottles`} className="space-y-2">
+          {ingredient.bottles.map((bottle) => (
+            <BottleRow key={bottle.id} {...props} bottle={bottle} />
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={`${buttonSecondary} w-full md:w-auto`}
+          disabled={!hydrated}
+          onClick={() => setAdding(true)}
+        >
+          + Add Stocked Bottle
+        </button>
+        <button
+          type="button"
+          aria-label={`Edit ${ingredient.name}`}
+          className={buttonSecondary}
+          disabled={!hydrated}
+          onClick={() => setEditing(true)}
+        >
+          Edit
+        </button>
+        <button
+          type="button"
+          aria-label={`Delete ${ingredient.name}`}
+          className={buttonDanger}
+          disabled={!hydrated}
+          onClick={() => setConfirming(true)}
+        >
+          Delete
+        </button>
+      </div>
+      {adding && (
+        <DraftForm<BottleForm>
+          label={`New bottle under ${ingredient.name}`}
+          draftKey={draftKeys.newBottle(ingredient.id)}
+          baseline={{ brandName: "", inStock: true, note: "" }}
+          call={call}
+          url={`/api/v1/ingredients/${ingredient.id}/bottles`}
+          method="POST"
+          body={(value) => value}
+          onSaved={async ({ affectedMakeableCocktailCount = 0 }) => {
+            setAdding(false);
+            toast(affected(affectedMakeableCocktailCount));
+            await refresh();
+          }}
+          onCancel={() => setAdding(false)}
+        >
+          {(value, set) => (
+            <>
+              {bottleFields(value, set)}
+              <button
+                type="button"
+                aria-pressed={value.inStock}
+                className={buttonSecondary}
+                onClick={() => set({ inStock: !value.inStock })}
+              >
+                {value.inStock ? "Starts In Stock" : "Starts Out of Stock"}
+              </button>
+            </>
+          )}
+        </DraftForm>
+      )}
+      {editing && (
+        <DraftForm<IngredientForm>
+          label={`Edit ingredient ${ingredient.name}`}
+          draftKey={draftKeys.ingredient(ingredient.id)}
+          baseline={{ name: ingredient.name, category: ingredient.category }}
+          call={call}
+          url={`/api/v1/ingredients/${ingredient.id}`}
+          method="PATCH"
+          body={({ name, category }) => ({ name, category })}
+          onSaved={async () => {
+            setEditing(false);
+            toast("Ingredient saved.");
+            await refresh();
+          }}
+          onCancel={() => setEditing(false)}
+        >
+          {ingredientFields(categories)}
+        </DraftForm>
+      )}
+      <Problem failure={failure} />
+      {confirming && (
+        <ConfirmModal
+          title={`Delete ${ingredient.name}?`}
+          confirmLabel="Delete ingredient"
+          busy={busy}
+          onConfirm={remove}
+          onCancel={() => setConfirming(false)}
+        >
+          <p className="break-words">This removes the ingredient from inventory.</p>
+        </ConfirmModal>
+      )}
+    </li>
+  );
+}
+
+export function InventoryManager({ initial, categories }: { initial: InitialPage; categories: readonly string[] }) {
+  const hydrated = useHydrated();
+  const { call, expired, forbidden } = useCatalogApi();
+  const list = useCatalogList<IngredientResource>("/api/v1/ingredients", { includeBottles: "true" }, initial, call);
+  const [adding, setAdding] = useState(false);
+  const [message, setMessage] = useState("");
+  const { setPage } = list;
+
+  useEffect(() => {
+    if (listDraftKeys().includes(draftKeys.newIngredient)) setAdding(true);
+  }, []);
+
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(""), 8000);
+    return () => clearTimeout(timer);
+  }, [message]);
+
+  // Replaced in place, so a card does not jump or vanish under the finger that just tapped it.
+  const refresh = useCallback(
+    async (id: string) => {
+      const result = await call<IngredientResource>(`/api/v1/ingredients/${id}`);
+      if (!result.ok) return;
+      setPage((page) => ({ ...page, items: page.items.map((item) => (item.id === id ? result.data : item)) }));
+    },
+    [call, setPage],
+  );
+
+  return (
+    <>
+      <Guarded expired={expired} forbidden={forbidden}>
+        {adding ? (
+          <DraftForm<IngredientForm>
+            label="New ingredient"
+            draftKey={draftKeys.newIngredient}
+            baseline={{ name: "", category: "spirit" }}
+            call={call}
+            url="/api/v1/ingredients"
+            method="POST"
+            body={(value) => value}
+            onSaved={() => {
+              setAdding(false);
+              setMessage("Ingredient added.");
+              list.reload();
+            }}
+            onCancel={() => setAdding(false)}
+          >
+            {ingredientFields(categories)}
+          </DraftForm>
+        ) : (
+          <button type="button" className={buttonPrimary} disabled={!hydrated} onClick={() => setAdding(true)}>
+            New Ingredient
+          </button>
+        )}
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+          <input
+            type="search"
+            aria-label="Search ingredients"
+            placeholder="Search ingredients"
+            maxLength={100}
+            className={inputClass}
+            disabled={!hydrated}
+            value={list.text}
+            onChange={(event) => list.setText(event.target.value)}
+          />
+          <select
+            aria-label="Category"
+            className={inputClass}
+            disabled={!hydrated}
+            value={list.filters.category ?? ""}
+            onChange={(event) => list.setFilter("category", event.target.value)}
+          >
+            <option value="">All categories</option>
+            {categories.map((category) => (
+              <option key={category} value={category}>
+                {categoryLabel(category)}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Stock status"
+            className={inputClass}
+            disabled={!hydrated}
+            value={list.filters.inStock ?? ""}
+            onChange={(event) => list.setFilter("inStock", event.target.value)}
+          >
+            <option value="">All</option>
+            <option value="true">In Stock</option>
+            <option value="false">Out of Stock</option>
+          </select>
+        </div>
+        {list.error && (
+          <p role="alert" className={errorClass}>
+            {list.error}
+          </p>
+        )}
+        {list.page.items.length === 0 && <p className="text-neutral-400">No ingredients found.</p>}
+        <ul aria-label="Ingredients" className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+          {list.page.items.map((ingredient) => (
+            <IngredientCard
+              key={ingredient.id}
+              ingredient={ingredient}
+              categories={categories}
+              call={call}
+              toast={setMessage}
+              refresh={() => refresh(ingredient.id)}
+              onDeleted={list.reload}
+            />
+          ))}
+        </ul>
+        <Pager page={list.page} move={list.move} />
+      </Guarded>
+      {/* Always mounted: a live region announces only changes made after it exists. */}
+      <div role="status" className="pointer-events-none fixed inset-x-4 bottom-4 z-10 flex justify-center">
+        {message && (
+          <p className="rounded-lg border border-emerald-500 bg-neutral-900 px-4 py-3 text-sm shadow-lg">{message}</p>
+        )}
+      </div>
+    </>
+  );
+}

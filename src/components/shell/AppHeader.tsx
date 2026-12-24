@@ -7,22 +7,25 @@ import { useState } from "react";
 import { apiFetch, describeFailure, isAlreadySignedOut } from "@/components/access/api";
 import { buttonSecondary, errorClass, useHydrated } from "@/components/access/ui";
 
-const cleanups = new Set<() => void>();
+const cleanups = new Set<() => unknown>();
 
 /** Runs `fn` when the Co-Host signs out. Returns a function that unregisters it. */
-export function registerDraftCleanup(fn: () => void): () => void {
+export function registerDraftCleanup(fn: () => unknown): () => void {
   cleanups.add(fn);
   return () => {
     cleanups.delete(fn);
   };
 }
 
-function clearDrafts() {
+/** Exported for tests. A callback that throws or rejects never stops the others or the sweep. */
+export function clearDrafts() {
+  const failed = () => console.warn("A draft cleanup failed during sign-out.");
   for (const cleanup of [...cleanups]) {
     try {
-      cleanup();
+      // Not awaited: sign-out must not wait on a callback that never settles.
+      void Promise.resolve(cleanup()).catch(failed);
     } catch {
-      console.warn("A draft cleanup failed during sign-out.");
+      failed();
     }
   }
   try {
@@ -35,6 +38,8 @@ function clearDrafts() {
 }
 
 const LINKS = [
+  ["/admin/cocktails", "Cocktails"],
+  ["/admin/inventory", "Inventory"],
   ["/admin/access", "Access"],
   ["/admin/displays", "Displays"],
   ["/admin/tokens", "Tokens"],
