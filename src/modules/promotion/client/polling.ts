@@ -159,6 +159,8 @@ export function createPromotionPollingController(options: PromotionPollingOption
   let watchdogTimer: unknown = null;
   let inFlight: Promise<void> | null = null;
   let requestAbort: AbortController | null = null;
+  /** Aborted by halt(), cancelling this run's background media downloads. */
+  let runAbort = new AbortController();
   /** Set by the first wipe signal and held until restart, so late duplicates are ignored. */
   let unpairing: Promise<void> | null = null;
 
@@ -208,6 +210,7 @@ export function createPromotionPollingController(options: PromotionPollingOption
     running = false;
     runId += 1;
     cancelTimers();
+    runAbort.abort();
     requestAbort?.abort();
     requestAbort = null;
     inFlight = null;
@@ -256,6 +259,8 @@ export function createPromotionPollingController(options: PromotionPollingOption
   }
 
   function schedulePoll(delayMs: number): void {
+    // A listener may have called stop() synchronously just before this.
+    if (!running) return;
     if (pollTimer !== null) timers.clearTimeout(pollTimer);
     pollTimer = timers.setTimeout(
       () => {
@@ -317,8 +322,8 @@ export function createPromotionPollingController(options: PromotionPollingOption
     requestAbort = abort;
     const timeout = timers.setTimeout(() => abort.abort(), POLL_TIMEOUT_MS);
     const headers: Record<string, string> = { Accept: "application/json" };
-    // After a backward clock jump only a 200 can re-establish how old the QR token is.
-    if (deck && etag && !anchor.backwardClockJumpDetected) headers["If-None-Match"] = etag;
+    // An expired token (or a backward clock jump) needs a 200: a 304 could not bring a new one.
+    if (deck && etag && !evaluateClockWatchdog(anchor, clock).qrExpired) headers["If-None-Match"] = etag;
 
     let outcome: CheckInOutcome;
     try {
@@ -348,7 +353,10 @@ export function createPromotionPollingController(options: PromotionPollingOption
         notify(() => options.onDeckUpdated?.(next));
         if (run !== runId) return;
         void store.syncMediaCacheForDeck(next, {
-          onAuthWipeRequired: (code) => void handleExternalStatusCode(401, code),
+          signal: runAbort.signal,
+          onAuthWipeRequired: (code) => {
+            if (run === runId) void handleExternalStatusCode(401, code);
+          },
         });
         return;
       }
@@ -356,7 +364,7 @@ export function createPromotionPollingController(options: PromotionPollingOption
         // A 304 with nothing to confirm (e.g. wiped mid-request) is not a check-in.
         if (!deck || anchor.backwardClockJumpDetected) return handleTransient(0);
         const previous = anchor.qrTokenRemainingAtCheckInMs ?? 0;
-        anchorNow(Math.max(0, previous - elapsedSinceCheckIn(anchor, clock)));
+        anchorNow(Math.floor(Math.max(0, previous - elapsedSinceCheckIn(anchor, clock))));
         completeCheckIn();
         return;
       }
@@ -388,6 +396,7 @@ export function createPromotionPollingController(options: PromotionPollingOption
     if (running) return;
     running = true;
     unpairing = null;
+    runAbort = new AbortController();
     const run = ++runId;
     status = "Unpaired";
     booting = true;

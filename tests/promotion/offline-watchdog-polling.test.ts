@@ -173,10 +173,12 @@ function harness(shared?: { idb: ReturnType<typeof fakeIndexedDB>; cache: Return
   let fallback: Reply = offline;
   const deckCalls: RequestInit[] = [];
   const mediaCalls: string[] = [];
+  const mediaSignals: AbortSignal[] = [];
   let mediaReply: Reply = webp;
   const fetchFake = (async (input: string, init: RequestInit) => {
     if (input.startsWith("/api/v1/media/")) {
       mediaCalls.push(input);
+      mediaSignals.push(init.signal!);
       return mediaReply();
     }
     deckCalls.push(init);
@@ -207,6 +209,7 @@ function harness(shared?: { idb: ReturnType<typeof fakeIndexedDB>; cache: Return
     onDeckUpdated,
     deckCalls,
     mediaCalls,
+    mediaSignals,
     reply: (...replies: Reply[]) => queue.push(...replies),
     setFallback: (reply: Reply) => (fallback = reply),
     setMediaReply: (reply: Reply) => (mediaReply = reply),
@@ -331,6 +334,64 @@ describe("T12 media ceilings, pruning and storage isolation", () => {
   });
 });
 
+describe("hung storage, stopped runs and foreign media URLs", () => {
+  it("still returns media and finishes a wipe when the Cache API never settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const hang = () => new Promise<never>(() => undefined);
+      const store = createOfflineStore({
+        indexedDB: null,
+        caches: { open: hang, delete: hang } as unknown as CacheStorage,
+        fetch: async () => webp(),
+      });
+      const blob = store.getCachedMediaBlob("/api/v1/media/cocktails/p0/display");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await blob).not.toBeNull();
+      const wiped = store.wipeDisplayCache();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(wiped).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts background media downloads on stop", async () => {
+    const h = harness();
+    h.setMediaReply(() => new Promise<Response>(() => undefined));
+    h.reply(() => ok());
+    await h.start();
+    const signal = h.mediaSignals[0];
+    expect(signal!.aborted).toBe(false);
+    h.controller.stop();
+    expect(signal!.aborted).toBe(true);
+  });
+
+  it("leaves no timer behind when a listener stops the controller", async () => {
+    const time = new FakeTime();
+    const controller = createPromotionPollingController({
+      clock: time.clock,
+      timers: time.timers,
+      fetch: async () => ok(),
+      store: createOfflineStore({ indexedDB: null, caches: null }),
+      onStateChange: () => controller.stop(),
+    });
+    await controller.start();
+    expect(time.pending.size).toBe(0);
+  });
+
+  it("never requests media from another origin", async () => {
+    const h = harness();
+    const path = "/api/v1/media/cocktails/p0/display";
+    for (const url of [`https://evil.test${path}`, `//evil.test${path}`, `/\\evil.test${path}`]) {
+      expect(await h.store.getCachedMediaBlob(url)).toBeNull();
+      const payload = deck({ avatars: 0 });
+      payload.slides[0]!.heroPhoto.displayUrl = url;
+      await h.store.syncMediaCacheForDeck(payload);
+    }
+    expect(h.mediaCalls).toEqual([]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // T13
 // ---------------------------------------------------------------------------
@@ -366,6 +427,32 @@ describe("T13 dual-clock QR watchdog", () => {
     await h.controller.evaluateNow();
     expect(h.status()).toBe("DegradedOfflineQrExpired");
     expect(h.controller.getState().qrVisible).toBe(false);
+  });
+
+  it("degrades from the 5s watchdog alone while the next poll is far off", async () => {
+    const h = harness();
+    h.reply(() => ok(deck({ ttlSeconds: 600 })));
+    await h.start();
+    h.reply(() => failure(429, "RATE_LIMITED", { "Retry-After": "3600" }));
+    await h.checkIn();
+    await h.time.advance(535_000);
+    expect(h.status()).toBe("DegradedOfflineQrValid");
+    await h.time.advance(5_000);
+    expect(h.status()).toBe("DegradedOfflineQrExpired");
+    expect(h.deckCalls).toHaveLength(2);
+  });
+
+  it("keeps the remaining lifetime an integer and drops If-None-Match once expired", async () => {
+    const h = harness();
+    h.reply(() => ok());
+    await h.start();
+    h.time.mono += 600_000.4;
+    h.reply(notModified);
+    await h.checkIn();
+    expect(h.idb.record()!.qrTokenRemainingAtCheckInMs).toBe(2_099_999);
+    h.time.mono += 2_050_000;
+    await h.checkIn();
+    expect(h.header(2)).toBeUndefined();
   });
 
   it("boots expired after a backward clock jump and re-syncs with a full 200", async () => {
@@ -675,6 +762,9 @@ describe("promotion-sw.js", () => {
       caches: cache.storage,
       URL,
       Response,
+      AbortController,
+      setTimeout,
+      clearTimeout,
       fetch: async (input: string | { url: string }) => {
         if (!online) throw new TypeError("offline");
         return network(absolute(input));
@@ -733,6 +823,38 @@ describe("promotion-sw.js", () => {
     sw.setNetwork((url) => new Response("x", { status: url.includes("b.js") ? 404 : 200 }));
     await sw.cacheShell(["/_next/static/b.js"]);
     expect(sw.cache.paths(SHELL).sort()).toEqual(["/_next/static/a.js", "/promotion"]);
+  });
+
+  it("caches assets named by the document before storing the document", async () => {
+    const sw = loadWorker();
+    const html = '<script src="/_next/static/chunks/new.js"></script><link href="/_next/static/css/a.css?v=1&amp;d=2">';
+    const stored: string[] = [];
+    const open = sw.cache.storage.open.bind(sw.cache.storage);
+    sw.cache.storage.open = async (name: string) => {
+      const cache = await open(name);
+      const put = cache.put.bind(cache);
+      cache.put = async (key, res) => {
+        stored.push(new URL(absolute(key as string)).pathname);
+        await put(key, res);
+      };
+      return cache;
+    };
+    sw.setNetwork((url) => new Response(url.endsWith("/promotion") ? html : "asset"));
+    await sw.cacheShell(["/_next/static/a.js"]);
+    expect([...stored].sort()).toEqual(
+      ["/_next/static/a.js", "/_next/static/chunks/new.js", "/_next/static/css/a.css", "/promotion"].sort(),
+    );
+    expect(stored.at(-1)).toBe("/promotion");
+
+    // A referenced asset that cannot be fetched keeps the previous shell.
+    sw.setNetwork((url) =>
+      url.endsWith("/promotion")
+        ? new Response('<script src="/_next/static/chunks/gone.js"></script>')
+        : new Response("x", { status: url.endsWith("gone.js") ? 404 : 200 }),
+    );
+    await sw.cacheShell(["/_next/static/a.js"]);
+    sw.goOffline();
+    expect(await (await sw.request("/promotion", "navigate"))!.text()).toBe(html);
   });
 
   it("removes only older shell caches on activate", async () => {

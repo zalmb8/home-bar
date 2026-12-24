@@ -86,6 +86,7 @@ const AVATAR_PATH_PREFIX = "/api/v1/media/avatars/";
 /** Bounds an IndexedDB request that never settles, so it cannot stall the display. */
 const IDB_TIMEOUT_MS = 5_000;
 const PREFETCH_TIMEOUT_MS = 30_000;
+const SAME_ORIGIN_BASE = "http://same-origin.invalid";
 
 // ---------------------------------------------------------------------------
 // Dual-clock evaluator
@@ -210,6 +211,17 @@ function mediaClass(url: string): MediaClass | null {
   return null;
 }
 
+/** Media may only be requested from this origin, by a root-relative path. */
+function isSameOriginPath(url: string): boolean {
+  if (!url.startsWith("/") || url.startsWith("//")) return false;
+  try {
+    // Also catches spellings such as "/\\host" that the URL parser reads as another origin.
+    return new URL(url, SAME_ORIGIN_BASE).origin === SAME_ORIGIN_BASE;
+  } catch {
+    return false;
+  }
+}
+
 const CEILINGS: Record<MediaClass, number> = { hero: MAX_CACHED_HERO_PHOTOS, avatar: MAX_CACHED_AVATARS };
 
 function deckMediaUrls(deck: PromotionDeckPayload): string[] {
@@ -217,12 +229,12 @@ function deckMediaUrls(deck: PromotionDeckPayload): string[] {
   const avatars = new Map<string, string>();
   for (const slide of deck.slides) {
     const hero = slide.heroPhoto?.displayUrl;
-    if (hero && mediaClass(hero) === "hero" && heroes.size < MAX_CACHED_HERO_PHOTOS) {
+    if (hero && isSameOriginPath(hero) && mediaClass(hero) === "hero" && heroes.size < MAX_CACHED_HERO_PHOTOS) {
       heroes.set(mediaPath(hero), hero);
     }
     for (const comment of slide.highRaterComments ?? []) {
       const avatar = comment.authorAvatarUrl;
-      if (avatar && mediaClass(avatar) === "avatar" && avatars.size < MAX_CACHED_AVATARS) {
+      if (avatar && isSameOriginPath(avatar) && mediaClass(avatar) === "avatar" && avatars.size < MAX_CACHED_AVATARS) {
         avatars.set(mediaPath(avatar), avatar);
       }
     }
@@ -230,11 +242,20 @@ function deckMediaUrls(deck: PromotionDeckPayload): string[] {
   return [...heroes.values(), ...avatars.values()];
 }
 
+/** Rejects if a browser storage call never settles. The call itself cannot be cancelled. */
+function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Storage operation timed out")), timeoutMs);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 /** Runs tasks one at a time so ceilings hold and a wipe is never overtaken by an older write. */
-function createQueue() {
+function createQueue(taskTimeoutMs?: number) {
   let tail: Promise<unknown> = Promise.resolve();
   return function run<T>(task: () => Promise<T>): Promise<T> {
-    const next = tail.then(task, task);
+    const start = () => (taskTimeoutMs === undefined ? task() : withTimeout(task(), taskTimeoutMs));
+    const next = tail.then(start, start);
     tail = next.catch(() => undefined);
     return next;
   };
@@ -315,7 +336,7 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
   const doFetch: typeof fetch = (input, init) => (deps.fetch ?? fetch)(input, init);
 
   const stateQueue = createQueue();
-  const mediaQueue = createQueue();
+  const mediaQueue = createQueue(IDB_TIMEOUT_MS);
   /** Bumped by every wipe; work started under an older value must not write or return data. */
   let generation = 0;
   let syncAbort: AbortController | null = null;
@@ -335,7 +356,8 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
     return mediaQueue(async () => {
       if (startedAt !== generation) return;
       const cache = await openMediaCache();
-      if (!cache) return;
+      // A task that outlived its timeout must not write after a wipe.
+      if (!cache || startedAt !== generation) return;
       try {
         const path = mediaPath(url);
         const sameClass = (await cache.keys()).filter((req) => mediaClass(req.url) === cls);
@@ -346,25 +368,37 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
           if (!retired) return;
           await cache.delete(retired);
         }
+        if (startedAt !== generation) return;
         await cache.put(url, res);
       } catch {
         // Quota or private mode: keep rotating from the network / memory.
       }
-    });
+    }).catch(() => undefined);
+  }
+
+  async function readCachedBlob(url: string): Promise<Blob | null> {
+    const cache = await openMediaCache();
+    const hit = await cache?.match(url, { ignoreVary: true });
+    return hit ? hit.blob() : null;
   }
 
   async function getCachedMediaBlob(url: string, opts: MediaFetchOptions = {}): Promise<Blob | null> {
-    const cls = mediaClass(url);
+    const cls = isSameOriginPath(url) ? mediaClass(url) : null;
     if (!cls) return null;
     const startedAt = generation;
+    const request = new AbortController();
+    const cancel = () => request.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const cache = await openMediaCache();
-      const hit = await cache?.match(url, { ignoreVary: true }).catch(() => undefined);
-      if (hit) {
-        const blob = await hit.blob();
-        return startedAt === generation ? blob : null;
-      }
-      const res = await doFetch(url, { credentials: "same-origin", signal: opts.signal });
+      // A slow or broken cache falls through to the network.
+      const hit = await withTimeout(readCachedBlob(url), IDB_TIMEOUT_MS).catch(() => null);
+      if (hit) return startedAt === generation ? hit : null;
+
+      if (opts.signal?.aborted) return null;
+      opts.signal?.addEventListener("abort", cancel);
+      // Stays armed until the body has been read.
+      timer = setTimeout(cancel, PREFETCH_TIMEOUT_MS);
+      const res = await doFetch(url, { credentials: "same-origin", signal: request.signal });
       if (res.status === 200) {
         if (!res.headers.get("Content-Type")?.toLowerCase().startsWith("image/webp")) return null;
         const copy = res.clone();
@@ -376,7 +410,8 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
       if (res.status === 401 || res.status === 403) {
         const code = await readErrorCode(res);
         if (res.status === 401 && code?.startsWith("DISPLAY_SESSION_")) {
-          opts.onAuthWipeRequired?.(code);
+          // A response from before a wipe says nothing about the current session.
+          if (startedAt === generation) opts.onAuthWipeRequired?.(code);
         } else if (res.status === 403 && code === "FORBIDDEN_SCOPE") {
           console.warn("[promotion] Non-fatal 403 FORBIDDEN_SCOPE on media; preserving display cache");
         }
@@ -384,16 +419,22 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
       return null;
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", cancel);
     }
   }
 
   /** Prunes retired media, then fills the cache with the deck's media so it is available offline. */
   async function syncMediaCacheForDeck(deck: PromotionDeckPayload, opts: MediaFetchOptions = {}): Promise<void> {
+    if (opts.signal?.aborted) return;
     syncAbort?.abort();
     const abort = new AbortController();
     syncAbort = abort;
+    const cancel = () => abort.abort();
+    opts.signal?.addEventListener("abort", cancel);
     const startedAt = generation;
-    const stale = () => abort.signal.aborted || startedAt !== generation || opts.signal?.aborted === true;
+    const stale = () => abort.signal.aborted || startedAt !== generation;
     try {
       const urls = deckMediaUrls(deck);
       const allowed = new Set(urls.map(mediaPath));
@@ -404,6 +445,7 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
         const cache = await openMediaCache();
         if (!cache) return null;
         for (const req of await cache.keys()) {
+          if (stale()) return null;
           const path = mediaPath(req.url);
           if (allowed.has(path)) present.add(path);
           else await cache.delete(req);
@@ -414,27 +456,20 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
       for (const url of urls) {
         if (stale()) return;
         if (cached.has(mediaPath(url))) continue;
-        const request = new AbortController();
-        const cancel = () => request.abort();
-        abort.signal.addEventListener("abort", cancel);
-        const timer = setTimeout(cancel, PREFETCH_TIMEOUT_MS);
         let authLost = false;
-        try {
-          await getCachedMediaBlob(url, {
-            signal: request.signal,
-            onAuthWipeRequired: (code) => {
-              authLost = true;
-              opts.onAuthWipeRequired?.(code);
-            },
-          });
-        } finally {
-          clearTimeout(timer);
-          abort.signal.removeEventListener("abort", cancel);
-        }
+        await getCachedMediaBlob(url, {
+          signal: abort.signal,
+          onAuthWipeRequired: (code) => {
+            authLost = true;
+            opts.onAuthWipeRequired?.(code);
+          },
+        });
         if (authLost) return;
       }
     } catch {
       // Media sync is best-effort; the next 200 OK retries it.
+    } finally {
+      opts.signal?.removeEventListener("abort", cancel);
     }
   }
 
@@ -464,7 +499,7 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
         } catch (error) {
           console.warn("[promotion] Could not delete the display media cache", error);
         }
-      }),
+      }).catch((error) => console.warn("[promotion] Timed out deleting the display media cache", error)),
     ]);
   }
 
