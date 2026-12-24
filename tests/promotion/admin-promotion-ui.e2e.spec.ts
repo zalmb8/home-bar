@@ -12,6 +12,7 @@ import {
 } from "../support/sessions";
 import {
   assertLayout,
+  browserStorage,
   pairDisplay,
   recordTraffic,
   resetPromotion,
@@ -140,8 +141,11 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   await assertLayout(page);
 
   await expect(page.getByText("Unsaved changes")).toBeVisible();
+  // The live region is there before the news, so that the confirmation is announced.
+  await expect(page.getByTestId("save-status")).toBeAttached();
+  await expect(page.getByTestId("save-status")).toBeEmpty();
   await saveButton(page).click();
-  await expect(saved(page)).toBeVisible();
+  await expect(page.getByTestId("save-status")).toContainText("Settings saved.");
   await expect(page.getByText("Unsaved changes")).toHaveCount(0);
   expect(Object.keys(bodies[0]!).sort()).toEqual([
     "excludedCocktailIds",
@@ -190,7 +194,19 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   expect(await page.content()).not.toContain("/enter/qr?t=");
   expect(await page.content()).not.toContain("@example.com");
   expect(traffic.problems).toEqual([]);
-  expect((await context.cookies()).some((cookie) => cookie.name === "hb_display")).toBe(true);
+
+  // VER-006 Non-Functional checks on every promotion response the page received.
+  expect(new Set(traffic.promotion.map((response) => response.path))).toEqual(
+    new Set([SETTINGS, "/api/v1/promotion/preview"]),
+  );
+  for (const response of traffic.promotion) {
+    expect(response.headers["x-robots-tag"]).toBe("noindex, nofollow");
+    expect(response.headers["x-request-id"]).toBeTruthy();
+    expect(await response.body).not.toContain("googleusercontent.com");
+  }
+  const display = (await context.cookies()).find((cookie) => cookie.name === "hb_display");
+  expect(display?.value).toBeTruthy();
+  expect(await browserStorage(page)).not.toContain(display!.value);
 });
 
 test("T25 validates without clamping and resolves 409 by reloading or overwriting", async ({ context, page }) => {
@@ -255,6 +271,8 @@ test("T25 validates without clamping and resolves 409 by reloading or overwritin
 
   await slideInput(page).fill("22");
   await choice(page, "Aperol Spritz", "Pinned").check();
+  // Unlike the order already on screen, so that only a refreshed preview can match it.
+  await page.getByRole("button", { name: "Move Aperol Spritz up" }).click();
   await changeElsewhere(context, token, 50);
   await saveButton(page).click();
   await expect(conflict).toBeVisible();
@@ -267,16 +285,48 @@ test("T25 validates without clamping and resolves 409 by reloading or overwritin
     slide: 22,
     rotate: true,
     comment: 7,
-    pinned: ["Negroni", "Aperol Spritz"],
+    pinned: ["Aperol Spritz", "Negroni"],
     excluded: [],
   });
-  await expect(slides(page)).toHaveText(["Negroni", "Aperol Spritz"]);
+  await expect(slides(page)).toHaveText(["Aperol Spritz", "Negroni"]);
 
   // The next ordinary save carries the new token, so it does not conflict.
   await slideInput(page).fill("23");
   await saveButton(page).click();
   await expect(saved(page)).toBeVisible();
   expect(await storedSettings()).toMatchObject({ slide: 23 });
+});
+
+test("retries a failed reload after a 409 as a reload", async ({ context, page }) => {
+  const { userProfileId } = await signInCoHost(context);
+  const token = await seedWriteToken(userProfileId);
+  const negroni = await seedCocktail("Negroni");
+  await seedCocktail("Aperol Spritz");
+  await open(page);
+  await slideInput(page).fill("22");
+  await changeElsewhere(context, token, 40, [negroni]);
+  await saveButton(page).click();
+  const conflict = page.getByRole("alert").filter({ hasText: "409 CONFLICT" });
+  await expect(conflict).toBeVisible();
+
+  let failures = 1;
+  await page.route(`**${SETTINGS}`, (route) =>
+    route.request().method() === "GET" && failures-- > 0 ? fail(route, 503, "SERVICE_UNAVAILABLE") : route.continue(),
+  );
+  await conflict.getByRole("button", { name: "Reload Latest Settings" }).click();
+  const loadError = page.getByRole("alert").filter({ hasText: "Could not load the settings." });
+  await expect(loadError).toBeVisible();
+  await expect(slideInput(page)).toHaveValue("22");
+  await expect(conflict).toBeVisible();
+
+  const refetched = page.waitForRequest((request) => request.url().endsWith("/api/v1/promotion/preview"));
+  await loadError.getByRole("button", { name: "Try Again" }).click();
+  await refetched;
+  await expect(conflict).toHaveCount(0);
+  await expect(loadError).toHaveCount(0);
+  await expect(slideInput(page)).toHaveValue("40");
+  await expect(pinned(page)).toHaveText(["Negroni"]);
+  await expect(slides(page)).toHaveText(["Negroni", "Aperol Spritz"]);
 });
 
 test("reorders pinned Cocktails by drag and drop", async ({ context, page }) => {
@@ -353,6 +403,29 @@ test("maps 422 fields to their controls and keeps the draft", async ({ context, 
   await expect(page.locator("#comment-seconds-error")).toHaveCount(0);
 });
 
+test("puts a late 422 on the Cocktail it was about after a reorder", async ({ context, page }) => {
+  await signInCoHost(context);
+  const doomed = await seedCocktail("Doomed Sour");
+  await seedCocktail("Negroni");
+  await open(page);
+  await choice(page, "Doomed Sour", "Pinned").check();
+  await choice(page, "Negroni", "Pinned").check();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**${SETTINGS}`, async (route) => {
+    if (route.request().method() === "PUT") await held;
+    await route.continue();
+  });
+  await query("DELETE FROM cocktails WHERE id = $1", [doomed]);
+  await saveButton(page).click();
+  await page.getByRole("button", { name: "Move Negroni up" }).click();
+  release();
+  const items = page.getByTestId("pinned-item");
+  await expect(items.filter({ hasText: "Doomed Sour" })).toContainText("No such cocktail.");
+  await expect(items.filter({ hasText: "Negroni" })).not.toContainText("No such cocktail.");
+  await expect(page.getByRole("alert").filter({ hasText: "not accepted" })).toContainText("Doomed Sour: No such cocktail.");
+});
+
 test("keeps the draft through a 503 and a network failure, then saves on retry", async ({ context, page }) => {
   await signInCoHost(context);
   await seedCocktail("Negroni");
@@ -396,6 +469,17 @@ test("offers sign-in when the Co-Host session expires, keeping the draft", async
   await assertLayout(page);
 });
 
+test("offers sign-in when a preview refresh is judged as the paired display", async ({ context, page }) => {
+  await signInCoHost(context);
+  await pairDisplay(context, "Kitchen tablet");
+  await open(page);
+  await query("UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 minute'");
+  const response = page.waitForResponse((r) => r.url().endsWith("/api/v1/promotion/preview"));
+  await page.getByRole("button", { name: "Refresh Preview" }).click();
+  expect((await (await response).json()).error.code).toBe("FORBIDDEN_SCOPE");
+  await expect(page.getByRole("link", { name: "Sign in again" })).toBeVisible();
+});
+
 test("previews the standby screen when no slide is eligible", async ({ context, page }) => {
   await signInCoHost(context);
   await open(page);
@@ -413,13 +497,26 @@ test("loads more than 100 Cocktails, and never shows a partial list as whole", a
     await seedCocktail(`Drink ${String(index).padStart(3, "0")}`, { photo: false });
   }
   let broken = true;
-  await page.route("**/api/v1/cocktails?*", (route) =>
-    broken && route.request().url().includes("offset=100") ? fail(route, 503, "SERVICE_UNAVAILABLE") : route.continue(),
-  );
+  let shrunk = false;
+  await page.route("**/api/v1/cocktails?*", async (route) => {
+    const second = route.request().url().includes("offset=100");
+    if (second && broken) return fail(route, 503, "SERVICE_UNAVAILABLE");
+    if (!second || !shrunk) return route.continue();
+    // As if one Cocktail had been deleted after the first page was read.
+    const response = await route.fetch();
+    const body = await response.json();
+    body.pagination.total -= 1;
+    await route.fulfill({ response, json: body });
+  });
   await open(page);
   await expect(page.getByText("Could not load the whole cocktail list.")).toBeVisible();
   await expect(page.getByTestId("override-row")).toHaveCount(0);
   broken = false;
+  shrunk = true;
+  await page.getByRole("button", { name: "Retry cocktail list" }).click();
+  await expect(page.getByText("The cocktail list changed while it was loading.")).toBeVisible();
+  await expect(page.getByTestId("override-row")).toHaveCount(0);
+  shrunk = false;
   await page.getByRole("button", { name: "Retry cocktail list" }).click();
   await expect(page.getByTestId("override-row")).toHaveCount(105);
   await page.getByLabel("Search cocktails").fill("drink 104");

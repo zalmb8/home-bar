@@ -23,6 +23,7 @@ import {
   type Override,
   type Range,
 } from "./admin-draft";
+import { signedOut } from "./admin-session";
 import { PromotionDeckPreview } from "./PromotionDeckPreview";
 
 const SETTINGS = "/api/v1/promotion/settings";
@@ -40,14 +41,20 @@ const REASONS: Record<IneligiblePinnedCocktail["reasons"][number], string> = {
   NO_HERO_PHOTO: "No Hero Photo",
 };
 
-/** A 401, or a 403 because another credential in this browser was judged instead. */
-const signedOut = ({ status, code }: Failure) =>
-  status === 401 || code === "FORBIDDEN_COHOST_REQUIRED" || code === "FORBIDDEN_SCOPE";
-
 interface Saved {
   draft: Draft;
   updatedAt: string;
   ineligible: IneligiblePinnedCocktail[];
+}
+
+const cocktailKey = (id: string) => `cocktail:${id}`;
+
+/** A list error is numbered by position in the body sent, so it is re-keyed to the Cocktail at that position. */
+function errorKey(field: string, submitted: Draft): string {
+  const [list, index] = field.split(".");
+  const ids = list === "pinnedCocktailIds" ? submitted.pinned : list === "excludedCocktailIds" ? submitted.excluded : null;
+  const id = ids?.[Number(index)];
+  return id ? cocktailKey(id) : field;
 }
 
 const savedOf = (settings: PromotionSettings): Saved => ({
@@ -111,14 +118,18 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
   }, [readSettings, readCatalog]);
 
   function edit(change: (current: Draft) => Draft, field?: string) {
+    if (!draft) return;
+    const next = change(draft);
     setDraft((current) => current && change(current));
     setNotice(null);
-    // Server messages name positions in the body sent, so any edit of the lists outdates them.
-    setFieldErrors((current) =>
-      Object.fromEntries(
-        Object.entries(current).filter(([name]) => (field ? name !== field : name.startsWith("rotationSettings."))),
-      ),
-    );
+    // A Cocktail's error lasts until its override changes; an error about a whole list, until any list edit.
+    const outdated = (key: string) => {
+      if (field) return key === field;
+      if (key.startsWith("rotationSettings.")) return false;
+      const id = key.startsWith("cocktail:") ? key.slice("cocktail:".length) : null;
+      return id === null || overrideOf(draft, id) !== overrideOf(next, id);
+    };
+    setFieldErrors((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !outdated(key))));
   }
 
   async function save(overwrite = false) {
@@ -136,6 +147,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
     if (result.ok) {
       const next = savedOf(result.data);
       setSaved(next);
+      setLoadError(null);
       // Edits made while the save was in flight stay, and show as unsaved.
       setDraft((current) => (current === submitted ? next.draft : current));
       setConflictAt(null);
@@ -149,7 +161,9 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
       return setConflictAt(details.currentUpdatedAt ?? "");
     }
     if (result.status === 422 && result.details.fields?.length) {
-      setFieldErrors(Object.fromEntries(result.details.fields.map(({ field, message }) => [field, message])));
+      setFieldErrors(
+        Object.fromEntries(result.details.fields.map(({ field, message }) => [errorKey(field, submitted), message])),
+      );
       return setSaveError("Some settings were not accepted. Your edits are kept.");
     }
     setSaveError(`Not saved. ${onFailure(result)} Your edits are kept.`);
@@ -198,7 +212,13 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
           {loadError && (
             <div role="alert" className={`${panel} border-red-500`}>
               <p className={errorClass}>Could not load the settings. {loadError}</p>
-              <button type="button" className={buttonSecondary} onClick={() => void readSettings()}>
+              <button
+                type="button"
+                className={buttonSecondary}
+                disabled={busy !== null}
+                // With a draft on screen this is a reload: form locked, banners cleared, preview refetched.
+                onClick={() => void (saved ? reload() : readSettings())}
+              >
                 Try Again
               </button>
             </div>
@@ -305,9 +325,9 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
               {saveError && (
                 <div role="alert" className={`${panel} border-red-500`}>
                   <p className={errorClass}>{saveError}</p>
-                  {Object.entries(fieldErrors).map(([field, message]) => (
-                    <p key={field} className={`${errorClass} wrap-anywhere`}>
-                      {describeField(field, draft, catalog)}: {message}
+                  {Object.entries(fieldErrors).map(([key, message]) => (
+                    <p key={key} className={`${errorClass} wrap-anywhere`}>
+                      {describeField(key, catalog)}: {message}
                     </p>
                   ))}
                   <button type="button" className={buttonSecondary} disabled={busy !== null || invalid} onClick={() => void save()}>
@@ -315,18 +335,19 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                   </button>
                 </div>
               )}
-              <div className="flex flex-wrap items-center gap-3">
-                <button type="submit" className={buttonPrimary} disabled={!hydrated || busy !== null || invalid}>
-                  {busy === "save" ? "Saving…" : "Save Promotion Settings"}
-                </button>
-                {dirty && <span className="text-sm text-amber-300">Unsaved changes</span>}
-                {invalid && <span className={errorClass}>Fix the rotation errors above to save.</span>}
+              <div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="submit" className={buttonPrimary} disabled={!hydrated || busy !== null || invalid}>
+                    {busy === "save" ? "Saving…" : "Save Promotion Settings"}
+                  </button>
+                  {dirty && <span className="text-sm text-amber-300">Unsaved changes</span>}
+                  {invalid && <span className={errorClass}>Fix the rotation errors above to save.</span>}
+                </div>
+                {/* Always mounted, and empty until there is news, so that screen readers announce it. */}
+                <div role="status" data-testid="save-status">
+                  {notice && <p className={`${panel} mt-4 border-emerald-500 text-emerald-300`}>{notice}</p>}
+                </div>
               </div>
-              {notice && (
-                <p role="status" className={`${panel} border-emerald-500 text-emerald-300`}>
-                  {notice}
-                </p>
-              )}
             </form>
           )}
         </div>
@@ -341,23 +362,17 @@ const nameOf = (id: string, catalog: CocktailCard[] | null, ineligible: Ineligib
   ineligible.find((item) => item.cocktailId === id)?.name ??
   "Unnamed cocktail";
 
-/** `pinnedCocktailIds.2` as the Cocktail it points at. */
-function describeField(field: string, draft: Draft, catalog: CocktailCard[] | null): string {
-  const [list, index] = field.split(".");
-  const ids = list === "pinnedCocktailIds" ? draft.pinned : list === "excludedCocktailIds" ? draft.excluded : null;
-  const id = ids?.[Number(index)];
-  if (id) return nameOf(id, catalog);
+/** An error key as the Cocktail or control it is about. */
+function describeField(key: string, catalog: CocktailCard[] | null): string {
+  if (key.startsWith("cocktail:")) return nameOf(key.slice("cocktail:".length), catalog);
   const labels: Record<string, string> = {
     "rotationSettings.slideDurationSeconds": "Slide Duration",
     "rotationSettings.commentRotationSeconds": "Comment Rotation Interval",
     pinnedCocktailIds: "Pinned cocktails",
     excludedCocktailIds: "Excluded cocktails",
   };
-  return labels[field] ?? field;
+  return labels[key] ?? key;
 }
-
-const errorFor = (fieldErrors: Record<string, string>, list: string, ids: string[], id: string) =>
-  ids.includes(id) ? fieldErrors[`${list}.${ids.indexOf(id)}`] : undefined;
 
 function Seconds({
   id,
@@ -486,7 +501,7 @@ function PinnedOrder({
         <ol aria-label="Pinned cocktails" className="space-y-2">
           {draft.pinned.map((id, index) => {
             const name = nameOf(id, catalog, saved.ineligible);
-            const error = errorFor(fieldErrors, "pinnedCocktailIds", draft.pinned, id);
+            const error = fieldErrors[cocktailKey(id)];
             return (
               <li
                 key={id}
@@ -620,9 +635,7 @@ function Overrides({
           <ul aria-label="Cocktail overrides" className="divide-y divide-neutral-800">
             {shown.map((item) => {
               const value = overrideOf(draft, item.id);
-              const error =
-                errorFor(fieldErrors, "pinnedCocktailIds", draft.pinned, item.id) ??
-                errorFor(fieldErrors, "excludedCocktailIds", draft.excluded, item.id);
+              const error = fieldErrors[cocktailKey(item.id)];
               return (
                 <li key={item.id} data-testid="override-row" className="space-y-2 py-3">
                   <div className="flex items-center gap-3">

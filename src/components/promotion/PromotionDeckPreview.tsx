@@ -8,6 +8,8 @@ import { describe, request } from "@/components/catalog/admin/api";
 import { ReviewerAvatar } from "@/components/reviews/ReviewerAvatar";
 import type { getDeckPreview } from "@/modules/promotion/deck-service";
 
+import { signedOut } from "./admin-session";
+
 type Preview = Awaited<ReturnType<typeof getDeckPreview>>;
 type Slide = Preview["slides"][number];
 
@@ -82,9 +84,9 @@ export function PromotionDeckPreview({ version, onSignedOut }: { version: number
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<string | null>(null);
   const key = `${version}.${refresh}`;
-  const signedOut = useRef(onSignedOut);
+  const notifySignedOut = useRef(onSignedOut);
   useEffect(() => {
-    signedOut.current = onSignedOut;
+    notifySignedOut.current = onSignedOut;
   });
 
   useEffect(() => {
@@ -93,7 +95,7 @@ export function PromotionDeckPreview({ version, onSignedOut }: { version: number
       if (stale) return;
       setLoaded(key);
       if (!result.ok) {
-        if (result.status === 401 || result.code === "FORBIDDEN_COHOST_REQUIRED") signedOut.current();
+        if (signedOut(result)) notifySignedOut.current();
         return setError(describe(result));
       }
       const { data } = result;

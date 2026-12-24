@@ -124,6 +124,13 @@ export function recordTraffic(page: Page) {
   const urls: string[] = [];
   const bodies: Promise<string>[] = [];
   const problems: string[] = [];
+  const promotion: { path: string; headers: Record<string, string>; body: Promise<string> }[] = [];
+  page.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+    if (path.startsWith("/api/v1/promotion/")) {
+      promotion.push({ path, headers: response.headers(), body: response.text().catch(() => "") });
+    }
+  });
   page.on("request", (request) => urls.push(request.url()));
   page.on("response", (response) => {
     if (/json|html|text|javascript|x-component/.test(response.headers()["content-type"] ?? "")) {
@@ -135,7 +142,32 @@ export function recordTraffic(page: Page) {
     problems.push(`dialog: ${dialog.message()}`);
     void dialog.dismiss();
   });
-  return { urls, bodies, problems };
+  return { urls, bodies, problems, promotion };
+}
+
+/** Everything the page keeps in localStorage, sessionStorage, IndexedDB and Cache API, as one string. */
+export function browserStorage(page: Page) {
+  return page.evaluate(async () => {
+    const kept: unknown[] = [Object.entries(localStorage), Object.entries(sessionStorage)];
+    const done = <T>(request: IDBRequest<T>) =>
+      new Promise<T>((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    for (const { name } of await indexedDB.databases()) {
+      const database = await done(indexedDB.open(name!));
+      for (const store of database.objectStoreNames) {
+        const records = database.transaction(store).objectStore(store);
+        kept.push(await done(records.getAllKeys()), await done(records.getAll()));
+      }
+      database.close();
+    }
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const request of await cache.keys()) kept.push(request.url, await (await cache.match(request))!.text());
+    }
+    return JSON.stringify(kept);
+  });
 }
 
 /** No horizontal overflow, and every visible control is a 44px touch target. */
