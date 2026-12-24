@@ -6,11 +6,12 @@ import { AuthErrorNotice } from "@/components/catalog/AuthErrorNotice";
 import { CatalogHeader } from "@/components/catalog/CatalogHeader";
 import { formatRating, missingNames } from "@/components/catalog/CocktailCard";
 import { CocktailPhotoGallery } from "@/components/catalog/CocktailPhotoGallery";
-import { CocktailReviewsSlot } from "@/components/catalog/CocktailReviewsSlot";
 import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
 import { noticeClass, secondaryLink, stockLabel, stockPill, tagPill, textLink } from "@/components/catalog/styles";
 import type { CocktailDetail } from "@/components/catalog/types";
+import { CocktailReviewsSection } from "@/components/reviews/CocktailReviewsSection";
 import { getCocktailDetail } from "@/modules/catalog/read-service";
+import { listVisibleReviews } from "@/modules/reviews/projections";
 
 export const dynamic = "force-dynamic";
 
@@ -72,6 +73,14 @@ export default async function CocktailDetailPage({
     getCocktailDetail(cocktailId, { includeTotalReviewCount: false }),
   );
   if (!cocktail) redirect("/?notice=cocktail_unavailable");
+  const reviewsPage = await readCatalog(auth.requestId, () =>
+    listVisibleReviews(cocktail.id, {
+      limit: 50,
+      offset: 0,
+      sort: "-updatedAt",
+      viewerUserId: auth.userProfileId ?? null,
+    }),
+  );
 
   const query = await searchParams;
   const search = toURLSearchParams(query);
@@ -137,7 +146,11 @@ export default async function CocktailDetailPage({
             {cocktail.preparationNotes && <p className="text-sm text-neutral-400">{cocktail.preparationNotes}</p>}
           </section>
         </div>
-        <CocktailReviewsSlot />
+        <CocktailReviewsSection
+          key={cocktail.id}
+          initialReviewsPage={reviewsPage}
+          viewerMode={auth.principalType === "GUEST_PASS" ? "guest_pass" : "authenticated"}
+        />
       </main>
     </>
   );

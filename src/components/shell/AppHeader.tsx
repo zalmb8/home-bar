@@ -40,6 +40,7 @@ export function clearDrafts() {
 const LINKS = [
   ["/admin/cocktails", "Cocktails"],
   ["/admin/inventory", "Inventory"],
+  ["/admin/moderation", "Moderation"],
   ["/admin/access", "Access"],
   ["/admin/displays", "Displays"],
   ["/admin/tokens", "Tokens"],
