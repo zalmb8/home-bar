@@ -654,7 +654,7 @@ describe("client abort", () => {
 });
 
 describe("OpenAPI single-owner boundary", () => {
-  it("registers both media routes and no cocktail photo management routes", () => {
+  it("registers both media routes and one set of cocktail photo management routes", () => {
     const paths = buildOpenApiDocument().paths!;
     for (const route of [
       "/api/v1/media/cocktails/{photoId}/{variant}",
@@ -665,6 +665,12 @@ describe("OpenAPI single-owner boundary", () => {
       expect(operation.responses!["200"]).toHaveProperty(["content", "image/webp"]);
       expect(operation.security).toHaveLength(4);
     }
-    expect(Object.keys(paths).filter((p) => p.startsWith("/api/v1/cocktails/{cocktailId}/photos"))).toEqual([]);
+    const photoPaths = Object.keys(paths).filter((p) => /\/photos(\/|$)/.test(p) && !p.startsWith("/api/v1/media/"));
+    expect(photoPaths.sort()).toEqual([
+      "/api/v1/cocktails/{cocktailId}/photos",
+      "/api/v1/cocktails/{cocktailId}/photos/order",
+      "/api/v1/cocktails/{cocktailId}/photos/{photoId}",
+    ]);
+    expect(photoPaths.flatMap((p) => Object.keys(paths[p]!)).sort()).toEqual(["delete", "patch", "post", "put"]);
   });
 });

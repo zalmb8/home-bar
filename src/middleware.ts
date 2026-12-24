@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-export const config = { matcher: ["/(.*)"] };
+// The photo upload path is left out: Next buffers and truncates the body of every matched request at
+// 10 MiB before the route runs. Its handler applies these headers itself (`handleUploadPhoto`).
+export const config = { matcher: ["/((?!api/v1/cocktails/[^/]+/photos/?$).*)"] };
 
 export function middleware(request: NextRequest) {
   // Always server-generated: a client-supplied X-Request-Id is overwritten.
