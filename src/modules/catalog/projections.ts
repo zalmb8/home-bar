@@ -193,6 +193,21 @@ export async function getCocktailSummaries(
   return new Map(rows.map((row) => [row.id, row]));
 }
 
+/**
+ * Holds each existing cocktail against deletion until the caller's transaction ends, which is the lock
+ * a foreign key to it takes. Ids are locked in ascending order.
+ */
+export async function lockCocktailsForKeyShare(cocktailIds: string[], tx: DbExecutor): Promise<void> {
+  const ids = [...new Set(cocktailIds)].filter(isUuid);
+  if (ids.length === 0) return;
+  await tx
+    .select({ id: cocktails.id })
+    .from(cocktails)
+    .where(sql`${cocktails.id} = ANY(${sql.param(ids)}::uuid[])`)
+    .orderBy(asc(cocktails.id))
+    .for("key share");
+}
+
 /** One statement, so stock, hero photo and ingredients all come from the same snapshot. */
 export async function listMakeableCocktailsWithHeroAndKeyIngredients(
   opts: { includeCocktailIds?: string[] } = {},
