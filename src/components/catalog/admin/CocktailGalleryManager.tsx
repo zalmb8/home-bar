@@ -6,7 +6,7 @@ import { buttonDanger, buttonSecondary, cardClass, errorClass, inputClass } from
 import type { CocktailDetail } from "@/modules/catalog/read-service";
 
 import { describe, type Failure } from "./api";
-import { Badge, type Call } from "./shared";
+import { Badge, isSignedOut, type Call } from "./shared";
 
 type Photo = CocktailDetail["photos"][number];
 
@@ -69,6 +69,8 @@ export function CocktailGalleryManager({
         // Only refusals: after a lost response the photo may be stored, and sending it again would duplicate it.
         const retry = result.status === 429 || result.status === 503 ? file : undefined;
         setProblems((list) => [...list, { id: nextProblem++, message: uploadMessage(file, result), retry }]);
+        // The remaining files would be refused too, after being sent in full.
+        if (isSignedOut(result) || result.code === "FORBIDDEN_COHOST_REQUIRED") break;
       }
     }
     setBusy(false);

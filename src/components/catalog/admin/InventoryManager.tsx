@@ -17,7 +17,17 @@ import type { IngredientResource, StockedBottleSummary } from "@/modules/catalog
 
 import { describe, type Failure } from "./api";
 import { clearDraft, draftKeys, listDraftKeys } from "./draft-storage";
-import { Badge, Field, Guarded, RestoredBanner, useCatalogApi, useCatalogList, useDraft, type Call } from "./shared";
+import {
+  Badge,
+  Field,
+  Guarded,
+  isSignedOut,
+  RestoredBanner,
+  useCatalogApi,
+  useCatalogList,
+  useDraft,
+  type Call,
+} from "./shared";
 
 interface InitialPage {
   items: IngredientResource[];
@@ -57,17 +67,57 @@ function ReferenceConflict({ failure, verb }: { failure: Failure; verb: string }
   );
 }
 
-function Problem({ failure, verb = "used by" }: { failure: Failure | null; verb?: string }) {
+function Problem({
+  failure,
+  verb = "used by",
+  draft = false,
+}: {
+  failure: Failure | null;
+  verb?: string;
+  /** The failed action was a form whose fields are stored. */
+  draft?: boolean;
+}) {
   if (!failure) return null;
   if (failure.code === "REFERENCE_CONFLICT") return <ReferenceConflict failure={failure} verb={verb} />;
   return (
     <p role="alert" className={errorClass}>
-      {failure.status === 401 ? "Not saved. Your draft is kept." : describe(failure)}
+      {isSignedOut(failure) ? `Not saved. ${draft ? "Your draft is kept." : "Sign in again."}` : describe(failure)}
     </p>
   );
 }
 
-function StockToggle({
+interface StockResponse {
+  affectedMakeableCocktailCount: number;
+}
+type BottleResponse = StockResponse & { bottle: StockedBottleSummary };
+
+type Apply = (change: (current: IngredientResource) => IngredientResource) => void;
+
+/**
+ * The parent's stock is derived from its bottles here rather than taken from the response, so sibling
+ * changes that answer out of order cannot overwrite each other.
+ */
+function withBottles(ingredient: IngredientResource, bottles: StockedBottleSummary[]): IngredientResource {
+  const inStockBottleCount = bottles.filter((bottle) => bottle.inStock).length;
+  return {
+    ...ingredient,
+    bottles,
+    bottleCount: bottles.length,
+    inStockBottleCount,
+    stockMode: bottles.length > 0 ? "bottle_derived" : "direct",
+    // Gaining a first bottle or losing the last one clears the direct flag (DOM-004).
+    directInStock: false,
+    inStock: inStockBottleCount > 0,
+  };
+}
+
+const changeBottle = (id: string, patch: Partial<StockedBottleSummary>) => (ingredient: IngredientResource) =>
+  withBottles(
+    ingredient,
+    (ingredient.bottles ?? []).map((bottle) => (bottle.id === id ? { ...bottle, ...patch } : bottle)),
+  );
+
+function StockToggle<T extends StockResponse>({
   name,
   inStock,
   url,
@@ -78,7 +128,7 @@ function StockToggle({
   inStock: boolean;
   url: string;
   call: Call;
-  onDone: (affectedCount: number) => Promise<void> | void;
+  onDone: (data: T) => void;
 }) {
   const hydrated = useHydrated();
   // The requested value, shown at once and dropped again if the server refuses it.
@@ -89,8 +139,8 @@ function StockToggle({
   async function toggle() {
     setPending(!inStock);
     setFailure(null);
-    const result = await call<{ affectedMakeableCocktailCount: number }>(url, "PUT", { inStock: !inStock });
-    if (result.ok) await onDone(result.data.affectedMakeableCocktailCount);
+    const result = await call<T>(url, "PUT", { inStock: !inStock });
+    if (result.ok) onDone(result.data);
     else setFailure(result);
     setPending(null);
   }
@@ -113,7 +163,7 @@ function StockToggle({
 }
 
 /** A create or edit form whose fields are kept as a draft until the save succeeds. */
-function DraftForm<T extends object>({
+function DraftForm<T extends object, R = unknown>({
   label,
   draftKey,
   baseline,
@@ -132,7 +182,7 @@ function DraftForm<T extends object>({
   url: string;
   method: "POST" | "PATCH";
   body: (value: T) => object;
-  onSaved: (data: { affectedMakeableCocktailCount?: number }) => Promise<void> | void;
+  onSaved: (data: R) => void;
   onCancel: () => void;
   children: (value: T, set: (patch: Partial<T>) => void) => ReactNode;
 }) {
@@ -149,17 +199,17 @@ function DraftForm<T extends object>({
         event.preventDefault();
         setBusy(true);
         setFailure(null);
-        const result = await call<{ affectedMakeableCocktailCount?: number }>(url, method, body(draft.value));
+        const result = await call<R>(url, method, body(draft.value));
         setBusy(false);
         if (!result.ok) return setFailure(result);
         clearDraft(draftKey);
-        await onSaved(result.data);
+        onSaved(result.data);
       }}
     >
       <p className="break-words font-medium">{label}</p>
       <RestoredBanner restored={draft.restored} onDiscard={draft.discard} />
       {children(draft.value, draft.set)}
-      <Problem failure={failure} />
+      <Problem failure={failure} draft />
       <div className="flex flex-wrap gap-2">
         <button type="submit" className={buttonPrimary} disabled={busy}>
           {busy ? "Saving…" : "Save"}
@@ -227,17 +277,22 @@ interface CardProps {
   categories: readonly string[];
   call: Call;
   toast: (message: string) => void;
-  /** Re-reads this ingredient after a change to it or its bottles. */
-  refresh: () => Promise<void>;
+  /** Writes a confirmed change into this ingredient's card. */
+  apply: Apply;
   onDeleted: () => void;
 }
 
-function BottleRow({ bottle, ingredient, call, toast, refresh }: CardProps & { bottle: StockedBottleSummary }) {
-  const [editing, setEditing] = useState(() => listDraftKeys().includes(draftKeys.bottle(bottle.id)));
+function BottleRow({ bottle, ingredient, call, toast, apply }: CardProps & { bottle: StockedBottleSummary }) {
+  // Server-rendered like its card, so the stored draft is looked for after hydration.
+  const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const last = ingredient.bottleCount === 1;
+
+  useEffect(() => {
+    if (listDraftKeys().includes(draftKeys.bottle(bottle.id))) setEditing(true);
+  }, [bottle.id]);
 
   async function remove() {
     setBusy(true);
@@ -252,21 +307,26 @@ function BottleRow({ bottle, ingredient, call, toast, refresh }: CardProps & { b
         ? `Bottle deleted. ${ingredient.name} is now tracked directly and Out of Stock.`
         : "Bottle deleted.",
     );
-    await refresh();
+    apply((current) =>
+      withBottles(
+        current,
+        (current.bottles ?? []).filter((other) => other.id !== bottle.id),
+      ),
+    );
   }
 
   return (
     <li className="space-y-2 rounded-lg border border-neutral-800 p-3">
       <p className="break-words font-medium">{bottle.brandName}</p>
       {bottle.note && <p className="break-words text-sm text-neutral-400">{bottle.note}</p>}
-      <StockToggle
+      <StockToggle<BottleResponse>
         name={bottle.brandName}
         inStock={bottle.inStock}
         url={`/api/v1/bottles/${bottle.id}/stock`}
         call={call}
-        onDone={async (count) => {
-          toast(affected(count));
-          await refresh();
+        onDone={(data) => {
+          apply(changeBottle(bottle.id, { inStock: data.bottle.inStock }));
+          toast(affected(data.affectedMakeableCocktailCount));
         }}
       />
       <div className="flex flex-wrap gap-2">
@@ -288,7 +348,7 @@ function BottleRow({ bottle, ingredient, call, toast, refresh }: CardProps & { b
         </button>
       </div>
       {editing && (
-        <DraftForm<BottleForm>
+        <DraftForm<BottleForm, BottleResponse>
           label={`Edit bottle ${bottle.brandName}`}
           draftKey={draftKeys.bottle(bottle.id)}
           baseline={{ brandName: bottle.brandName, inStock: bottle.inStock, note: bottle.note ?? "" }}
@@ -297,10 +357,10 @@ function BottleRow({ bottle, ingredient, call, toast, refresh }: CardProps & { b
           method="PATCH"
           // Stock is left to the toggle, so an old draft cannot undo a later tap.
           body={({ brandName, note }) => ({ brandName, note })}
-          onSaved={async () => {
+          onSaved={(data) => {
             setEditing(false);
+            apply(changeBottle(bottle.id, { brandName: data.bottle.brandName, note: data.bottle.note }));
             toast("Bottle saved.");
-            await refresh();
           }}
           onCancel={() => setEditing(false)}
         >
@@ -328,7 +388,7 @@ function BottleRow({ bottle, ingredient, call, toast, refresh }: CardProps & { b
 }
 
 function IngredientCard(props: CardProps) {
-  const { ingredient, categories, call, toast, refresh, onDeleted } = props;
+  const { ingredient, categories, call, toast, apply, onDeleted } = props;
   const hydrated = useHydrated();
   // A card can be server-rendered, so stored drafts are only looked for after hydration.
   const [editing, setEditing] = useState(false);
@@ -367,14 +427,14 @@ function IngredientCard(props: CardProps) {
         </div>
       </div>
       {direct ? (
-        <StockToggle
+        <StockToggle<StockResponse & IngredientResource>
           name={ingredient.name}
           inStock={ingredient.inStock}
           url={`/api/v1/ingredients/${ingredient.id}/stock`}
           call={call}
-          onDone={async (count) => {
-            toast(affected(count));
-            await refresh();
+          onDone={({ inStock, directInStock, affectedMakeableCocktailCount }) => {
+            apply((current) => ({ ...current, inStock, directInStock }));
+            toast(affected(affectedMakeableCocktailCount));
           }}
         />
       ) : (
@@ -421,7 +481,7 @@ function IngredientCard(props: CardProps) {
         </button>
       </div>
       {adding && (
-        <DraftForm<BottleForm>
+        <DraftForm<BottleForm, BottleResponse>
           label={`New bottle under ${ingredient.name}`}
           draftKey={draftKeys.newBottle(ingredient.id)}
           baseline={{ brandName: "", inStock: true, note: "" }}
@@ -429,10 +489,15 @@ function IngredientCard(props: CardProps) {
           url={`/api/v1/ingredients/${ingredient.id}/bottles`}
           method="POST"
           body={(value) => value}
-          onSaved={async ({ affectedMakeableCocktailCount = 0 }) => {
+          onSaved={({ bottle, affectedMakeableCocktailCount }) => {
             setAdding(false);
+            apply((current) =>
+              withBottles(
+                current,
+                [...(current.bottles ?? []), bottle].sort((a, b) => a.brandName.localeCompare(b.brandName)),
+              ),
+            );
             toast(affected(affectedMakeableCocktailCount));
-            await refresh();
           }}
           onCancel={() => setAdding(false)}
         >
@@ -452,7 +517,7 @@ function IngredientCard(props: CardProps) {
         </DraftForm>
       )}
       {editing && (
-        <DraftForm<IngredientForm>
+        <DraftForm<IngredientForm, IngredientResource>
           label={`Edit ingredient ${ingredient.name}`}
           draftKey={draftKeys.ingredient(ingredient.id)}
           baseline={{ name: ingredient.name, category: ingredient.category }}
@@ -460,10 +525,10 @@ function IngredientCard(props: CardProps) {
           url={`/api/v1/ingredients/${ingredient.id}`}
           method="PATCH"
           body={({ name, category }) => ({ name, category })}
-          onSaved={async () => {
+          onSaved={({ name, category }) => {
             setEditing(false);
+            apply((current) => ({ ...current, name, category }));
             toast("Ingredient saved.");
-            await refresh();
           }}
           onCancel={() => setEditing(false)}
         >
@@ -504,14 +569,11 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
     return () => clearTimeout(timer);
   }, [message]);
 
-  // Replaced in place, so a card does not jump or vanish under the finger that just tapped it.
-  const refresh = useCallback(
-    async (id: string) => {
-      const result = await call<IngredientResource>(`/api/v1/ingredients/${id}`);
-      if (!result.ok) return;
-      setPage((page) => ({ ...page, items: page.items.map((item) => (item.id === id ? result.data : item)) }));
-    },
-    [call, setPage],
+  // Changed in place, so a card does not jump or vanish under the finger that just tapped it.
+  const apply = useCallback(
+    (id: string, change: Parameters<Apply>[0]) =>
+      setPage((page) => ({ ...page, items: page.items.map((item) => (item.id === id ? change(item) : item)) })),
+    [setPage],
   );
 
   return (
@@ -591,7 +653,7 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
               categories={categories}
               call={call}
               toast={setMessage}
-              refresh={() => refresh(ingredient.id)}
+              apply={(change) => apply(ingredient.id, change)}
               onDeleted={list.reload}
             />
           ))}

@@ -6,8 +6,11 @@ import { signInHref } from "@/components/access/format";
 import { buttonPrimary, buttonSecondary } from "@/components/access/ui";
 import { registerDraftCleanup } from "@/components/shell/AppHeader";
 
-import { request, type Result } from "./api";
+import { request, type Failure, type Result } from "./api";
 import { clearAllCatalogDrafts, clearDraft, readDraft, writeDraft } from "./draft-storage";
+
+/** `FORBIDDEN_SCOPE` is what a browser that is also a paired display gets once its Co-Host session ends. */
+export const isSignedOut = ({ status, code }: Failure) => status === 401 || code === "FORBIDDEN_SCOPE";
 
 export type Call = <T>(path: string, method?: string, body?: unknown) => Promise<Result<T>>;
 
@@ -18,11 +21,14 @@ export function useCatalogApi() {
   useEffect(() => registerDraftCleanup(clearAllCatalogDrafts), []);
   const call: Call = useCallback(async <T,>(path: string, method?: string, body?: unknown) => {
     const result = await request<T>(path, method, body);
-    if (result.ok) setExpired(false);
+    if (result.ok) {
+      // Guests may read the catalog, so only a successful write proves the Co-Host session is back.
+      if (method && method !== "GET") setExpired(false);
+    }
     else if (result.code === "FORBIDDEN_COHOST_REQUIRED") {
       clearAllCatalogDrafts();
       setForbidden(true);
-    } else if (result.status === 401) setExpired(true);
+    } else if (isSignedOut(result)) setExpired(true);
     return result;
   }, []);
   return { call, expired, forbidden };
@@ -139,7 +145,8 @@ export function useCatalogList<T>(endpoint: string, base: Record<string, string>
   useEffect(() => {
     const timer = setTimeout(() => {
       const q = text.trim();
-      setQuery((current) => (current.q === q ? current : { ...current, q, offset: 0 }));
+      // The version bump keeps a cleared search from looking like the untouched server-rendered page.
+      setQuery((current) => (current.q === q ? current : { ...current, q, offset: 0, version: current.version + 1 }));
     }, 200);
     return () => clearTimeout(timer);
   }, [text]);

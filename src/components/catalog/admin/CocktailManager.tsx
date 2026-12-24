@@ -1,7 +1,7 @@
 "use client";
 
 // The Co-Host cocktail list, and the editor, gallery and delete dialog it opens.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { buttonDanger, buttonPrimary, buttonSecondary, cardClass, errorClass, inputClass, Pager, useHydrated } from "@/components/access/ui";
 import type { CocktailCard, CocktailDetail } from "@/modules/catalog/read-service";
@@ -18,7 +18,7 @@ interface InitialPage {
   pagination: { limit: number; offset: number; total: number; hasMore: boolean };
 }
 
-type Editing = { detail: CocktailDetail | null; revision: number; saved: boolean };
+type Editing = { detail: CocktailDetail | null; revision: number; saved: boolean; session: number };
 
 export function CocktailManager({ initial }: { initial: InitialPage }) {
   const hydrated = useHydrated();
@@ -28,11 +28,16 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Bumped by every move between the list and an editor, so a late response cannot undo a later move.
+  const session = useRef(0);
+
   const open = useCallback(
     async (id: string) => {
       setError(null);
+      const mine = ++session.current;
       const result = await call<CocktailDetail>(`/api/v1/cocktails/${id}`);
-      if (result.ok) return setEditing({ detail: result.data, revision: 0, saved: false });
+      if (mine !== session.current) return;
+      if (result.ok) return setEditing({ detail: result.data, revision: 0, saved: false, session: mine });
       if (result.status === 404) clearDraft(draftKeys.cocktail(id));
       setError(describe(result));
     },
@@ -43,7 +48,7 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
   useEffect(() => {
     const keys = listDraftKeys();
     if (keys.includes(draftKeys.newCocktail)) {
-      setEditing({ detail: null, revision: 0, saved: false });
+      setEditing({ detail: null, revision: 0, saved: false, session: session.current });
       return;
     }
     const prefix = `${DRAFT_PREFIX}cocktail:`;
@@ -52,6 +57,7 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
   }, [open]);
 
   const close = () => {
+    session.current++;
     setEditing(null);
     list.reload();
   };
@@ -73,7 +79,11 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
             detail={editing.detail}
             saved={editing.saved}
             call={call}
-            onSaved={(detail) => setEditing((current) => ({ detail, revision: (current?.revision ?? 0) + 1, saved: true }))}
+            onSaved={(detail) => {
+              // The editor that sent the save may have been left while it was in flight.
+              if (editing.session !== session.current) return list.reload();
+              setEditing({ detail, revision: editing.revision + 1, saved: true, session: editing.session });
+            }}
           />
           <CocktailGalleryManager
             key={editing.detail?.id ?? "new"}
@@ -97,7 +107,7 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
             type="button"
             className={buttonPrimary}
             disabled={!hydrated}
-            onClick={() => setEditing({ detail: null, revision: 0, saved: false })}
+            onClick={() => setEditing({ detail: null, revision: 0, saved: false, session: ++session.current })}
           >
             New Cocktail
           </button>

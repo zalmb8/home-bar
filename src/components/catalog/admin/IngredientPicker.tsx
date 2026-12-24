@@ -19,7 +19,7 @@ interface Page {
 export function IngredientPicker({ call, onPick }: { call: Call; onPick: (ingredient: IngredientResource) => void }) {
   const [text, setText] = useState("");
   const [query, setQuery] = useState({ q: "", offset: 0 });
-  const [found, setFound] = useState<{ items: IngredientResource[]; hasMore: boolean } | null>(null);
+  const [found, setFound] = useState<{ q: string; items: IngredientResource[]; hasMore: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -43,6 +43,7 @@ export function IngredientPicker({ call, onPick }: { call: Call; onPick: (ingred
       if (!result.ok) return setError(describe(result));
       setError(null);
       setFound((current) => ({
+        q: query.q,
         items: query.offset === 0 ? result.data.items : [...(current?.items ?? []), ...result.data.items],
         hasMore: result.data.pagination.hasMore,
       }));
@@ -93,7 +94,8 @@ export function IngredientPicker({ call, onPick }: { call: Call; onPick: (ingred
           </li>
         ))}
       </ul>
-      {found?.hasMore && (
+      {/* Hidden while a newer search is pending, so two result sets never mix. */}
+      {found?.hasMore && found.q === query.q && found.q === text.trim() && (
         <button
           type="button"
           className={buttonSecondary}

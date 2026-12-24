@@ -8,7 +8,7 @@ import type { CocktailDetail, IngredientResource } from "@/modules/catalog/read-
 import { describe, type FieldIssue } from "./api";
 import { clearDraft, draftKeys } from "./draft-storage";
 import { IngredientPicker } from "./IngredientPicker";
-import { Field, RestoredBanner, useDraft, type Call } from "./shared";
+import { Field, isSignedOut, RestoredBanner, useDraft, type Call } from "./shared";
 
 // The server's list (UNMEASURED_UNITS); importing it would pull the database schema into the bundle.
 const UNMEASURED = ["top", "rinse", "to taste", "garnish"];
@@ -276,7 +276,7 @@ export function CocktailEditorForm({
     setBusy(false);
     if (!result.ok) {
       setIssues(result.details.fields ?? []);
-      return setError(result.status === 401 ? "Not saved. Your draft is kept." : describe(result));
+      return setError(isSignedOut(result) ? "Not saved. Your draft is kept." : describe(result));
     }
     clearDraft(draftKey);
     onSaved(result.data);
@@ -384,12 +384,16 @@ export function CocktailEditorForm({
               <Field label="Pinned Stocked Bottle" error={issueFor(`${at}.pinnedBottleId`)}>
                 <select
                   className={inputClass}
-                  disabled={bottles.length === 0}
+                  disabled={bottles.length === 0 && !row.pinnedBottleId}
                   value={row.pinnedBottleId ?? ""}
                   onChange={(event) => setRow(index, { pinnedBottleId: event.target.value || null })}
                 >
                   <option value="">Any in-stock bottle (generic)</option>
-                  {row.pinnedBottleId && !ingredient && <option value={row.pinnedBottleId}>Loading bottle…</option>}
+                  {row.pinnedBottleId && !bottles.some((bottle) => bottle.id === row.pinnedBottleId) && (
+                    <option value={row.pinnedBottleId}>
+                      {ingredient ? "Bottle no longer available" : "Loading bottle…"}
+                    </option>
+                  )}
                   {bottles.map((bottle) => (
                     <option key={bottle.id} value={bottle.id}>
                       {bottle.brandName}

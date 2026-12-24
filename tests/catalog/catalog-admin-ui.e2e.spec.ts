@@ -118,7 +118,8 @@ const card = (page: Page, label: string) =>
   page.getByRole("list", { name: "Cocktails" }).getByRole("listitem").filter({ hasText: name(label) });
 
 test("both pages render nothing for anyone but a Co-Host", async ({ page, context }) => {
-  await seedIngredient("Secret Gin");
+  const { id } = await seedIngredient("Secret Gin");
+  await seedCocktail("Secret Martini", id);
   for (const path of ["/admin/cocktails", "/admin/inventory"]) {
     const anonymous = await page.request.get(path, { maxRedirects: 0 });
     expect([303, 307]).toContain(anonymous.status());
@@ -274,8 +275,27 @@ test("T30: inventory toggles, last-bottle warning and reference conflicts", asyn
   await expect(card.getByText("Bottle-Derived")).toBeVisible();
   await expect(card.getByText("In Stock — 1 of 1 bottle")).toBeVisible();
   await expect(card.getByText("wheat-based")).toBeVisible();
+  // Every change below shows from the mutation response alone: re-reading the ingredient fails.
+  const reads: string[] = [];
+  await page.route(/\/api\/v1\/ingredients\/[0-9a-f-]+$/, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    reads.push(route.request().url());
+    return route.abort();
+  });
   await card.getByRole("button", { name: "Grey Goose: In Stock" }).click();
+  await expect(toast).toHaveText("Stock updated — 0 cocktails changed Makeable status.");
   await expect(card.getByText("Out of Stock — 0 of 1 bottle")).toBeVisible();
+  await expect(card.getByRole("button", { name: "Grey Goose: Out of Stock" })).toBeVisible();
+
+  // A bottle draft reopens after a reload, without a hydration error.
+  await card.getByRole("button", { name: "Edit Grey Goose" }).click();
+  await card.getByLabel("Note (optional)").fill("half finished");
+  await page.reload();
+  await expect(card.getByText("Restored unsaved draft")).toBeVisible();
+  await expect(card.getByLabel("Note (optional)")).toHaveValue("half finished");
+  await card.getByRole("button", { name: "Cancel" }).click();
+  expect(await draftKeys(page)).toEqual([]);
+  await page.getByLabel("Search ingredients").fill(PREFIX);
   await assertLayout(page);
 
   await card.getByRole("button", { name: "+ Add Stocked Bottle" }).click();
@@ -300,6 +320,7 @@ test("T30: inventory toggles, last-bottle warning and reference conflicts", asyn
   await expect(toast).toContainText("now tracked directly and Out of Stock");
   await expect(card.getByText("Direct", { exact: true })).toBeVisible();
   await expect(card.getByRole("button", { name: `${name("Vodka")}: Out of Stock` })).toBeVisible();
+  expect(reads).toEqual([]);
 
   provoke(409);
   await item("Syrup").getByRole("button", { name: `Delete ${name("Syrup")}` }).click();
@@ -378,6 +399,20 @@ test("T32: search and paging reach past the first page", async ({ page, context 
     last = (await seedIngredient(`Ingredient ${number(index)}`, index === 110 ? [{ brand: "Last Brand" }] : [])).id;
   }
   for (let index = 1; index <= 60; index++) await seedCocktail(`Cocktail ${number(index)}`, last);
+
+  // Clearing a search on a freshly loaded page brings the full list back.
+  for (const [path, label, term, cards] of [
+    ["/admin/inventory", "Search ingredients", "Ingredient 007", "Ingredients"],
+    ["/admin/cocktails", "Search cocktails", "Cocktail 007", "Cocktails"],
+  ] as const) {
+    await page.goto(path);
+    const items = page.getByRole("list", { name: cards, exact: true }).locator(":scope > li");
+    await expect(items).toHaveCount(50);
+    await page.getByLabel(label).fill(name(term));
+    await expect(items).toHaveCount(1);
+    await page.getByLabel(label).fill("");
+    await expect(items).toHaveCount(50);
+  }
 
   await page.goto("/admin/inventory");
   await page.getByLabel("Search ingredients").fill(PREFIX);
