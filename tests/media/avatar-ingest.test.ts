@@ -16,6 +16,7 @@ import {
   validateGoogleAvatarUrl,
 } from "@/modules/media/avatar-ingest";
 import { getActiveSharpSlotCount, withSharpSlot } from "@/modules/media/semaphore";
+import { progressiveJpeg, withDecoys, withScans } from "./jpeg-fixtures";
 
 const USER = "019b3001-0000-7000-8000-000000000002";
 const URL_OK = "https://lh3.googleusercontent.com/a/test";
@@ -498,6 +499,67 @@ describe("limits and failures (T13)", () => {
     expect(logged()).toContain("reason=total_timeout");
     expect(store.puts).toHaveLength(0);
     if (stall === "body") expect(body.destroyed).toBe(true);
+  });
+});
+
+describe("processing deadline (#23)", () => {
+  it("degrades a sharp timeout to null and frees the slot", async () => {
+    const sharpProto = Object.getPrototypeOf(sharp()) as sharp.Sharp;
+    const input = await sharp({ create: { width: 64, height: 64, channels: 3, background: "red" } })
+      .png()
+      .toBuffer();
+    vi.spyOn(sharpProto, "toBuffer").mockImplementation((() =>
+      Promise.reject(new Error("timeout: 10% complete"))) as never);
+    const deadline = vi.spyOn(sharpProto, "timeout");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store = { put: vi.fn() };
+
+    const result = await ingestGoogleAvatar(
+      "019b31a4-7b20-7c10-9c42-1a2b3c4d5e6f",
+      "https://lh3.googleusercontent.com/a/photo",
+      {
+        blobStore: store as never,
+        dnsLookup: async () => [{ address: "142.250.72.1", family: 4 }],
+        httpsTransport: async () => ({ status: 200, headers: {}, body: Readable.from([input]) }),
+      },
+    );
+
+    expect(result).toEqual({ avatarHash16: null });
+    expect(deadline).toHaveBeenCalledWith({ seconds: 10 });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("reason=image_processing_timeout"));
+    expect(store.put).not.toHaveBeenCalled();
+    expect(getActiveSharpSlotCount()).toBe(0);
+  });
+});
+
+describe("JPEG scan limit (RES-1)", () => {
+  const ingest = (body: Buffer) =>
+    ingestGoogleAvatar(
+      "019b31a4-7b20-7c10-9c42-1a2b3c4d5e6f",
+      "https://lh3.googleusercontent.com/a/photo",
+      {
+        blobStore: { put: async () => {} } as never,
+        dnsLookup: async () => [{ address: "142.250.72.1", family: 4 }],
+        httpsTransport: async () => ({ status: 200, headers: {}, body: Readable.from([body]) }),
+      },
+    );
+
+  it("accepts a progressive JPEG with SOS bytes in metadata and after EOI", async () => {
+    const result = await ingest(withDecoys(await progressiveJpeg()));
+    expect(result.avatarHash16).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("returns null for too many scans without waiting for a busy pipeline", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let done!: () => void;
+    const held = withSharpSlot(() => new Promise<void>((resolve) => (done = resolve)), {
+      exclusive: true,
+    });
+    expect(await ingest(withScans(await progressiveJpeg(), 101))).toEqual({ avatarHash16: null });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("reason=excessive_jpeg_scans"));
+    done();
+    await held;
+    expect(getActiveSharpSlotCount()).toBe(0);
   });
 });
 

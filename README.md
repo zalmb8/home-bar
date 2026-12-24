@@ -54,7 +54,7 @@ tests/                               # Unit, PostgreSQL 16 integration, and Play
 | **Validation & API Docs** | Zod `4` + `@asteasolutions/zod-to-openapi` (OpenAPI `3.1.0` at `/api/v1/openapi.json`) |
 | **Media & Storage** | `sharp` `0.33.5` (with `libheif` in Docker image), `@aws-sdk/client-s3` (Cloudflare R2 / S3), `tar-stream` |
 | **Testing & Quality** | Vitest `4` (`unit` & `integration` projects), Playwright `1.66` (`mobile-360` & `display-1080p`), ESLint `9` |
-| **Deployment** | Multi-stage Docker (`512 MB` memory target), `railway.toml` |
+| **Deployment** | Multi-stage Docker (`1 GB` memory target), `railway.toml` |
 
 ---
 
@@ -98,7 +98,7 @@ Open [http://localhost:3000](http://localhost:3000) (unauthenticated visitors un
 npm run build
 npm run start
 
-# Or run the full 512 MB container stack (includes libheif)
+# Or run the full 1 GB container stack (includes libheif)
 docker compose --profile container up --build
 ```
 

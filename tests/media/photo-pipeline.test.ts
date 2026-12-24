@@ -17,6 +17,7 @@ import {
   QUEUE_TIMEOUT_MS,
   withSharpSlot,
 } from "@/modules/media/semaphore";
+import { progressiveJpeg, withDecoys, withScans } from "./jpeg-fixtures";
 import { assertLibheifAvailable as probe } from "@/instrumentation";
 
 const COCKTAIL = "019b31a4-7b20-7c10-9c42-1a2b3c4d5e6f";
@@ -489,6 +490,94 @@ describe("semaphore (T7)", () => {
     store.put = async () => void counts.push(getActiveSharpSlotCount());
     await run(await smallJpeg(), store);
     expect(counts).toEqual([0, 0, 0]);
+  });
+});
+
+describe("large progressive and interlaced input (#22)", () => {
+  /** Runs the pipeline with one slot already held and reports whether it could start beside it. */
+  async function runsBesideAnotherJob(buf: Buffer) {
+    let done!: () => void;
+    const held = withSharpSlot(() => new Promise<void>((resolve) => (done = resolve)));
+    const store = new MemoryStore();
+    const upload = run(buf, store);
+    const beside = await vi.waitFor(() => expect(store.puts).toHaveLength(3), { timeout: 1500 }).then(
+      () => true,
+      () => false,
+    );
+    done();
+    await Promise.all([held, upload]);
+    expect(getActiveSharpSlotCount()).toBe(0);
+    return beside;
+  }
+
+  it.each([
+    ["progressive JPEG", () => canvas(4000, 3100).jpeg({ progressive: true }).toBuffer(), false],
+    ["interlaced PNG", () => canvas(4000, 3100).png({ progressive: true }).toBuffer(), false],
+    ["small progressive JPEG", () => canvas(4000, 3000).jpeg({ progressive: true }).toBuffer(), true],
+    ["large baseline JPEG", () => canvas(4000, 3100).jpeg().toBuffer(), true],
+  ])("%s", async (_name, make, beside) => {
+    expect(await runsBesideAnotherJob(await make())).toBe(beside);
+  });
+});
+
+describe("JPEG scan limit (RES-1)", () => {
+  it("accepts a progressive JPEG with SOS bytes in metadata and after EOI", async () => {
+    const store = new MemoryStore();
+    await run(withDecoys(await progressiveJpeg()), store);
+    expect(store.puts).toHaveLength(3);
+  });
+
+  it("rejects too many scans without waiting for a busy pipeline", async () => {
+    const input = withScans(await progressiveJpeg(), 101);
+    await expectRejection(input, 422, "excessive_jpeg_scans");
+
+    let done!: () => void;
+    const held = withSharpSlot(() => new Promise<void>((resolve) => (done = resolve)), {
+      exclusive: true,
+    });
+    await expect(run(input)).rejects.toMatchObject({
+      status: 422,
+      details: { fields: [{ field: "file", code: "excessive_jpeg_scans" }] },
+    });
+    done();
+    await held;
+  });
+});
+
+describe("processing deadline (#23)", () => {
+  const sharpProto = Object.getPrototypeOf(sharp()) as sharp.Sharp;
+  const expired = () => new Error('timeout: 10% complete\nVipsImage: killed for image "temp-1"');
+
+  it.each([
+    ["decode", 1],
+    ["encode", 2],
+  ])("maps a %s timeout to a retryable 503 and frees the slots", async (_stage, call) => {
+    const input = await canvas(4000, 3100).jpeg({ progressive: true }).toBuffer();
+    const original = sharpProto.toBuffer;
+    let calls = 0;
+    vi.spyOn(sharpProto, "toBuffer").mockImplementation(function (this: sharp.Sharp, ...args: unknown[]) {
+      calls += 1;
+      if (calls === call) return Promise.reject(expired());
+      return (original as (...a: unknown[]) => Promise<Buffer>).apply(this, args);
+    } as never);
+    const deadline = vi.spyOn(sharpProto, "timeout");
+    const store = new MemoryStore();
+
+    const error = await processAndUploadCocktailPhoto(COCKTAIL, PHOTO, stream(input), {
+      blobStore: store,
+      sharpTimeoutSeconds: 7,
+    }).catch((e: unknown) => e);
+
+    expect(error).toMatchObject({
+      status: 503,
+      code: "SERVICE_UNAVAILABLE",
+      retryable: true,
+      headers: { "Retry-After": "5" },
+      details: { reason: "image_processing_timeout" },
+    });
+    expect(deadline).toHaveBeenCalledWith({ seconds: 7 });
+    expect(store.puts).toHaveLength(0);
+    expect(getActiveSharpSlotCount()).toBe(0);
   });
 });
 

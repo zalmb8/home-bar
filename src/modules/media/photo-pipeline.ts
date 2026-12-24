@@ -10,7 +10,8 @@ import {
 } from "@/lib/http/errors";
 import { assertValidMediaKey, getMediaBlobStore, type MediaBlobStore } from "@/lib/media/blob-store";
 
-import { withSharpSlot } from "./semaphore";
+import { countJpegScans, MAX_JPEG_SCANS } from "./jpeg-scans";
+import { isSharpTimeout, withSharpSlot } from "./semaphore";
 
 export { assertLibheifAvailable } from "@/instrumentation";
 
@@ -34,6 +35,11 @@ type Format = "jpeg" | "png" | "webp" | "heif";
 const MAX_INPUT_BYTES = 10_485_760;
 const MAX_EDGE_PX = 10_000;
 const MAX_PIXELS = 40_000_000;
+/** Progressive and interlaced images above this buffer too much memory to decode two at once. */
+const EXCLUSIVE_INTERLACED_PIXELS = 12_000_000;
+/** Per sharp pipeline; libvips counts whole seconds. */
+const SHARP_TIMEOUT_SECONDS = 15;
+const TIMEOUT_RETRY_AFTER_SECONDS = 5;
 /** Covers all three `put` calls together; R2 alone would allow about 45s for each. */
 const UPLOAD_TIMEOUT_MS = 30_000;
 /** How long a failed upload waits for its rollback; the deletes carry on after this. */
@@ -69,6 +75,15 @@ const invalidFile = (code: string, message: string) =>
   new ValidationError([{ field: "file", code, message }]);
 
 const corruptImage = () => invalidFile("corrupt_image", "Corrupt or unreadable image stream");
+
+/** A missed deadline is retryable; any other decoder failure means the input is bad. */
+const decodeFailure = (error: unknown) =>
+  isSharpTimeout(error)
+    ? new ServiceUnavailableError("The image took too long to process.", TIMEOUT_RETRY_AFTER_SECONDS, {
+        reason: "image_processing_timeout",
+        retryAfterSeconds: TIMEOUT_RETRY_AFTER_SECONDS,
+      })
+    : corruptImage();
 
 async function readCapped(stream: Readable): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -171,6 +186,7 @@ async function encodeVariant(
   input: Buffer,
   spec: (typeof VARIANT_SPECS)[number],
   deep: boolean,
+  seconds: number,
 ) {
   // Decoded and resized once, so stepping down the quality ladder only re-encodes.
   let pixels;
@@ -184,35 +200,46 @@ async function encodeVariant(
       .resize({ width: spec.maxEdge, height: spec.maxEdge, fit: "inside", withoutEnlargement: true })
       .toColorspace("srgb")
       .raw()
+      .timeout({ seconds })
       .toBuffer({ resolveWithObject: true });
-  } catch {
-    throw corruptImage();
+  } catch (error) {
+    throw decodeFailure(error);
   }
   const { width, height, channels } = pixels.info;
   let body!: Buffer;
   for (const quality of spec.qualities) {
-    body = await sharp(pixels.data, { raw: { width, height, channels } })
-      .webp({ quality })
-      .toBuffer();
+    try {
+      body = await sharp(pixels.data, { raw: { width, height, channels } })
+        .webp({ quality })
+        .timeout({ seconds })
+        .toBuffer();
+    } catch (error) {
+      throw isSharpTimeout(error) ? decodeFailure(error) : error;
+    }
     if (body.length <= spec.maxBytes) break;
   }
   return { name: spec.name, body, width, height };
 }
 
-async function transform(input: Buffer, format: Format) {
-  const { depth } = await inspect(input, format);
+async function transform(input: Buffer, deep: boolean, seconds: number) {
   const encoded = [];
   for (const spec of VARIANT_SPECS) {
-    encoded.push(await encodeVariant(input, spec, depth !== "uchar"));
+    encoded.push(await encodeVariant(input, spec, deep, seconds));
   }
   return encoded;
 }
 
 /** Returns only the derivatives, so the raw upload can be collected before the network writes. */
-async function readAndTransform(fileStream: Readable) {
+async function readAndTransform(fileStream: Readable, seconds: number) {
   const input = await readCapped(fileStream);
   const format = sniffFormat(input);
-  return withSharpSlot(() => transform(input, format));
+  if (format === "jpeg" && countJpegScans(input, MAX_JPEG_SCANS) > MAX_JPEG_SCANS) {
+    throw invalidFile("excessive_jpeg_scans", "JPEG exceeds maximum scan count");
+  }
+  // Header only, so it runs before a slot is taken and decides how many to take.
+  const { width, height, depth, isProgressive } = await inspect(input, format);
+  const exclusive = isProgressive === true && width! * height! > EXCLUSIVE_INTERLACED_PIXELS;
+  return withSharpSlot(() => transform(input, depth !== "uchar", seconds), { exclusive });
 }
 
 /** Best-effort delete of stored derivatives; never throws, so it is safe inside a catch block. */
@@ -285,7 +312,7 @@ export async function processAndUploadCocktailPhoto(
   cocktailId: string,
   photoId: string,
   fileStream: Readable,
-  opts?: { blobStore?: MediaBlobStore; uploadTimeoutMs?: number },
+  opts?: { blobStore?: MediaBlobStore; uploadTimeoutMs?: number; sharpTimeoutSeconds?: number },
 ): Promise<{ variants: CocktailPhotoVariants }> {
   let keys: ReturnType<typeof buildCocktailPhotoKeys>;
   let blobStore: MediaBlobStore;
@@ -298,7 +325,10 @@ export async function processAndUploadCocktailPhoto(
   }
 
   // The slot is released before the uploads, so slow storage does not hold up other transforms.
-  const encoded = await readAndTransform(fileStream);
+  const encoded = await readAndTransform(
+    fileStream,
+    opts?.sharpTimeoutSeconds ?? SHARP_TIMEOUT_SECONDS,
+  );
 
   await uploadAll(
     blobStore,
