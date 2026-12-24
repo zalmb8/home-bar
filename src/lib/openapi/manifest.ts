@@ -5,6 +5,7 @@ import { registerCatalogReadRoutes } from "../../modules/catalog/openapi-catalog
 import { registerCatalogWriteRoutes } from "../../modules/catalog/openapi-catalog-write";
 import { registerExportRoutes } from "../../modules/media/openapi-export";
 import { registerMediaRoutes } from "../../modules/media/openapi-media";
+import { registerModerationRoutes } from "../../modules/reviews/openapi-moderation";
 import { registerReviewRoutes } from "../../modules/reviews/openapi-reviews";
 import { buildOpenApiDocumentFrom, openApiRegistry } from "./registry";
 
@@ -26,6 +27,7 @@ export function registerApiRoutes(): void {
   registerCatalogPhotoRoutes();
   registerCatalogWriteRoutes();
   registerReviewRoutes();
+  registerModerationRoutes();
 
   // Set last, so a registration that throws is retried instead of being latched as done.
   registered = true;

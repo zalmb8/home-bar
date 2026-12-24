@@ -8,14 +8,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DELETE as cocktailDeleteRoute } from "@/app/api/v1/cocktails/[cocktailId]/route";
 import { DELETE as deleteRoute, PUT as putRoute } from "@/app/api/v1/cocktails/[cocktailId]/reviews/me/route";
 import { GET as listRoute } from "@/app/api/v1/cocktails/[cocktailId]/reviews/route";
-import { closeDb, getDb, guardedTransaction } from "@/db";
+import { POST as hideRoute } from "@/app/api/v1/reviews/[reviewId]/hide/route";
+import { closeDb, getDb } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { buildOpenApiDocument } from "@/lib/openapi/manifest";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import { getEligibleHighRaterComments } from "@/modules/reviews/projections";
-import { lockAuthorReviews, lockReviewPair } from "@/modules/reviews/review-service";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
@@ -162,20 +162,19 @@ async function display(revoked = false) {
   return cookieHeaders(`hb_display=${raw}`);
 }
 
-/** What STR-028's soft-hide will do, under the same two locks. */
+/** The real STR-028 soft-hide, sent by an admin API Token. */
 async function moderatorHide(cocktailId: string, authorUserId: string) {
-  await guardedTransaction(async (tx) => {
-    await lockAuthorReviews(tx, authorUserId, "shared");
-    await lockReviewPair(tx, cocktailId, authorUserId);
-    await tx
-      .insert(schema.reviewHides)
-      .values({ id: uuidv7(), cocktailId, authorUserId, hiddenByActorType: "cohost", reason: "Private note" })
-      .onConflictDoNothing();
-    await tx
-      .update(schema.reviews)
-      .set({ visibility: "hidden" })
-      .where(and(eq(schema.reviews.cocktailId, cocktailId), eq(schema.reviews.authorUserId, authorUserId)));
+  const [review] = await getDb()
+    .select({ id: schema.reviews.id })
+    .from(schema.reviews)
+    .where(and(eq(schema.reviews.cocktailId, cocktailId), eq(schema.reviews.authorUserId, authorUserId)));
+  const request = new Request(`${ORIGIN}/api/v1/reviews/${review!.id}/hide`, {
+    method: "POST",
+    headers: { ...(await bearer("admin")), "content-type": "application/json" },
+    body: JSON.stringify({ reason: "Private note" }),
   });
+  const response = await hideRoute(request, { params: Promise.resolve({ reviewId: review!.id }) });
+  expect(response.status).toBe(200);
 }
 
 const reviewRows = (cocktailId: string) =>
@@ -411,17 +410,30 @@ describe("T10 retained hide", () => {
 });
 
 describe("T11 concurrency", () => {
-  it("keeps one review per author and visibility in step with the hide", async () => {
+  it("keeps one review per author when first submissions collide", async () => {
+    for (let round = 0; round < 3; round++) {
+      const id = await cocktail();
+      const guest = await barGuest();
+      const results = await Promise.all([
+        put(id, guest.headers, { rating: 4 }),
+        put(id, guest.headers, { rating: 5 }),
+      ]);
+      expect(results.map((result) => result.status).sort()).toEqual([200, 201]);
+      expect(await reviewRows(id)).toHaveLength(1);
+    }
+  });
+
+  it("keeps visibility in step with a concurrent hide", async () => {
     for (let round = 0; round < 5; round++) {
       const id = await cocktail();
       const guest = await barGuest();
-      if (round % 2 === 0) await put(id, guest.headers);
+      await put(id, guest.headers);
       const [first, second] = await Promise.all([
         put(id, guest.headers, { rating: 4 }),
         put(id, guest.headers, { rating: 5 }),
         moderatorHide(id, guest.id),
       ]);
-      expect([first.status, second.status].sort()).toEqual(round % 2 === 0 ? [200, 200] : [200, 201]);
+      expect([first.status, second.status]).toEqual([200, 200]);
       const rows = await reviewRows(id);
       expect(rows).toHaveLength(1);
       expect(await hideRows(id)).toHaveLength(1);
