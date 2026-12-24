@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
+import { clearDrafts } from "@/components/shell/AppHeader";
+
 import { apiFetch, describeFailure, isAlreadySignedOut } from "./api";
 import { buttonPrimary, buttonSecondary, errorClass, inputClass, useHydrated } from "./ui";
 
@@ -87,7 +89,10 @@ export function GatePostButton({ path, label }: { path: string; label: string })
   async function send() {
     setBusy(true);
     const result = await apiFetch(path, "POST", {});
-    if (result.ok || isAlreadySignedOut(result)) return location.assign("/gate");
+    if (result.ok || isAlreadySignedOut(result)) {
+      if (path === "/api/v1/auth/logout") clearDrafts();
+      return location.assign("/gate");
+    }
     setBusy(false);
     setError(describeFailure(result));
   }

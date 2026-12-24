@@ -86,8 +86,8 @@ function appendCookies(headers: Headers, auth: AuthContext): Headers {
   return headers;
 }
 
-// Connection exceptions, server shutdown or startup, too many connections and statement timeout.
-const TRANSIENT_DB_CODE = /^(08[0-9A-Z]{3}|57P0[123]|53300|57014|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE)$/;
+// Connection exceptions, server shutdown or startup, too many connections, statement timeout and deadlock.
+const TRANSIENT_DB_CODE = /^(08[0-9A-Z]{3}|57P0[123]|53300|57014|40P01|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE)$/;
 // pg and pg-pool raise these without any code.
 const TRANSIENT_DB_MESSAGE =
   /^(timeout exceeded when trying to connect|Connection terminated( unexpectedly| due to connection timeout)?|Query read timeout)$/;
