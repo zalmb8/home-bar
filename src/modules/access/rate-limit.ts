@@ -2,6 +2,7 @@
 // brute-force buckets live in PostgreSQL and fail closed; steady-state quotas live in a bounded
 // in-process map; timestamp writes are throttled and best-effort.
 import { createHash } from "node:crypto";
+import { isIPv6 } from "node:net";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 
 import { getDb } from "@/db";
@@ -36,7 +37,31 @@ export function logDbWarning(event: string, err: unknown, requestId?: string): v
 
 // Trusted client IP.
 
-/** The rightmost entry is the one our single trusted proxy appended; earlier ones are client input. */
+/**
+ * One client can hold a whole IPv6 /64, so its addresses share one key. An IPv4-mapped address keys as
+ * its IPv4 address: those all sit in the same /64, and unrelated clients must not share a lockout.
+ */
+function rateLimitAddress(ip: string): string {
+  if (!isIPv6(ip)) return ip;
+  // The URL parser canonicalizes case, zeros and dotted tails, but rejects a zone ID.
+  const address = new URL(`http://[${ip.split("%", 1)[0]}]`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(address);
+  if (mapped) {
+    return mapped
+      .slice(1)
+      .map((group) => parseInt(group, 16))
+      .flatMap((group) => [group >> 8, group & 255])
+      .join(".");
+  }
+  const [head = [], tail = []] = address.split("::").map((half) => (half ? half.split(":") : []));
+  const zeros = Array<string>(8 - head.length - tail.length).fill("0");
+  return `${[...head, ...zeros, ...tail].slice(0, 4).join(":")}::/64`;
+}
+
+/**
+ * The client address for rate-limit keys, with IPv6 reduced to its /64. The rightmost entry is the one
+ * our single trusted proxy appended; earlier ones are client input.
+ */
 export function extractClientIp(headers: Headers): string {
   const name = getEnv().TRUSTED_PROXY_IP_HEADER;
   const ip = name
@@ -52,7 +77,7 @@ export function extractClientIp(headers: Headers): string {
     return "unknown-peer";
   }
   // bucket_key is varchar(160): an oversized value is digested so it can neither overflow nor collide.
-  return ip.length <= 64 ? ip : createHash("sha256").update(ip).digest("hex");
+  return ip.length <= 64 ? rateLimitAddress(ip) : createHash("sha256").update(ip).digest("hex");
 }
 
 // PostgreSQL brute-force buckets.
