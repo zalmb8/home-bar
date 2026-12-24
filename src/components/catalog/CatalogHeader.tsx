@@ -1,0 +1,31 @@
+import Link from "next/link";
+
+import { signInHref } from "@/components/access/format";
+import type { AuthContext } from "@/modules/access/types";
+
+import { textLink } from "./styles";
+
+/** Brand plus the one action or name that fits the caller. `returnTo` is the current path. */
+export function CatalogHeader({ auth, returnTo }: { auth: AuthContext; returnTo: string }) {
+  return (
+    <header className="border-b border-neutral-800 px-4 py-1">
+      <div className="mx-auto flex min-h-[44px] max-w-5xl items-center justify-between gap-2">
+        <Link href="/" prefetch={false} className="inline-flex min-h-[44px] shrink-0 items-center text-lg font-semibold">
+          Home Bar
+        </Link>
+        {auth.principalType === "COHOST_BROWSER" ? (
+          <Link href="/admin/access" prefetch={false} className={textLink}>
+            Host tools
+          </Link>
+        ) : auth.principalType === "GUEST_PASS" ? (
+          // A full navigation: the sign-in route redirects to Google.
+          <a href={signInHref(returnTo)} className={textLink}>
+            Sign in with Google
+          </a>
+        ) : (
+          <span className="min-w-0 truncate text-sm text-neutral-300">{auth.displayName}</span>
+        )}
+      </div>
+    </header>
+  );
+}

@@ -1,0 +1,144 @@
+// CMP-002 Catalog Viewer (STR-023). Authenticates before any catalog read (NFR-001).
+import Link from "next/link";
+import { redirect } from "next/navigation";
+
+import { AuthErrorNotice } from "@/components/catalog/AuthErrorNotice";
+import { CatalogEmptyState } from "@/components/catalog/CatalogEmptyState";
+import { CatalogFilterBar } from "@/components/catalog/CatalogFilterBar";
+import { CatalogHeader } from "@/components/catalog/CatalogHeader";
+import { CocktailCard } from "@/components/catalog/CocktailCard";
+import { hrefWith, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
+import { secondaryLink } from "@/components/catalog/styles";
+import { UnavailableNoticeBanner } from "@/components/catalog/UnavailableNoticeBanner";
+import { getCatalogFilterFacets, listCocktails, type CocktailSort } from "@/modules/catalog/read-service";
+
+export const dynamic = "force-dynamic";
+
+const PAGE_SIZE = 50;
+const SORTS: readonly CocktailSort[] = ["name", "-rating", "-createdAt"];
+
+/** Trimmed, NUL-free and cut to the contract's length: a mistyped URL is not an error here. */
+const text = (value: string | null, max: number) =>
+  Array.from((value ?? "").replaceAll("\0", "").trim()).slice(0, max).join("").trim();
+
+const facet = (search: URLSearchParams, key: string) => [
+  ...new Set(search.getAll(key).map((value) => value.replaceAll("\0", "").trim().toLowerCase()).filter(Boolean)),
+];
+
+export default async function CatalogPage({ searchParams }: { searchParams: SearchParams }) {
+  const auth = await requireCatalogPage();
+  const params = await searchParams;
+  const raw = toURLSearchParams(params);
+
+  const makeableOnly = raw.get("makeableOnly") !== "false";
+  const q = text(raw.get("q"), 200);
+  const brand = text(raw.get("brand"), 120) || null;
+  const sort = SORTS.find((value) => value === raw.get("sort")) ?? "name";
+  const rawOffset = raw.get("offset") ?? "";
+  const offset = /^\d+$/.test(rawOffset) && Number.isSafeInteger(Number(rawOffset)) ? Number(rawOffset) : 0;
+  const selected = {
+    baseSpirit: facet(raw, "baseSpirit"),
+    flavorProfile: facet(raw, "flavorProfile"),
+    tag: facet(raw, "tag"),
+  };
+
+  const [{ items, pagination }, facets] = await Promise.all([
+    listCocktails({
+      makeableOnly,
+      q: q || null,
+      brand,
+      bottleId: null,
+      ingredientIds: [],
+      baseSpirits: selected.baseSpirit,
+      flavorProfiles: selected.flavorProfile,
+      tags: selected.tag,
+      sort,
+      limit: PAGE_SIZE,
+      offset,
+    }),
+    getCatalogFilterFacets(),
+  ]);
+
+  const search = new URLSearchParams(raw);
+  search.delete("authError");
+  const returnTo = hrefWith("/", search);
+  const withoutNotice = new URLSearchParams(search);
+  withoutNotice.delete("notice");
+  const filterSearch = new URLSearchParams(withoutNotice);
+  filterSearch.delete("offset");
+  const pageHref = (next: number) => {
+    const target = new URLSearchParams(filterSearch);
+    if (next > 0) target.set("offset", String(next));
+    return hrefWith("/", target);
+  };
+  // An offset past the end (a shrunken list or a hand-edited URL) goes back to the first page.
+  if (items.length === 0 && offset > 0) redirect(pageHref(0));
+
+  const filtered =
+    Boolean(q || brand) || Object.values(selected).some((values) => values.length > 0);
+  const showAll = new URLSearchParams(filterSearch);
+  showAll.set("makeableOnly", "false");
+
+  return (
+    <>
+      <CatalogHeader auth={auth} returnTo={returnTo} />
+      <main className="mx-auto w-full max-w-5xl space-y-3 px-4 py-3">
+        <h1 className="sr-only">Cocktails</h1>
+        <AuthErrorNotice
+          code={params.authError}
+          returnTo={returnTo}
+          canRetry={auth.principalType === "GUEST_PASS"}
+        />
+        {params.notice === "cocktail_unavailable" && (
+          <UnavailableNoticeBanner dismissHref={hrefWith("/", withoutNotice)} />
+        )}
+        <CatalogFilterBar
+          search={filterSearch.toString()}
+          makeableOnly={makeableOnly}
+          q={q}
+          brand={brand}
+          sort={sort}
+          selected={selected}
+          facets={{ baseSpirit: facets.baseSpirits, flavorProfile: facets.flavorProfiles, tag: facets.tags }}
+        />
+        {items.length === 0 ? (
+          <CatalogEmptyState
+            filtered={filtered}
+            makeableOnly={makeableOnly}
+            clearHref={makeableOnly ? "/" : "/?makeableOnly=false"}
+            showAllHref={hrefWith("/", showAll)}
+          />
+        ) : (
+          <ul aria-label="Cocktails" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {items.map((card, index) => (
+              <li key={card.id} className="min-w-0">
+                <CocktailCard card={card} eager={index < 2} />
+              </li>
+            ))}
+          </ul>
+        )}
+        {(offset > 0 || pagination.hasMore) && (
+          <nav aria-label="Pagination" className="flex flex-wrap items-center justify-between gap-2">
+            {offset > 0 ? (
+              <Link href={pageHref(Math.max(0, offset - PAGE_SIZE))} prefetch={false} className={secondaryLink}>
+                Previous
+              </Link>
+            ) : (
+              <span />
+            )}
+            <span className="text-sm text-neutral-400">
+              {offset + 1}–{offset + items.length} of {pagination.total}
+            </span>
+            {pagination.hasMore ? (
+              <Link href={pageHref(offset + PAGE_SIZE)} prefetch={false} className={secondaryLink}>
+                Next
+              </Link>
+            ) : (
+              <span />
+            )}
+          </nav>
+        )}
+      </main>
+    </>
+  );
+}

@@ -653,7 +653,8 @@ test.describe("T26: Co-Host administration", () => {
     await seedDisplay("Hidden Display");
     const paths = ["/admin/access", "/admin/displays", "/admin/tokens"];
 
-    async function expectBlocked(destination: string) {
+    // `landing` differs where the gated Catalog Viewer at "/" sends the caller on.
+    async function expectBlocked(destination: string, landing = destination) {
       for (const path of paths) {
         // The admin response itself, not the page it redirects to.
         for (const headers of [{}, { RSC: "1" }] as Record<string, string>[]) {
@@ -670,7 +671,7 @@ test.describe("T26: Co-Host administration", () => {
           }
         }
         await page.goto(path);
-        await expect(page).toHaveURL(`http://127.0.0.1:3000${destination}`);
+        await expect(page).toHaveURL(`http://127.0.0.1:3000${landing}`);
         await expect(page.getByRole("navigation", { name: "Co-Host" })).toHaveCount(0);
       }
     }
@@ -680,7 +681,7 @@ test.describe("T26: Co-Host administration", () => {
     await expectBlocked("/");
     await context.clearCookies();
     await signInLockedGuest(context);
-    await expectBlocked("/");
+    await expectBlocked("/", "/gate");
     await context.clearCookies();
     const { sessionId } = await signInCoHost(context);
     await query("UPDATE user_sessions SET revoked_at = now() WHERE id = $1", [sessionId]);
