@@ -1,5 +1,7 @@
 # Home Bar App — Agent Working Guide
 
+@AGENTS.md
+
 ## Visual Verification for UI Stories (Orca Built-in Browser)
 
 Playwright (`npm run test:e2e` / `--project=mobile-360` / `--project=display-1080p`) is the authoritative automated gate for behavior, security, `scrollWidth`, and touch-target assertions.
