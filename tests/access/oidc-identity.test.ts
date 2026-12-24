@@ -24,4 +24,12 @@ describe("toIdentity display name", () => {
   it.each(["Alex Rivera", "DJ @ Bar", "Zoë Müller-Đặng", "山田 太郎", "@alex"])("keeps %j", (name) => {
     expect(identity(name).displayName).toBe(name);
   });
+
+  it("evaluates a very long non-matching name in linear time", () => {
+    // Long enough that a quadratic scan would take seconds.
+    const name = "a".repeat(100_000);
+    const started = performance.now();
+    expect(identity(name).displayName).toBe(name.slice(0, 120));
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
 });

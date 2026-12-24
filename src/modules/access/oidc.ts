@@ -369,7 +369,7 @@ export interface VerifiedIdentity {
 const clean = (value: unknown) => (typeof value === "string" ? value.replaceAll("\0", "").trim() : "");
 
 // An address must never become a public display name (NFR-001).
-const EMAIL_LIKE = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+const EMAIL_LIKE = /[^\s@]@[^\s@]+\.[^\s@]/;
 
 export function toIdentity(claims: JWTPayload): VerifiedIdentity {
   const { sub } = claims;
