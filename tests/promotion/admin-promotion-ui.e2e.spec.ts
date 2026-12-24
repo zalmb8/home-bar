@@ -1,0 +1,470 @@
+// VER-006 T24-T25 at 360x800: Co-Host Promotion Mode settings and the zero-token Deck Preview (STR-034).
+import { expect, test, type BrowserContext, type Page, type Route } from "@playwright/test";
+
+import {
+  addGuestPass,
+  closeSeedDb,
+  ORIGIN,
+  query,
+  resetAccessState,
+  signInCoHost,
+  signInLockedGuest,
+} from "../support/sessions";
+import {
+  assertLayout,
+  pairDisplay,
+  recordTraffic,
+  resetPromotion,
+  seedCocktail,
+  seedReview,
+  seedWriteToken,
+  storedSettings,
+} from "./support/admin-helpers";
+
+test.skip(({ viewport }) => viewport?.width !== 360, "360px suite: runs under mobile-360");
+
+const PATH = "/admin/promotion";
+const SETTINGS = "/api/v1/promotion/settings";
+const LONG = "Grandmother Wilhelmina's Barrel-Aged Smoked Maple Old Fashioned Supercalifragilisticexpialidocious";
+const XSS = "<img src=x onerror=alert(1)> so good";
+
+test.beforeEach(resetPromotion);
+test.afterAll(async () => {
+  await resetPromotion();
+  await resetAccessState();
+  await closeSeedDb();
+});
+
+const slideInput = (page: Page) => page.getByLabel("Slide Duration (5–60 seconds)");
+const commentInput = (page: Page) => page.getByLabel("Comment Rotation Interval (3–20 seconds)");
+const rotateBox = (page: Page) => page.getByLabel("Rotate High-Rater Comments within each slide");
+const saveButton = (page: Page) => page.getByRole("button", { name: "Save Promotion Settings" });
+const choice = (page: Page, name: string, option: "Default" | "Pinned" | "Excluded") =>
+  page.getByRole("radiogroup", { name: `Override for ${name}`, exact: true }).getByRole("radio", { name: option });
+const pinned = (page: Page) => page.getByTestId("pinned-item").locator("bdi");
+const slides = (page: Page) => page.getByTestId("preview-slide").locator("h3 bdi");
+const ineligible = (page: Page) => page.getByRole("region", { name: "Ineligible Pinned Cocktails" });
+const saved = (page: Page) => page.getByText("Settings saved. Paired displays will update within 60 seconds.");
+
+async function open(page: Page) {
+  await page.goto(PATH);
+  await expect(slideInput(page)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refresh Preview" })).toBeEnabled();
+}
+
+/** The PUT bodies the page sends. */
+function puts(page: Page) {
+  const bodies: Record<string, unknown>[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "PUT") bodies.push(request.postDataJSON());
+  });
+  return bodies;
+}
+
+async function changeElsewhere(context: BrowserContext, token: string, slide: number, pinnedIds: string[] = []) {
+  const response = await context.request.put(`${ORIGIN}${SETTINGS}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      rotationSettings: { slideDurationSeconds: slide, rotateCommentsWithinSlide: true, commentRotationSeconds: 7 },
+      pinnedCocktailIds: pinnedIds,
+      excludedCocktailIds: [],
+    },
+  });
+  expect(response.status()).toBe(200);
+  return ((await response.json()) as { updatedAt: string }).updatedAt;
+}
+
+const fail = (route: Route, status: number, code: string, details: unknown = {}) =>
+  route.fulfill({ status, json: { error: { code, message: code, details } } });
+
+test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host who is also a display", async ({
+  context,
+  page,
+}) => {
+  await signInCoHost(context);
+  await pairDisplay(context, "Kitchen tablet");
+  const ids = {
+    aperol: await seedCocktail("Aperol Spritz", { hue: 20 }),
+    boulevardier: await seedCocktail("Boulevardier", { hue: 350 }),
+    daiquiri: await seedCocktail("Daiquiri", { hue: 90 }),
+    negroni: await seedCocktail("Negroni", { hue: 5 }),
+    long: await seedCocktail(LONG, { hue: 200 }),
+  };
+  await seedCocktail("Last Word", { inStock: false, photo: false });
+  await seedReview(ids.negroni, "Alex Rivera", XSS);
+  const traffic = recordTraffic(page);
+  const bodies = puts(page);
+  await open(page);
+  await assertLayout(page);
+  await expect(page.getByRole("link", { name: "Manage Paired Displays" })).toHaveAttribute("href", "/admin/displays");
+  await expect(page.getByRole("navigation", { name: "Co-Host" }).getByRole("link", { name: "Promotion" })).toHaveAttribute(
+    "href",
+    PATH,
+  );
+  const lastWord = page.getByTestId("override-row").filter({ hasText: "Last Word" });
+  await expect(lastWord).toContainText("Missing Ingredients");
+  await expect(lastWord).toContainText("No Hero Photo");
+
+  // Mutual exclusion: one choice per Cocktail, and switching removes it from the other list.
+  await choice(page, "Negroni", "Excluded").check();
+  await choice(page, "Negroni", "Pinned").check();
+  await expect(choice(page, "Negroni", "Excluded")).not.toBeChecked();
+  await choice(page, "Aperol Spritz", "Pinned").check();
+  await choice(page, "Last Word", "Pinned").check();
+  await choice(page, "Daiquiri", "Pinned").check();
+  await choice(page, "Daiquiri", "Excluded").check();
+  await expect(choice(page, "Daiquiri", "Pinned")).not.toBeChecked();
+  await choice(page, "Boulevardier", "Pinned").check();
+  await choice(page, "Boulevardier", "Default").check();
+  await expect(pinned(page)).toHaveText(["Negroni", "Aperol Spritz", "Last Word"]);
+  await expect(page.getByTestId("pinned-item").nth(2)).toContainText("Missing required ingredients");
+  await expect(page.getByTestId("pinned-item").nth(2)).toContainText("No Hero Photo");
+
+  const up = (name: string) => page.getByRole("button", { name: `Move ${name} up` });
+  const down = (name: string) => page.getByRole("button", { name: `Move ${name} down` });
+  await expect(up("Negroni")).toBeDisabled();
+  await expect(down("Last Word")).toBeDisabled();
+  await up("Last Word").click();
+  await expect(pinned(page)).toHaveText(["Negroni", "Last Word", "Aperol Spritz"]);
+  await expect(up("Last Word")).toBeFocused();
+  await up("Last Word").click();
+  // Now first, so Up is disabled and focus moves to Down.
+  await expect(down("Last Word")).toBeFocused();
+  await down("Negroni").click();
+  await expect(pinned(page)).toHaveText(["Last Word", "Aperol Spritz", "Negroni"]);
+  await expect(up("Negroni")).toBeFocused();
+  await choice(page, LONG, "Pinned").check();
+  await page.getByRole("button", { name: `Unpin ${LONG}` }).click();
+  await expect(page.getByRole("button", { name: "Unpin Negroni" })).toBeFocused();
+  await expect(choice(page, LONG, "Default")).toBeChecked();
+  await assertLayout(page);
+
+  await expect(page.getByText("Unsaved changes")).toBeVisible();
+  await saveButton(page).click();
+  await expect(saved(page)).toBeVisible();
+  await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+  expect(Object.keys(bodies[0]!).sort()).toEqual([
+    "excludedCocktailIds",
+    "expectedUpdatedAt",
+    "pinnedCocktailIds",
+    "rotationSettings",
+  ]);
+  expect(await storedSettings()).toMatchObject({
+    pinned: ["Last Word", "Aperol Spritz", "Negroni"],
+    excluded: ["Daiquiri"],
+  });
+
+  const server = (await (await context.request.get("/api/v1/promotion/preview")).json()) as {
+    slides: { name: string; heroPhoto: { thumbUrl: string } }[];
+  };
+  expect(server.slides.map((slide) => slide.name)).toEqual(["Aperol Spritz", "Negroni", "Boulevardier", LONG]);
+  await expect(slides(page)).toHaveText(server.slides.map((slide) => slide.name));
+  await expect(page.getByText("4 eligible slides")).toBeVisible();
+  await expect(page.getByText("1 excluded")).toBeVisible();
+  for (const [index, slide] of server.slides.entries()) {
+    const image = page.getByTestId("preview-slide").nth(index).getByRole("img", { name: slide.name });
+    await expect(image).toHaveAttribute("src", slide.heroPhoto.thumbUrl);
+    await image.scrollIntoViewIfNeeded();
+    await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  }
+  await expect(ineligible(page)).toContainText("Last Word (#1)");
+  await expect(ineligible(page).getByText("Not Makeable", { exact: true })).toBeVisible();
+  await expect(ineligible(page).getByText("No Hero Photo", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("qr-placeholder")).toHaveCount(4);
+  await expect(page.getByTestId("qr-placeholder").first()).toContainText("live Rolling QR codes are generated only");
+  const negroni = page.getByTestId("preview-slide").nth(1);
+  await expect(negroni).toContainText("4.5 ★ (1)");
+  await expect(negroni).toContainText(XSS);
+  await expect(negroni.getByTestId("avatar-initials")).toHaveText("AR");
+  await expect(page.getByTestId("preview-slide").first()).toContainText("Be the first to rate!");
+  await assertLayout(page);
+
+  const refreshed = page.waitForResponse((response) => response.url().endsWith("/api/v1/promotion/preview"));
+  await page.getByRole("button", { name: "Refresh Preview" }).click();
+  await refreshed;
+
+  expect(traffic.urls.filter((url) => url.includes("/api/v1/promotion/deck"))).toEqual([]);
+  expect(traffic.urls.filter((url) => url.includes("/enter/qr"))).toEqual([]);
+  const received = await Promise.all(traffic.bodies);
+  expect(received.filter((body) => body.includes("/enter/qr?t="))).toEqual([]);
+  expect(await page.content()).not.toContain("/enter/qr?t=");
+  expect(await page.content()).not.toContain("@example.com");
+  expect(traffic.problems).toEqual([]);
+  expect((await context.cookies()).some((cookie) => cookie.name === "hb_display")).toBe(true);
+});
+
+test("T25 validates without clamping and resolves 409 by reloading or overwriting", async ({ context, page }) => {
+  const { userProfileId } = await signInCoHost(context);
+  const token = await seedWriteToken(userProfileId);
+  const negroni = await seedCocktail("Negroni", { hue: 5 });
+  await seedCocktail("Aperol Spritz", { hue: 20 });
+  const bodies = puts(page);
+  await open(page);
+
+  for (const [input, value, message] of [
+    [slideInput(page), "3", "Enter a whole number from 5 to 60 seconds."],
+    [slideInput(page), "61", "Enter a whole number from 5 to 60 seconds."],
+    [slideInput(page), "", "Enter a whole number from 5 to 60 seconds."],
+    [slideInput(page), "7.5", "Enter a whole number from 5 to 60 seconds."],
+    [commentInput(page), "2", "Enter a whole number from 3 to 20 seconds."],
+    [commentInput(page), "25", "Enter a whole number from 3 to 20 seconds."],
+  ] as const) {
+    const before = await input.inputValue();
+    await input.fill(value);
+    await input.blur();
+    await expect(page.getByText(message)).toBeVisible();
+    await expect(input).toHaveValue(value);
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(saveButton(page)).toBeDisabled();
+    await assertLayout(page);
+    await input.fill(before);
+  }
+  await slideInput(page).press("Enter");
+  await expect(saved(page)).toBeVisible();
+  bodies.length = 0;
+
+  await commentInput(page).fill("20");
+  await expect(page.getByText("Comments only rotate within a slide")).toBeVisible();
+  await rotateBox(page).uncheck();
+  await expect(page.getByText("Comments only rotate within a slide")).toHaveCount(0);
+  await expect(commentInput(page)).toBeEditable();
+  await commentInput(page).fill("9");
+  await slideInput(page).fill("30");
+  await choice(page, "Aperol Spritz", "Excluded").check();
+
+  const theirs = await changeElsewhere(context, token, 40, [negroni]);
+  await saveButton(page).click();
+  const conflict = page.getByRole("alert").filter({ hasText: "409 CONFLICT" });
+  await expect(conflict).toContainText(theirs);
+  await expect(slideInput(page)).toHaveValue("30");
+  await expect(commentInput(page)).toHaveValue("9");
+  await expect(rotateBox(page)).not.toBeChecked();
+  await expect(choice(page, "Aperol Spritz", "Excluded")).toBeChecked();
+  await expect(choice(page, "Negroni", "Default")).toBeChecked();
+  expect(await storedSettings()).toMatchObject({ slide: 40, pinned: ["Negroni"], excluded: [] });
+  await assertLayout(page);
+
+  await conflict.getByRole("button", { name: "Reload Latest Settings" }).click();
+  await expect(conflict).toHaveCount(0);
+  await expect(slideInput(page)).toHaveValue("40");
+  await expect(commentInput(page)).toHaveValue("7");
+  await expect(rotateBox(page)).toBeChecked();
+  await expect(pinned(page)).toHaveText(["Negroni"]);
+  await expect(choice(page, "Aperol Spritz", "Default")).toBeChecked();
+  await expect(slides(page)).toHaveText(["Negroni", "Aperol Spritz"]);
+
+  await slideInput(page).fill("22");
+  await choice(page, "Aperol Spritz", "Pinned").check();
+  await changeElsewhere(context, token, 50);
+  await saveButton(page).click();
+  await expect(conflict).toBeVisible();
+  await conflict.getByRole("button", { name: "Overwrite with My Changes" }).click();
+  await expect(saved(page)).toBeVisible();
+  await expect(conflict).toHaveCount(0);
+  expect(bodies.at(-2)).toHaveProperty("expectedUpdatedAt");
+  expect(bodies.at(-1)).not.toHaveProperty("expectedUpdatedAt");
+  expect(await storedSettings()).toEqual({
+    slide: 22,
+    rotate: true,
+    comment: 7,
+    pinned: ["Negroni", "Aperol Spritz"],
+    excluded: [],
+  });
+  await expect(slides(page)).toHaveText(["Negroni", "Aperol Spritz"]);
+
+  // The next ordinary save carries the new token, so it does not conflict.
+  await slideInput(page).fill("23");
+  await saveButton(page).click();
+  await expect(saved(page)).toBeVisible();
+  expect(await storedSettings()).toMatchObject({ slide: 23 });
+});
+
+test("reorders pinned Cocktails by drag and drop", async ({ context, page }) => {
+  await signInCoHost(context);
+  for (const name of ["Americano", "Bellini", "Cosmopolitan"]) await seedCocktail(name);
+  await open(page);
+  for (const name of ["Americano", "Bellini", "Cosmopolitan"]) await choice(page, name, "Pinned").check();
+  const items = page.getByTestId("pinned-item");
+  await items.nth(2).locator("bdi").dragTo(items.nth(0).locator("bdi"));
+  await expect(pinned(page)).toHaveText(["Cosmopolitan", "Americano", "Bellini"]);
+  await items.nth(0).locator("bdi").dragTo(items.nth(2).locator("bdi"));
+  await expect(pinned(page)).toHaveText(["Americano", "Bellini", "Cosmopolitan"]);
+  await items.nth(1).locator("bdi").dragTo(items.nth(0).locator("bdi"));
+  await saveButton(page).click();
+  await expect(saved(page)).toBeVisible();
+  expect((await storedSettings()).pinned).toEqual(["Bellini", "Americano", "Cosmopolitan"]);
+  await expect(slides(page)).toHaveText(["Bellini", "Americano", "Cosmopolitan"]);
+});
+
+test("shows no settings or catalog data to anyone but a Co-Host", async ({ context, page }) => {
+  await seedCocktail("Secret Negroni");
+  const check = async (location: string | RegExp) => {
+    const response = await context.request.get(PATH, { maxRedirects: 0 });
+    expect(response.status()).toBeGreaterThanOrEqual(300);
+    expect(await response.text()).not.toContain("Secret Negroni");
+    const traffic = recordTraffic(page);
+    await page.goto(PATH);
+    expect(new URL(page.url()).pathname).toMatch(location);
+    await expect(page.getByLabel("Slide Duration (5–60 seconds)")).toHaveCount(0);
+    expect(traffic.urls.filter((url) => url.includes("/api/v1/promotion/"))).toEqual([]);
+  };
+  await check(/^\/gate$/);
+  await addGuestPass(context);
+  await check(/^\/(gate)?$/);
+  await signInLockedGuest(context);
+  await check(/^\/(gate)?$/);
+  for (const path of [SETTINGS, "/api/v1/promotion/preview"]) {
+    const response = await context.request.get(path);
+    expect(response.status()).toBe(403);
+    expect(await response.text()).not.toContain("Secret Negroni");
+  }
+});
+
+test("maps 422 fields to their controls and keeps the draft", async ({ context, page }) => {
+  await signInCoHost(context);
+  const doomed = await seedCocktail("Doomed Sour");
+  await seedCocktail("Negroni");
+  await open(page);
+  await choice(page, "Doomed Sour", "Pinned").check();
+  await slideInput(page).fill("12");
+
+  // A real 422: the Cocktail is deleted after the page loaded it.
+  await query("DELETE FROM cocktails WHERE id = $1", [doomed]);
+  await saveButton(page).click();
+  const row = page.getByTestId("override-row").filter({ hasText: "Doomed Sour" });
+  await expect(row).toContainText("No such cocktail.");
+  await expect(page.getByTestId("pinned-item")).toContainText("No such cocktail.");
+  await expect(slideInput(page)).toHaveValue("12");
+  await choice(page, "Doomed Sour", "Default").check();
+  await expect(page.getByText("No such cocktail.")).toHaveCount(0);
+
+  await page.route(`**${SETTINGS}`, (route) =>
+    route.request().method() === "PUT"
+      ? fail(route, 422, "VALIDATION_ERROR", {
+          fields: [{ field: "rotationSettings.commentRotationSeconds", code: "too_big", message: "Server says no." }],
+        })
+      : route.continue(),
+  );
+  await saveButton(page).click();
+  await expect(commentInput(page)).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#comment-seconds-error")).toHaveText("Server says no.");
+  await expect(slideInput(page)).toHaveValue("12");
+  await commentInput(page).fill("6");
+  await expect(page.locator("#comment-seconds-error")).toHaveCount(0);
+});
+
+test("keeps the draft through a 503 and a network failure, then saves on retry", async ({ context, page }) => {
+  await signInCoHost(context);
+  await seedCocktail("Negroni");
+  await open(page);
+  let attempts = 0;
+  await page.route(`**${SETTINGS}`, (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    attempts++;
+    if (attempts === 1) return fail(route, 503, "SERVICE_UNAVAILABLE");
+    if (attempts === 2) return route.abort();
+    return route.continue();
+  });
+  await slideInput(page).fill("45");
+  await choice(page, "Negroni", "Excluded").check();
+  await saveButton(page).click();
+  const banner = page.getByRole("alert").filter({ hasText: "Your edits are kept." });
+  await expect(banner).toBeVisible();
+  await expect(slideInput(page)).toHaveValue("45");
+  await expect(choice(page, "Negroni", "Excluded")).toBeChecked();
+  await assertLayout(page);
+  await banner.getByRole("button", { name: "Try Again" }).click();
+  await expect(banner).toContainText("Could not reach the server");
+  await banner.getByRole("button", { name: "Try Again" }).click();
+  await expect(saved(page)).toBeVisible();
+  expect(await storedSettings()).toMatchObject({ slide: 45, excluded: ["Negroni"] });
+});
+
+test("offers sign-in when the Co-Host session expires, keeping the draft", async ({ context, page }) => {
+  await signInCoHost(context);
+  await open(page);
+  await slideInput(page).fill("33");
+  await query("UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 minute'");
+  const response = page.waitForResponse((r) => r.request().method() === "PUT");
+  await saveButton(page).click();
+  expect((await (await response).json()).error.code).toBe("COHOST_SESSION_EXPIRED");
+  await expect(page.getByRole("link", { name: "Sign in again" })).toHaveAttribute(
+    "href",
+    `/auth/google/start?returnTo=${encodeURIComponent(PATH)}`,
+  );
+  await expect(slideInput(page)).toHaveValue("33");
+  await assertLayout(page);
+});
+
+test("previews the standby screen when no slide is eligible", async ({ context, page }) => {
+  await signInCoHost(context);
+  await open(page);
+  await expect(page.getByText("0 eligible slides")).toBeVisible();
+  const standby = page.getByTestId("preview-standby");
+  await expect(standby).toContainText("standby screen");
+  await expect(standby.getByTestId("qr-placeholder")).toBeVisible();
+  await expect(page.getByTestId("preview-slide")).toHaveCount(0);
+  await assertLayout(page);
+});
+
+test("loads more than 100 Cocktails, and never shows a partial list as whole", async ({ context, page }) => {
+  await signInCoHost(context);
+  for (let index = 0; index < 105; index++) {
+    await seedCocktail(`Drink ${String(index).padStart(3, "0")}`, { photo: false });
+  }
+  let broken = true;
+  await page.route("**/api/v1/cocktails?*", (route) =>
+    broken && route.request().url().includes("offset=100") ? fail(route, 503, "SERVICE_UNAVAILABLE") : route.continue(),
+  );
+  await open(page);
+  await expect(page.getByText("Could not load the whole cocktail list.")).toBeVisible();
+  await expect(page.getByTestId("override-row")).toHaveCount(0);
+  broken = false;
+  await page.getByRole("button", { name: "Retry cocktail list" }).click();
+  await expect(page.getByTestId("override-row")).toHaveCount(105);
+  await page.getByLabel("Search cocktails").fill("drink 104");
+  await expect(page.getByTestId("override-row")).toHaveCount(1);
+  await choice(page, "Drink 104", "Pinned").check();
+  await saveButton(page).click();
+  await expect(saved(page)).toBeVisible();
+  expect((await storedSettings()).pinned).toEqual(["Drink 104"]);
+});
+
+test("keeps edits made during a save, and ignores a preview that arrives late", async ({ context, page }) => {
+  await signInCoHost(context);
+  await seedCocktail("Negroni");
+  await seedCocktail("Aperol Spritz");
+
+  // The first preview is answered now, from the old settings, but delivered only at the end.
+  let deliverOld!: () => void;
+  const oldHeld = new Promise<void>((resolve) => (deliverOld = resolve));
+  let previews = 0;
+  await page.route("**/api/v1/promotion/preview", async (route) => {
+    if (previews++ > 0) return route.continue();
+    const response = await route.fetch();
+    await oldHeld;
+    await route.fulfill({ response });
+  });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**${SETTINGS}`, async (route) => {
+    if (route.request().method() === "PUT") await held;
+    await route.continue();
+  });
+  await page.goto(PATH);
+  await choice(page, "Negroni", "Pinned").check();
+  await saveButton(page).click();
+  await expect(page.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await slideInput(page).fill("44");
+  release();
+  await expect(saved(page)).toBeVisible();
+  await expect(slideInput(page)).toHaveValue("44");
+  await expect(page.getByText("Unsaved changes")).toBeVisible();
+  await expect(slides(page)).toHaveText(["Negroni", "Aperol Spritz"]);
+  deliverOld();
+  await page.waitForLoadState("networkidle");
+  await expect(slides(page)).toHaveText(["Negroni", "Aperol Spritz"]);
+  await saveButton(page).click();
+  await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+  expect(await storedSettings()).toMatchObject({ slide: 44, pinned: ["Negroni"] });
+});

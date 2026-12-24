@@ -41,6 +41,7 @@ const LINKS = [
   ["/admin/cocktails", "Cocktails"],
   ["/admin/inventory", "Inventory"],
   ["/admin/moderation", "Moderation"],
+  ["/admin/promotion", "Promotion"],
   ["/admin/access", "Access"],
   ["/admin/displays", "Displays"],
   ["/admin/tokens", "Tokens"],
