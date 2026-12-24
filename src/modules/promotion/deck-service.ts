@@ -19,6 +19,7 @@ import { logDbWarning } from "@/modules/access/rate-limit";
 import type { AuthContext } from "@/modules/access/types";
 import {
   listMakeableCocktailsWithHeroAndKeyIngredients,
+  lockCocktailsForKeyShare,
   type PromotionCandidateCocktail,
   type PromotionCandidateHeroPhoto,
 } from "@/modules/catalog/projections";
@@ -31,6 +32,7 @@ export interface PromotionDeps {
   /** Unix seconds. */
   clock: () => number;
   listMakeableCocktailsWithHeroAndKeyIngredients: typeof listMakeableCocktailsWithHeroAndKeyIngredients;
+  lockCocktailsForKeyShare: typeof lockCocktailsForKeyShare;
   getAggregateRatings: typeof getAggregateRatings;
   getEligibleHighRaterComments: typeof getEligibleHighRaterComments;
   mintRollingQrTokensForDeck: typeof mintRollingQrTokensForDeck;
@@ -40,6 +42,7 @@ const resolveDeps = (overrides: Partial<PromotionDeps>): PromotionDeps => ({
   db,
   clock: () => Math.floor(Date.now() / 1000),
   listMakeableCocktailsWithHeroAndKeyIngredients,
+  lockCocktailsForKeyShare,
   getAggregateRatings,
   getEligibleHighRaterComments,
   mintRollingQrTokensForDeck,
@@ -247,7 +250,8 @@ async function buildDeck(auth: AuthContext, deps: PromotionDeps) {
 export function matchesIfNoneMatch(header: string | null, etag: string): boolean {
   if (header === null) return false;
   return header.split(",").some((candidate) => {
-    const tag = candidate.trim();
+    // Compared weakly (RFC 9110 §13.1.2): a compressing proxy may hand the tag back as W/.
+    const tag = candidate.trim().replace(/^W\//, "");
     return tag === "*" || tag === etag;
   });
 }
@@ -380,6 +384,9 @@ async function writeSettings(input: ReturnType<typeof parseUpdate>, tx: DbExecut
   }
 
   const allIds = [...input.pinned, ...input.excluded];
+  // Before the overrides are replaced: re-inserting one needs this lock, while deleteCocktail holds the
+  // cocktail and waits for the override, which deadlocks. A delete that wins shows up as unknown below.
+  await deps.lockCocktailsForKeyShare(allIds, tx);
   const candidates =
     allIds.length === 0
       ? []

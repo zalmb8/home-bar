@@ -2,7 +2,7 @@
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { v7 as uuidv7 } from "uuid";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { POST as rotateRoute } from "@/app/api/v1/access/house-code/route";
 import { GET as openApiRoute } from "@/app/api/v1/openapi.json/route";
@@ -14,7 +14,8 @@ import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
-import { mintRollingQrTokensForDeck } from "@/modules/access/projections";
+import { mintRollingQrToken, mintRollingQrTokensForDeck } from "@/modules/access/projections";
+import { deleteCocktail, setCatalogWriteAdaptersForTest } from "@/modules/catalog/write-service";
 import { handleDeckRequest, matchesIfNoneMatch } from "@/modules/promotion/deck-service";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
@@ -355,18 +356,20 @@ describe("T6: strong ETag check-in", () => {
     const kept = await cocktail({ name: "A" });
     const toggled = await cocktail({ name: "B" });
     const reviewId = await review(kept.id, 5, "Great", new Date("2026-12-01T00:00:00Z"));
-    const { id, cookie: firstCookie } = await display();
+    const { cookie: firstCookie } = await display();
     let cookie = firstCookie;
 
     const first = await send(deckAt(BUCKET_START), { cookie });
     let etag = first.headers.get("etag")!;
-    const lastCheckIn = async () =>
-      (await getDb().select().from(schema.promotionDisplaySessions).where(eq(schema.promotionDisplaySessions.id, id)))[0]!
-        .lastCheckInAt;
-    await vi.waitFor(async () => expect(await lastCheckIn()).not.toBeNull());
-    const stamped = await lastCheckIn();
 
-    const unchanged = await send(deckAt(BUCKET_START + 30), { cookie, "if-none-match": `"other", ${etag}` });
+    // Polls as a display this process has not stamped, so its own write throttle does not apply.
+    const stale = new Date(Date.now() - 16 * 60_000);
+    const idle = await display({ lastCheckInAt: stale });
+    const lastCheckIn = async () =>
+      (await getDb().select().from(schema.promotionDisplaySessions).where(eq(schema.promotionDisplaySessions.id, idle.id)))[0]!
+        .lastCheckInAt!.getTime();
+
+    const unchanged = await send(deckAt(BUCKET_START + 30), { cookie: idle.cookie, "if-none-match": `"other", ${etag}` });
     expect(unchanged.status).toBe(304);
     expect(unchanged.text).toBe("");
     expect(unchanged.headers.get("etag")).toBe(etag);
@@ -374,7 +377,7 @@ describe("T6: strong ETag check-in", () => {
     expect(unchanged.headers.get("cache-control")).toBe("private, no-cache");
     expect(unchanged.headers.get("vary")).toBe("Cookie");
     expect(unchanged.headers.get("x-ratelimit-limit")).toBe("10");
-    expect(await lastCheckIn()).toEqual(stamped);
+    await vi.waitFor(async () => expect(await lastCheckIn()).toBeGreaterThan(stale.getTime()));
 
     const changed = async (nowUnix = BUCKET_START + 30) => {
       const next = await send(deckAt(nowUnix), { cookie, "if-none-match": etag });
@@ -446,10 +449,10 @@ describe("T6: strong ETag check-in", () => {
     expect(after.body.deckVersion).not.toBe(before.body.deckVersion);
   });
 
-  it("matches strong tags and the wildcard only", () => {
+  it("compares tags weakly and accepts the wildcard", () => {
     expect(matchesIfNoneMatch('"a", "b"', '"b"')).toBe(true);
     expect(matchesIfNoneMatch("*", '"b"')).toBe(true);
-    expect(matchesIfNoneMatch('W/"b"', '"b"')).toBe(false);
+    expect(matchesIfNoneMatch('W/"b"', '"b"')).toBe(true);
     expect(matchesIfNoneMatch(null, '"b"')).toBe(false);
   });
 });
@@ -459,6 +462,7 @@ describe("T7: zero-token preview", () => {
     const { c1, c2, c3, c4, c6 } = await seedDeck();
     const { cookie } = await display();
     vi.mocked(mintRollingQrTokensForDeck).mockClear();
+    vi.mocked(mintRollingQrToken).mockClear();
 
     for (const headers of [host, { ...host, cookie: `${host.cookie}; ${cookie}` }]) {
       const { status, body, headers: sent, text } = await preview(headers);
@@ -475,6 +479,7 @@ describe("T7: zero-token preview", () => {
       expect(text).not.toContain("/enter/qr");
     }
     expect(mintRollingQrTokensForDeck).not.toHaveBeenCalled();
+    expect(mintRollingQrToken).not.toHaveBeenCalled();
   });
 
   it("refuses tokens, displays and guests", async () => {
@@ -537,8 +542,6 @@ describe("T9: validation", () => {
       rotation({ slideDurationSeconds: 10.5 }),
       rotation({ commentRotationSeconds: 2 }),
       rotation({ commentRotationSeconds: 21 }),
-      update({ pinnedCocktailIds: many }),
-      update({ excludedCocktailIds: many }),
       update({ pinnedCocktailIds: [id, id] }),
       update({ excludedCocktailIds: [id, id.toUpperCase()] }),
       update({ pinnedCocktailIds: [id], excludedCocktailIds: [id.toUpperCase()] }),
@@ -554,6 +557,12 @@ describe("T9: validation", () => {
       const result = await put(await bearer("write"), body);
       expect([result.status, result.body.error.code]).toEqual([422, "VALIDATION_ERROR"]);
       expect(result.body.error.details.fields.length).toBeGreaterThan(0);
+    }
+    // The cap, not the existence check, refuses 501 ids.
+    for (const field of ["pinnedCocktailIds", "excludedCocktailIds"]) {
+      const result = await put(await bearer("write"), update({ [field]: many }));
+      expect(result.status).toBe(422);
+      expect(result.body.error.details.fields).toContainEqual(expect.objectContaining({ field, code: "too_big" }));
     }
     const unknown = await put(host, update({ pinnedCocktailIds: [id, uuidv7()] }));
     expect(unknown.body.error.details.fields).toEqual([
@@ -640,6 +649,66 @@ describe("T10: concurrency and persistence", () => {
   });
 });
 
+describe("saves overlapping a cocktail delete (DI-1)", () => {
+  const remove = (id: string) => deleteCocktail(id, { confirmDeleteReviews: false, expectedReviewCount: null });
+  const lockWaiters = async () => {
+    const { rows } = await getDb().execute<{ waiting: number }>(
+      "SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+    );
+    return rows[0]!.waiting;
+  };
+
+  afterEach(() => setCatalogWriteAdaptersForTest());
+
+  it("waits for a delete in progress, then answers unknown_cocktail", async () => {
+    const doomed = await cocktail();
+    const kept = await cocktail();
+    const body = update({ pinnedCocktailIds: [doomed.id, kept.id] });
+    expect((await put(host, body)).status).toBe(200);
+
+    // Pauses the delete after it has locked the cocktail row and before it deletes it.
+    let locked!: () => void;
+    let resume!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const gate = new Promise<void>((resolve) => (resume = resolve));
+    setCatalogWriteAdaptersForTest({
+      enqueueMediaDeletions: async () => {
+        locked();
+        await gate;
+      },
+      triggerOutboxDrain: () => {},
+    });
+
+    const deleted = remove(doomed.id);
+    await isLocked;
+    const saved = put(host, body);
+    await vi.waitFor(async () => expect(await lockWaiters()).toBeGreaterThan(0));
+    resume();
+
+    await expect(deleted).resolves.toMatchObject({ deleted: true });
+    const result = await saved;
+    expect(result.status).toBe(422);
+    expect(result.body.error.details.fields).toEqual([
+      { field: "pinnedCocktailIds.0", code: "unknown_cocktail", message: "No such cocktail." },
+    ]);
+  });
+
+  it("never deadlocks across unpaced overlaps", async () => {
+    setCatalogWriteAdaptersForTest({ enqueueMediaDeletions: async () => {}, triggerOutboxDrain: () => {} });
+    const kept = await cocktail();
+    for (let run = 0; run < 15; run++) {
+      const doomed = await cocktail();
+      const body = update({ pinnedCocktailIds: [doomed.id, kept.id] });
+      const writer = await bearer("write");
+      expect((await put(writer, body)).status).toBe(200);
+      const [result, deleted] = await Promise.all([put(writer, body), remove(doomed.id)]);
+      expect(deleted.deleted).toBe(true);
+      expect([200, 422]).toContain(result.status);
+      expect((await storedState()).overrides.map((row) => row.cocktailId)).toEqual([kept.id]);
+    }
+  });
+});
+
 describe("T11: OpenAPI", () => {
   it("publishes the four operations", async () => {
     const response = await openApiRoute(new Request(`${ORIGIN}/api/v1/openapi.json`, { headers: host }));
@@ -659,5 +728,11 @@ describe("T11: OpenAPI", () => {
     for (const operation of [operations.deck, operations.preview]) expect(operation.description).toContain("Hard Ban 2");
     for (const operation of Object.values(operations)) expect(Object.keys(operation.responses)).toContain("503");
     expect(Object.keys(operations.write.responses)).toEqual(expect.arrayContaining(["400", "409", "422", "429"]));
+    const rotationOf = (content: { "application/json": { schema: { properties: Record<string, object> } } }) =>
+      content["application/json"].schema.properties.rotationSettings;
+    for (const operation of [operations.deck, operations.preview, operations.read, operations.write]) {
+      expect(rotationOf(operation.responses["200"].content)).not.toHaveProperty("additionalProperties");
+    }
+    expect(rotationOf(operations.write.requestBody.content)).toHaveProperty("additionalProperties", false);
   });
 });

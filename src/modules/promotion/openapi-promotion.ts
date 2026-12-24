@@ -64,6 +64,9 @@ export const updateSettingsBody = z.strictObject({
   expectedUpdatedAt: z.iso.datetime().optional(),
 });
 
+// Not strict: clients ignore response fields they do not know (ADR-004).
+const rotationResponse = z.object(rotationSettings.shape);
+
 const uuid = z.string().openapi({ format: "uuid" });
 const dateTime = z.string().openapi({ format: "date-time" });
 
@@ -94,7 +97,7 @@ const deckResponse = z.object({
   deckVersion: z.string(),
   serverTime: dateTime,
   qrTokenExpiresAt: dateTime,
-  rotationSettings,
+  rotationSettings: rotationResponse,
   standbyQrUrl: z.string(),
   slides: z.array(slide),
 });
@@ -110,14 +113,14 @@ const previewResponse = z.object({
   generatedAt: dateTime,
   qrTokenExpiresAt: z.null(),
   standbyQrUrl: z.null(),
-  rotationSettings,
+  rotationSettings: rotationResponse,
   eligibleCount: z.int().min(0),
   excludedCount: z.int().min(0),
   slides: z.array(slide.extend({ heroPhoto: heroPhoto.extend({ thumbUrl: z.string() }), qrUrl: z.null() })),
   ineligiblePinnedCocktails: ineligiblePinned,
 });
 const settingsResponse = z.object({
-  rotationSettings,
+  rotationSettings: rotationResponse,
   pinnedCocktailIds: z.array(uuid),
   excludedCocktailIds: z.array(uuid),
   ineligiblePinnedCocktails: ineligiblePinned,
