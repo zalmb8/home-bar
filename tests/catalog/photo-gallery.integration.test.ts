@@ -1,11 +1,15 @@
 // VER-004 T22-T26 and the photo route OpenAPI boundary (STR-022) against the real route handlers,
 // PostgreSQL 16 and the LocalFs store.
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { asc, eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
+import pg from "pg";
 import sharp from "sharp";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -490,6 +494,73 @@ describe("upload input, idempotency and backpressure", () => {
   });
 });
 
+describe("unknown commit outcome", () => {
+  const lost = () => new Error("Connection terminated unexpectedly");
+
+  /** Lets the upload's COMMIT succeed but loses its acknowledgement. */
+  function loseCommitAck(failCheck: boolean) {
+    const original = pg.Client.prototype.query as (...args: unknown[]) => Promise<unknown>;
+    const state = { armed: false, lost: false };
+    vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      const [query] = args;
+      const text = typeof query === "string" ? query : (query as { text: string }).text;
+      if (state.armed && !state.lost && /^commit/i.test(text)) {
+        state.lost = true;
+        return original.apply(this, args).then(() => Promise.reject(lost()));
+      }
+      if (failCheck && state.lost && /for update/i.test(text)) return Promise.reject(lost());
+      return original.apply(this, args);
+    } as never);
+    const deps: Partial<PhotoServiceDeps> = {
+      processAndUploadCocktailPhoto: async (...args) => {
+        const result = await processAndUploadCocktailPhoto(...args);
+        state.armed = true;
+        return result;
+      },
+    };
+    return { state, deps };
+  }
+
+  it.each([
+    ["the commit check also fails", true],
+    ["the commit check finds the row", false],
+  ])("keeps a committed photo's blobs when %s", async (_name, failCheck) => {
+    const id = await addCocktail();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { state, deps } = loseCommitAck(failCheck);
+    const res = await upload(id, {}, { deps });
+    expect(state.lost).toBe(true);
+    expect(res.status).toBe(503);
+    vi.restoreAllMocks();
+    expect(await rows(id)).toHaveLength(1);
+    expect(await blobKeys()).toHaveLength(3);
+  });
+});
+
+it("replays a same-key retry that finds the gallery just filled", async () => {
+  const id = await addCocktail();
+  for (let i = 0; i < 19; i++) await seedPhoto(id, i === 0, i);
+  const headers = { "idempotency-key": "last-place" };
+  const original = pg.Pool.prototype.query as (...args: unknown[]) => unknown;
+  let winner: Awaited<ReturnType<typeof upload>> | undefined;
+  let intercepted = false;
+  // The first gallery count waits for a whole same-key upload, so it sees 20 after a missed lookup.
+  vi.spyOn(pg.Pool.prototype, "query").mockImplementation(function (this: pg.Pool, ...args: unknown[]) {
+    const text = (args[0] as { text?: string }).text ?? "";
+    if (intercepted || !/count\("cocktail_photos"\."id"\)/.test(text)) return original.apply(this, args);
+    intercepted = true;
+    return upload(id, {}, { headers }).then((res) => {
+      winner = res;
+      return original.apply(this, args);
+    });
+  } as never);
+  const retry = await upload(id, {}, { headers });
+  expect(winner?.status).toBe(201);
+  expect([retry.status, retry.body]).toEqual([201, winner!.body]);
+  expect(await rows(id)).toHaveLength(20);
+});
+
 // --- T23 -------------------------------------------------------------------
 
 describe("T23 gallery cap", () => {
@@ -707,6 +778,21 @@ describe("authorization and limits", () => {
   });
 });
 
+describe("upload response headers", () => {
+  it("replaces a client request id and adds HSTS in production", async () => {
+    vi.stubEnv("APP_ENV", "production");
+    try {
+      const headers = { "x-request-id": "req_chosen_by_client" };
+      const res = await upload("nope", {}, { headers });
+      expect(res.headers.get("x-request-id")).toMatch(/^req_[0-9a-f]{32}$/);
+      expect(res.body.error.requestId).toBe(res.headers.get("x-request-id"));
+      expect(res.headers.get("strict-transport-security")).toBe("max-age=31536000; includeSubDomains");
+    } finally {
+      vi.stubEnv("APP_ENV", "test");
+    }
+  });
+});
+
 describe("OpenAPI single-owner boundary", () => {
   it("registers exactly the four photo operations on three paths", () => {
     const paths = buildOpenApiDocument().paths!;
@@ -720,5 +806,159 @@ describe("OpenAPI single-owner boundary", () => {
     expect(Object.keys(paths[base]!.post!.responses!)).toEqual(
       expect.arrayContaining(["201", "413", "415", "422", "429", "503"]),
     );
+    const bodySchema = (path: string, method: "post" | "patch", type: string) =>
+      (paths[path]![method]!.requestBody as { content: Record<string, { schema: object }> }).content[type]!.schema;
+    expect(bodySchema(`${base}/{photoId}`, "patch", "application/json")).toMatchObject({
+      minProperties: 1,
+      properties: { altText: { maxLength: 200 } },
+    });
+    expect(bodySchema(base, "post", "multipart/form-data")).toMatchObject({
+      properties: { displayOrder: { maximum: 2_000_000_000 }, altText: { maxLength: 200 } },
+    });
+  });
+});
+
+// --- Built standalone server -----------------------------------------------
+
+/** A valid JPEG of exactly `bytes` bytes, padded with comment segments. */
+async function jpegOfSize(bytes: number): Promise<Buffer> {
+  const base = await sharp(image).jpeg().toBuffer();
+  const segments: Buffer[] = [];
+  let remaining = bytes - base.length;
+  while (remaining > 0) {
+    // A segment is at least 4 bytes, so never leave fewer than that for the last one.
+    const size = remaining > 65_537 ? Math.min(65_537, remaining - 4) : remaining;
+    const segment = Buffer.alloc(size);
+    segment.writeUInt16BE(0xfffe, 0);
+    segment.writeUInt16BE(size - 2, 2);
+    segments.push(segment);
+    remaining -= size;
+  }
+  return Buffer.concat([base.subarray(0, 2), ...segments, base.subarray(2)]);
+}
+
+// Needs `npm run build` first: only the real server runs Next's middleware and body handling.
+describe("RES-1: photo upload on the built standalone server", () => {
+  const port = 3122;
+  const origin = `http://127.0.0.1:${port}`;
+  const serverPath = path.resolve(".next/standalone/server.js");
+  let server: ChildProcess | undefined;
+  let output = "";
+
+  beforeAll(async () => {
+    if (!existsSync(serverPath)) throw new Error("Run `npm run build` before this test.");
+    server = spawn(process.execPath, [serverPath], {
+      env: {
+        ...process.env,
+        NODE_ENV: "production",
+        PORT: String(port),
+        HOSTNAME: "127.0.0.1",
+        APP_ORIGIN: origin,
+        // The host's prebuilt sharp cannot decode HEIC.
+        SKIP_STARTUP_CHECKS: "true",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    server.stdout!.on("data", (chunk) => (output += chunk));
+    server.stderr!.on("data", (chunk) => (output += chunk));
+    await vi.waitFor(
+      async () => {
+        if (server!.exitCode !== null) throw new Error(`server exited: ${output}`);
+        await fetch(`${origin}/api/health`);
+      },
+      { timeout: 30_000, interval: 200 },
+    );
+  }, 40_000);
+
+  afterAll(async () => {
+    if (!server || server.exitCode !== null) return;
+    const exited = new Promise((resolve) => server!.once("exit", resolve));
+    const force = setTimeout(() => server!.kill("SIGKILL"), 10_000);
+    server.kill("SIGTERM");
+    await exited;
+    clearTimeout(force);
+  }, 20_000);
+
+  const send = async (cocktailId: string, file: Buffer) => {
+    const form = new FormData();
+    form.set("file", new File([new Uint8Array(file)], "photo.jpg", { type: "image/jpeg" }));
+    const response = await fetch(`${origin}/api/v1/cocktails/${cocktailId}/photos`, {
+      method: "POST",
+      headers: { cookie: hostCookie, origin, "x-request-id": "req_chosen_by_client" },
+      body: form,
+    });
+    return { response, body: await response.json() };
+  };
+
+  const expectSecurityHeaders = (headers: Headers) => {
+    expect(headers.get("x-request-id")).toMatch(/^req_[0-9a-f]{32}$/);
+    expect(headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(headers.get("x-content-type-options")).toBe("nosniff");
+    expect(headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+  };
+
+  /** Declares a 10 MB body, sends a few bytes and never finishes. */
+  function stall(cocktailId: string, headers: Record<string, string>) {
+    return new Promise<{ status: number; code: string; reason?: string; ms: number }>((resolve, reject) => {
+      const started = Date.now();
+      const request = http.request(`${origin}/api/v1/cocktails/${cocktailId}/photos`, {
+        method: "POST",
+        headers: {
+          ...headers,
+          "content-type": "multipart/form-data; boundary=x",
+          "content-length": "10000000",
+        },
+      });
+      const giveUp = setTimeout(() => request.destroy(new Error(`no response: ${output}`)), 25_000);
+      request.on("error", reject);
+      request.on("response", (response) => {
+        let text = "";
+        response.on("data", (chunk) => (text += chunk));
+        response.on("end", () => {
+          clearTimeout(giveUp);
+          request.destroy();
+          const { error } = JSON.parse(text);
+          resolve({ status: response.statusCode!, code: error.code, reason: error.details?.reason, ms: Date.now() - started });
+        });
+      });
+      request.write("--x\r\n");
+    });
+  }
+
+  it("accepts a file of exactly 10,485,760 bytes and sets the security headers", async () => {
+    const id = await addCocktail();
+    const file = await jpegOfSize(10_485_760);
+    expect(file.length).toBe(10_485_760);
+    const { response, body } = await send(id, file);
+    expect([response.status, body.error]).toEqual([201, undefined]);
+    expectSecurityHeaders(response.headers);
+    expect(await rows(id)).toHaveLength(1);
+  });
+
+  it("answers 413 to a file one byte over", async () => {
+    const id = await addCocktail();
+    const { response, body } = await send(id, await jpegOfSize(10_485_761));
+    expect([response.status, body.error.code]).toEqual([413, "PAYLOAD_TOO_LARGE"]);
+    expectSecurityHeaders(response.headers);
+    expect(body.error.requestId).toBe(response.headers.get("x-request-id"));
+  });
+
+  it("refuses a stalled unauthenticated upload without waiting for the body", async () => {
+    const res = await stall(uuidv7(), {});
+    expect([res.status, res.code]).toEqual([401, "AUTH_REQUIRED"]);
+    expect(res.ms).toBeLessThan(5_000);
+  });
+
+  it("times out a stalled authenticated upload after the idle limit", async () => {
+    const res = await stall(await addCocktail(), { cookie: hostCookie, origin });
+    expect([res.status, res.code, res.reason]).toEqual([400, "BAD_REQUEST", "upload_timeout"]);
+    expect(res.ms).toBeGreaterThanOrEqual(14_000);
+  });
+
+  it("keeps the middleware on every other path", async () => {
+    for (const url of ["/api/health", `/api/v1/cocktails/${uuidv7()}/photos/order`]) {
+      const response = await fetch(`${origin}${url}`);
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    }
   });
 });

@@ -17,6 +17,7 @@ import {
   serviceUnavailable,
   unsupportedMediaType,
   validationError,
+  ValidationError,
   type ValidationFieldIssue,
 } from "@/lib/http/errors";
 import { toIsoUtcSeconds } from "@/lib/http/headers";
@@ -33,6 +34,8 @@ import {
 
 import { isUuid } from "./makeable";
 import {
+  MAX_ALT_TEXT,
+  MAX_DISPLAY_ORDER,
   PHOTO_MUTATION_POLICY,
   PHOTO_UPLOAD_POLICY,
   reorderPhotosBody,
@@ -44,9 +47,6 @@ export const MAX_IN_FLIGHT_UPLOADS = 4;
 const MAX_FILE_BYTES = 10_485_760;
 /** Room for the boundaries, part headers and text fields around the file. */
 export const MAX_UPLOAD_BODY_BYTES = MAX_FILE_BYTES + 65_536;
-const MAX_ALT_TEXT = 200;
-/** Leaves headroom in the int4 column for later shifts and appends. */
-const MAX_DISPLAY_ORDER = 2_000_000_000;
 const BUSY_RETRY_AFTER_SECONDS = 5;
 const ROLLBACK_WAIT_MS = 5_000;
 const UPLOAD_IDLE_TIMEOUT_MS = 15_000;
@@ -243,16 +243,22 @@ async function discardUpload(cocktailId: string, photoId: string, deps: PhotoSer
   }
 }
 
-/** A commit whose acknowledgement was lost may still have stored the row, which then needs its blobs. */
-async function wasCommitted(photoId: string): Promise<boolean> {
+/**
+ * Whether a transaction that failed after its insert stored the row anyway, say because the COMMIT
+ * acknowledgement was lost. The lock waits out a commit still running. Unknown means yes: the orphan
+ * sweeper can reclaim spare blobs, but nothing restores a committed photo's.
+ */
+async function wasCommitted(cocktailId: string, photoId: string): Promise<boolean> {
   try {
-    const rows = await getDb()
-      .select({ id: cocktailPhotos.id })
-      .from(cocktailPhotos)
-      .where(eq(cocktailPhotos.id, photoId));
-    return rows.length > 0;
-  } catch {
-    return false;
+    return await guardedTransaction(async (tx) => {
+      await tx.select({ id: cocktails.id }).from(cocktails).where(eq(cocktails.id, cocktailId)).for("update");
+      const rows = await tx.select({ id: cocktailPhotos.id }).from(cocktailPhotos).where(eq(cocktailPhotos.id, photoId));
+      return rows.length > 0;
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.name : typeof error;
+    console.error(`[catalog] photo commit state unknown photoId=${photoId} error=${reason}`);
+    return true;
   }
 }
 
@@ -282,22 +288,36 @@ export async function uploadCocktailPhoto(
 
   const cached = await lookupIdempotencyKey(request);
   if (cached.hit) return { statusCode: cached.statusCode, body: cached.body };
-  await assertGalleryHasRoom(cocktailId);
+  try {
+    await assertGalleryHasRoom(cocktailId);
+  } catch (error) {
+    // A same-key request may have committed the last photo since the lookup above.
+    if (error instanceof ValidationError) {
+      const replay = await lookupIdempotencyKey(request);
+      if (replay.hit) return { statusCode: replay.statusCode, body: replay.body };
+    }
+    throw error;
+  }
 
   const photoId = uuidv7();
   const { variants } = await deps.processAndUploadCocktailPhoto(cocktailId, photoId, Readable.from([file]));
 
   let outcome: Awaited<ReturnType<typeof withIdempotencyKey>>;
+  // Until the insert has run, a failed transaction cannot have committed the row.
+  let insertCompleted = false;
   try {
     outcome = await withIdempotencyKey({
       ...request,
-      execute: async (tx) => ({
-        statusCode: 201,
-        body: await insertPhoto(tx, cocktailId, photoId, { isHero, displayOrder, altText }, variants),
-      }),
+      execute: async (tx) => {
+        const body = await insertPhoto(tx, cocktailId, photoId, { isHero, displayOrder, altText }, variants);
+        insertCompleted = true;
+        return { statusCode: 201, body };
+      },
     });
   } catch (error) {
-    if (!(await wasCommitted(photoId))) await discardUpload(cocktailId, photoId, deps);
+    if (!insertCompleted || !(await wasCommitted(cocktailId, photoId))) {
+      await discardUpload(cocktailId, photoId, deps);
+    }
     throw error;
   }
   // A concurrent request with the same key won; this upload is redundant.
@@ -518,25 +538,50 @@ async function parseJson<T>(request: Request, schema: z.ZodType<T>): Promise<T> 
   return parsed.data;
 }
 
-export function handleUploadPhoto(
+/**
+ * The upload path bypasses `src/middleware.ts`, so this supplies its request id and headers.
+ * A client-sent X-Request-Id is replaced before anything reads it.
+ */
+async function withMiddlewareDefaults(
   request: Request,
+  handle: (request: Request) => Promise<Response>,
+): Promise<Response> {
+  const requestId = `req_${crypto.randomUUID().replaceAll("-", "")}`;
+  const headers = new Headers(request.headers);
+  headers.set("x-request-id", requestId);
+  const init = { method: request.method, headers, body: request.body, signal: request.signal, duplex: "half" };
+  const response = await handle(new Request(request.url, init as RequestInit));
+  response.headers.set("X-Request-Id", requestId);
+  response.headers.set("X-Robots-Tag", "noindex, nofollow");
+  response.headers.set("X-Content-Type-Options", "nosniff");
+  response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (process.env.APP_ENV === "production") {
+    response.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  return response;
+}
+
+export function handleUploadPhoto(
+  incoming: Request,
   params: { cocktailId: string },
   overrides: Partial<PhotoServiceDeps> = {},
 ): Promise<Response> {
   const deps = { ...LIVE_DEPS, ...overrides };
-  return accessRoute(request, PHOTO_UPLOAD_POLICY, async (auth) => {
-    const cocktailId = pathId(params.cocktailId);
-    if (!/^multipart\/form-data\s*(?:;|$)/i.test(request.headers.get("content-type")?.trim() ?? "")) {
-      throw unsupportedMediaType("The request must be multipart/form-data.");
-    }
-    // Held until the response is ready, because the file stays in memory that long.
-    const { statusCode, body } = await withUploadSlot(async () => {
-      const { metadata, file } = await readUploadForm(request, deps);
-      const idempotency = { actorKey: actorOf(auth).key, key: request.headers.get("idempotency-key") };
-      return uploadCocktailPhoto({ cocktailId, file, idempotency, ...metadata }, deps);
-    });
-    return { status: statusCode, body };
-  });
+  return withMiddlewareDefaults(incoming, (request) =>
+    accessRoute(request, PHOTO_UPLOAD_POLICY, async (auth) => {
+      const cocktailId = pathId(params.cocktailId);
+      if (!/^multipart\/form-data\s*(?:;|$)/i.test(request.headers.get("content-type")?.trim() ?? "")) {
+        throw unsupportedMediaType("The request must be multipart/form-data.");
+      }
+      // Held until the response is ready, because the file stays in memory that long.
+      const { statusCode, body } = await withUploadSlot(async () => {
+        const { metadata, file } = await readUploadForm(request, deps);
+        const idempotency = { actorKey: actorOf(auth).key, key: request.headers.get("idempotency-key") };
+        return uploadCocktailPhoto({ cocktailId, file, idempotency, ...metadata }, deps);
+      });
+      return { status: statusCode, body };
+    }),
+  );
 }
 
 export function handleUpdatePhoto(

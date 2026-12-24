@@ -18,11 +18,18 @@ const coHostWrite = <B extends "photo_upload" | "api_mutation">(rateLimitBucket:
 export const PHOTO_UPLOAD_POLICY = coHostWrite("photo_upload");
 export const PHOTO_MUTATION_POLICY = coHostWrite("api_mutation");
 
-export const updatePhotoBody = z.strictObject({
-  isHero: z.boolean().optional(),
-  // Trimmed and length-checked by the service, which counts code points.
-  altText: z.string().nullable().optional(),
-});
+export const MAX_ALT_TEXT = 200;
+/** Leaves headroom in the int4 column for later shifts and appends. */
+export const MAX_DISPLAY_ORDER = 2_000_000_000;
+
+export const updatePhotoBody = z
+  .strictObject({
+    isHero: z.boolean().optional(),
+    // Trimmed and length-checked by the service, which counts code points.
+    altText: z.string().nullable().openapi({ maxLength: MAX_ALT_TEXT }).optional(),
+  })
+  // Enforced by the route handler.
+  .openapi({ minProperties: 1 });
 
 export const reorderPhotosBody = z.strictObject({ photoIds: z.array(z.uuid()) });
 
@@ -49,8 +56,8 @@ const uploadForm = z.object({
     description: "JPEG, PNG, still WebP, HEIC or HEIF, at most 10,485,760 bytes.",
   }),
   isHero: z.enum(["true", "false"]).optional(),
-  displayOrder: z.int().min(0).optional(),
-  altText: z.string().max(200).optional(),
+  displayOrder: z.int().min(0).max(MAX_DISPLAY_ORDER).optional(),
+  altText: z.string().max(MAX_ALT_TEXT).optional(),
 });
 
 const ERRORS = {
