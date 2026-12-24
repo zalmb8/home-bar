@@ -4,11 +4,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import CocktailsPage from "@/app/(admin)/admin/cocktails/page";
 import InventoryPage from "@/app/(admin)/admin/inventory/page";
+import CocktailDetailPage from "@/app/(catalog)/cocktails/[cocktailId]/page";
+import CatalogPage from "@/app/(catalog)/page";
 import { readCatalog } from "@/components/catalog/page-guard";
-import { listCocktails, listIngredients } from "@/modules/catalog/read-service";
+import {
+  getCatalogFilterFacets,
+  getCocktailDetail,
+  listCocktails,
+  listIngredients,
+} from "@/modules/catalog/read-service";
 
 vi.mock("@/components/access/cohost-page", () => ({ requireCoHostPage: async () => true }));
+vi.mock("@/modules/access/page-auth", () => ({
+  authenticatePage: async () => ({ ok: true, auth: { requestId: "req_1" } }),
+}));
 vi.mock("@/modules/catalog/read-service", () => ({
+  getCatalogFilterFacets: vi.fn(),
+  getCocktailDetail: vi.fn(),
   listCocktails: vi.fn(),
   listIngredients: vi.fn(),
   parseCocktailListQuery: () => ({}),
@@ -30,6 +42,8 @@ const databaseError = () =>
 const output: string[] = [];
 
 beforeEach(() => {
+  // Drops any queued rejection a test did not consume.
+  vi.resetAllMocks();
   output.length = 0;
   for (const method of ["log", "info", "warn", "error", "debug"] as const) {
     vi.spyOn(console, method).mockImplementation((...args) => void output.push(args.map(String).join(" ")));
@@ -54,6 +68,27 @@ describe("SEC-N3 page read failures", () => {
     expect(error.cause).toBeUndefined();
     expect(Object.keys(error)).toEqual([]);
     expect(error.stack).not.toMatch(/guest-secret-search|hunter2|ILIKE/);
+    expect(logged()).toEqual([
+      { level: "warn", event: "catalog_page_read_failed", requestId: "req_1", error: "Error", code: "57014" },
+    ]);
+    expect(output.join("\n")).not.toMatch(LEAKS);
+  });
+
+  it.each([
+    ["catalog", () => CatalogPage({ searchParams: Promise.resolve({ q: "guest-secret-search" }) })],
+    [
+      "cocktail detail",
+      () =>
+        CocktailDetailPage({
+          params: Promise.resolve({ cocktailId: "01941f2a-0000-7000-8000-000000000001" }),
+          searchParams: Promise.resolve({}),
+        }),
+    ],
+  ])("the %s page rejects with a bare error and logs no SQL or search", async (_, render) => {
+    vi.mocked(listCocktails).mockRejectedValueOnce(databaseError());
+    vi.mocked(getCatalogFilterFacets).mockRejectedValueOnce(databaseError());
+    vi.mocked(getCocktailDetail).mockRejectedValueOnce(databaseError());
+    await expect(render()).rejects.toThrow(/^Catalog read failed$/);
     expect(logged()).toEqual([
       { level: "warn", event: "catalog_page_read_failed", requestId: "req_1", error: "Error", code: "57014" },
     ]);

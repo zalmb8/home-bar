@@ -919,6 +919,7 @@ describe("VER-004 OpenAPI and response boundaries", () => {
       expect(response.headers.get("cache-control"), name).toBe("no-store");
       expect(response.headers.get("x-robots-tag"), name).toBe("noindex, nofollow");
       expect(response.headers.get("x-request-id"), name).toMatch(/^req_/);
+      expect(response.headers.get("vary"), name).toBe("Authorization, Cookie");
     }
   });
 });
@@ -928,7 +929,7 @@ describe("VER-004 query budget and index usage", () => {
   beforeAll(async () => {
     await getDb().execute(sql`
       INSERT INTO canonical_ingredients (id, name, category, direct_in_stock)
-      SELECT gen_random_uuid(), 'Bulk Ingredient ' || i, 'other', true FROM generate_series(1, 300) i`);
+      SELECT gen_random_uuid(), 'Bulk Ingredient ' || i, 'other', false FROM generate_series(1, 300) i`);
     await getDb().execute(sql`
       INSERT INTO stocked_bottles (id, ingredient_id, brand_name, in_stock, note)
       SELECT gen_random_uuid(), id, 'Label ' || md5(name), true, 'note ' || md5(id::text)

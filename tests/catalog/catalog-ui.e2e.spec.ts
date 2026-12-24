@@ -559,6 +559,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
   });
 
   coHostTest.afterAll(async () => {
+    await resetCatalog();
     await resetAccessState();
   });
 
