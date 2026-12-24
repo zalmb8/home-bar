@@ -1,22 +1,44 @@
 // VER-004 T12-T15, plus T6-T9 through GET /api/v1/cocktails, on PostgreSQL 16 (STR-020).
 import { eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
+import pg from "pg";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import * as bottleByIdApi from "@/app/api/v1/bottles/[bottleId]/route";
+import * as bottleStockApi from "@/app/api/v1/bottles/[bottleId]/stock/route";
 import { GET as bottlesRoute } from "@/app/api/v1/bottles/route";
+import * as photoByIdApi from "@/app/api/v1/cocktails/[cocktailId]/photos/[photoId]/route";
+import * as photoOrderApi from "@/app/api/v1/cocktails/[cocktailId]/photos/order/route";
+import * as photosApi from "@/app/api/v1/cocktails/[cocktailId]/photos/route";
+import * as cocktailByIdApi from "@/app/api/v1/cocktails/[cocktailId]/route";
+import * as cocktailsApi from "@/app/api/v1/cocktails/route";
+import * as ingredientBottlesApi from "@/app/api/v1/ingredients/[ingredientId]/bottles/route";
+import * as ingredientByIdApi from "@/app/api/v1/ingredients/[ingredientId]/route";
+import * as ingredientStockApi from "@/app/api/v1/ingredients/[ingredientId]/stock/route";
+import * as ingredientsApi from "@/app/api/v1/ingredients/route";
 import { GET as cocktailRoute } from "@/app/api/v1/cocktails/[cocktailId]/route";
 import { GET as cocktailsRoute } from "@/app/api/v1/cocktails/route";
 import { GET as ingredientRoute } from "@/app/api/v1/ingredients/[ingredientId]/route";
 import { GET as ingredientsRoute } from "@/app/api/v1/ingredients/route";
+import { GET as openApiRoute } from "@/app/api/v1/openapi.json/route";
 import { closeDb, getDb } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { buildOpenApiDocument } from "@/lib/openapi/manifest";
+import { openApiRegistry } from "@/lib/openapi/registry";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
-import { getCatalogFilterFacets, getCocktailDetail, setReviewProjectionsForTest } from "@/modules/catalog/read-service";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import {
+  getCatalogFilterFacets,
+  getCocktailDetail,
+  listBottles,
+  listCocktails,
+  parseBottleListQuery,
+  parseCocktailListQuery,
+  setReviewProjectionsForTest,
+} from "@/modules/catalog/read-service";
+import { createEphemeralDb, withClient, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const HOST_EMAIL = "cohost@example.com";
@@ -783,5 +805,255 @@ describe("T15 ingredients, bottles and authentication", () => {
       const operation = paths[`/api/v1/${path}`]?.get;
       expect(Object.keys(operation?.responses ?? {})).toEqual(expect.arrayContaining(["200", "401", "403", "429", "503"]));
     }
+  });
+});
+
+// VER-004 Non-Functional and Edge Checks.
+
+/** `METHOD path` for every operation EPC-004 owns: 5 CTR-003, 12 CTR-004 and 4 photo routes. */
+const CTR_003 = [
+  "get /api/v1/cocktails",
+  "get /api/v1/cocktails/{cocktailId}",
+  "get /api/v1/ingredients",
+  "get /api/v1/ingredients/{ingredientId}",
+  "get /api/v1/bottles",
+];
+const CTR_004 = [
+  "post /api/v1/cocktails",
+  "put /api/v1/cocktails/{cocktailId}",
+  "patch /api/v1/cocktails/{cocktailId}",
+  "delete /api/v1/cocktails/{cocktailId}",
+  "post /api/v1/ingredients",
+  "patch /api/v1/ingredients/{ingredientId}",
+  "delete /api/v1/ingredients/{ingredientId}",
+  "put /api/v1/ingredients/{ingredientId}/stock",
+  "post /api/v1/ingredients/{ingredientId}/bottles",
+  "patch /api/v1/bottles/{bottleId}",
+  "delete /api/v1/bottles/{bottleId}",
+  "put /api/v1/bottles/{bottleId}/stock",
+];
+const PHOTOS = [
+  "post /api/v1/cocktails/{cocktailId}/photos",
+  "patch /api/v1/cocktails/{cocktailId}/photos/{photoId}",
+  "delete /api/v1/cocktails/{cocktailId}/photos/{photoId}",
+  "put /api/v1/cocktails/{cocktailId}/photos/order",
+];
+const EPC_004 = [...CTR_003, ...CTR_004, ...PHOTOS];
+
+interface Content {
+  content?: Record<string, { schema?: object }>;
+}
+interface Operation {
+  requestBody?: Content;
+  responses: Record<string, Content>;
+}
+
+describe("VER-004 OpenAPI and response boundaries", () => {
+  it("publishes all 21 EPC-004 operations once each, with their schemas", async () => {
+    const response = await openApiRoute(
+      await request("/api/v1/openapi.json", { cookie: await session(users.host) }),
+    );
+    expect(response.status).toBe(200);
+    const document = (await response.json()) as {
+      openapi: string;
+      paths: Record<string, Record<string, Operation>>;
+      components?: { schemas?: Record<string, unknown> };
+    };
+    expect(document.openapi).toMatch(/^3\.1\./);
+    expect(EPC_004).toHaveLength(21);
+
+    const registered = openApiRegistry.definitions.flatMap((definition) =>
+      definition.type === "route" ? [`${definition.route.method} ${definition.route.path}`] : [],
+    );
+    expect(registered.filter((name, index) => registered.indexOf(name) !== index)).toEqual([]);
+    expect(registered.filter((name) => name.includes("/photos")).sort()).toEqual([...PHOTOS].sort());
+
+    for (const name of EPC_004) {
+      const [method, path] = name.split(" ") as [string, string];
+      const operation = document.paths[path]?.[method];
+      expect(operation, name).toBeDefined();
+      const statuses = Object.keys(operation!.responses);
+      expect(statuses.some((status) => status.startsWith("2")), name).toBe(true);
+      expect(statuses, name).toEqual(expect.arrayContaining(["401", "403", "429", "503"]));
+      for (const [status, body] of Object.entries(operation!.responses)) {
+        const schema = Object.values(body.content ?? {})[0]?.schema;
+        expect(schema, `${name} ${status}`).toBeDefined();
+      }
+      if (method !== "get" && method !== "delete") {
+        expect(Object.values(operation!.requestBody?.content ?? {})[0]?.schema, name).toBeDefined();
+      }
+    }
+
+    // No schema reference dangles.
+    for (const [, component] of JSON.stringify(document.paths).matchAll(/"#\/components\/schemas\/([^"]+)"/g)) {
+      expect(document.components?.schemas?.[component!], component).toBeDefined();
+    }
+  });
+
+  it("answers all 21 operations with private, unindexed, uncached responses", async () => {
+    const modules: Record<string, object> = {
+      "/api/v1/cocktails": cocktailsApi,
+      "/api/v1/cocktails/{cocktailId}": cocktailByIdApi,
+      "/api/v1/cocktails/{cocktailId}/photos": photosApi,
+      "/api/v1/cocktails/{cocktailId}/photos/{photoId}": photoByIdApi,
+      "/api/v1/cocktails/{cocktailId}/photos/order": photoOrderApi,
+      "/api/v1/ingredients": ingredientsApi,
+      "/api/v1/ingredients/{ingredientId}": ingredientByIdApi,
+      "/api/v1/ingredients/{ingredientId}/stock": ingredientStockApi,
+      "/api/v1/ingredients/{ingredientId}/bottles": ingredientBottlesApi,
+      "/api/v1/bottles": { GET: bottlesRoute },
+      "/api/v1/bottles/{bottleId}": bottleByIdApi,
+      "/api/v1/bottles/{bottleId}/stock": bottleStockApi,
+    };
+    const params = Promise.resolve({ cocktailId: MISSING, ingredientId: MISSING, bottleId: MISSING, photoId: MISSING });
+    for (const name of EPC_004) {
+      const [method, path] = name.split(" ") as [string, string];
+      const handler = (modules[path] as Record<string, (r: Request, c: unknown) => Promise<Response>>)[
+        method.toUpperCase()
+      ]!;
+      const response = await handler(
+        new Request(`${ORIGIN}${path}`, { method: method.toUpperCase(), headers: { origin: ORIGIN } }),
+        { params },
+      );
+      expect(response.status, name).toBe(401);
+      expect(response.headers.get("cache-control"), name).toBe("no-store");
+      expect(response.headers.get("x-robots-tag"), name).toBe("noindex, nofollow");
+      expect(response.headers.get("x-request-id"), name).toMatch(/^req_/);
+    }
+  });
+});
+
+describe("VER-004 query budget and index usage", () => {
+  // Added after every other test has run, so their fixtures are not disturbed.
+  beforeAll(async () => {
+    await getDb().execute(sql`
+      INSERT INTO canonical_ingredients (id, name, category, direct_in_stock)
+      SELECT gen_random_uuid(), 'Bulk Ingredient ' || i, 'other', true FROM generate_series(1, 300) i`);
+    await getDb().execute(sql`
+      INSERT INTO stocked_bottles (id, ingredient_id, brand_name, in_stock, note)
+      SELECT gen_random_uuid(), id, 'Label ' || md5(name), true, 'note ' || md5(id::text)
+      FROM canonical_ingredients WHERE name LIKE 'Bulk %'`);
+    // The design expects fewer than 500 cocktails.
+    await getDb().execute(sql`
+      INSERT INTO cocktails (id, name, description, attribution, preparation_steps, flavor_profiles, tags)
+      SELECT gen_random_uuid(), 'Bulk ' || md5(i::text), md5('d' || i), md5('a' || i), ARRAY['Stir'],
+             ARRAY['flavor' || (i % 20)], ARRAY['tag' || (i % 30)]
+      FROM generate_series(1, 500) i`);
+    await getDb().execute(sql`
+      INSERT INTO recipe_items (id, cocktail_id, ingredient_id, quantity, unit, display_order)
+      SELECT gen_random_uuid(), c.id, i.id, 1, 'oz', 0
+      FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM cocktails WHERE name LIKE 'Bulk %') c
+      JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM canonical_ingredients WHERE name LIKE 'Bulk %') i
+        ON i.n = (c.n % 300) + 1`);
+    await getDb().execute(sql`ANALYZE`);
+  });
+
+  it("has every pg_trgm and array GIN index", async () => {
+    const { rows } = await getDb().execute<{ indexname: string; indexdef: string }>(sql`
+      SELECT indexname, indexdef FROM pg_indexes
+      WHERE tablename IN ('cocktails', 'canonical_ingredients', 'stocked_bottles') AND indexdef LIKE '%USING gin%'
+      ORDER BY indexname`);
+    expect(rows.map((row) => [row.indexname, row.indexdef.includes("gin_trgm_ops")])).toEqual([
+      ["canonical_ingredients_name_trgm_idx", true],
+      ["cocktails_attribution_trgm_idx", true],
+      ["cocktails_description_trgm_idx", true],
+      ["cocktails_flavor_profiles_gin_idx", false],
+      ["cocktails_name_trgm_idx", true],
+      ["cocktails_tags_gin_idx", false],
+      ["stocked_bottles_brand_name_trgm_idx", true],
+      ["stocked_bottles_note_trgm_idx", true],
+    ]);
+  });
+
+  interface Statement {
+    text: string;
+    values: unknown[];
+  }
+
+  /** The SQL a read really sends. */
+  async function statementsOf(run: () => Promise<unknown>): Promise<Statement[]> {
+    const sent: Statement[] = [];
+    const original = pg.Client.prototype.query as (...args: unknown[]) => unknown;
+    const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      const [query, values] = args as [string | { text: string; values?: unknown[] }, unknown[]?];
+      sent.push(
+        typeof query === "string"
+          ? { text: query, values: values ?? [] }
+          : { text: query.text, values: values ?? query.values ?? [] },
+      );
+      return original.apply(this, args);
+    } as never);
+    try {
+      await run();
+    } finally {
+      spy.mockRestore();
+    }
+    return sent;
+  }
+
+  /** With sequential scans priced out, the plan shows which indexes PostgreSQL is able to use. */
+  async function plan({ text, values }: Statement): Promise<string> {
+    return withClient(database.url, async (client) => {
+      await client.query("BEGIN READ ONLY");
+      try {
+        await client.query("SET LOCAL enable_seqscan = off");
+        const { rows } = await client.query<{ "QUERY PLAN": string }>(`EXPLAIN ${text}`, values);
+        return rows.map((row) => row["QUERY PLAN"]).join("\n");
+      } finally {
+        await client.query("ROLLBACK");
+      }
+    });
+  }
+
+  const params = (query: string) => new URLSearchParams(query);
+  const cocktailsWith = (query: string) => () => listCocktails(parseCocktailListQuery(params(query)));
+
+  it.each([
+    ["flavor overlap", cocktailsWith("makeableOnly=false&flavorProfile=flavor1"), ["cocktails_flavor_profiles_gin_idx"]],
+    ["tag overlap", cocktailsWith("makeableOnly=false&tag=tag1"), ["cocktails_tags_gin_idx"]],
+    ["brand search", cocktailsWith("makeableOnly=false&brand=Label+c4ca"), ["stocked_bottles_brand_name_trgm_idx"]],
+    [
+      "bottle text search",
+      () => listBottles(parseBottleListQuery(params("q=c4ca42"))),
+      ["stocked_bottles_brand_name_trgm_idx", "stocked_bottles_note_trgm_idx"],
+    ],
+  ])("uses the GIN indexes for the application's %s", async (_, run, indexes) => {
+    const counted = (await statementsOf(run)).find((statement) => /^select count\(\*\)/i.test(statement.text));
+    const explained = await plan(counted!);
+    for (const index of indexes) expect(explained).toContain(`Bitmap Index Scan on ${index}`);
+  });
+
+  // The free-text `q` ORs these columns with correlated subqueries, which PostgreSQL cannot combine
+  // into an index scan, so each predicate is proven on its own.
+  it.each([
+    ["cocktails", "name", "cocktails_name_trgm_idx"],
+    ["cocktails", "description", "cocktails_description_trgm_idx"],
+    ["cocktails", "attribution", "cocktails_attribution_trgm_idx"],
+    ["canonical_ingredients", "name", "canonical_ingredients_name_trgm_idx"],
+  ])("can serve a %s.%s substring match from its trigram index", async (table, column, index) => {
+    const explained = await plan({
+      text: `SELECT id FROM ${table} WHERE ${column} ILIKE $1 ESCAPE '\\'`,
+      values: ["%c4ca42%"],
+    });
+    expect(explained).toContain(`Bitmap Index Scan on ${index}`);
+  });
+
+  it("lists and reads cocktails well inside the 3s statement_timeout", async () => {
+    const { rows } = await getDb().execute<{ statement_timeout: string }>(sql`SHOW statement_timeout`);
+    expect(rows[0]!.statement_timeout).toBe("3s");
+    const timings: Record<string, number> = {};
+    const timed = async (name: string, run: () => Promise<{ status: number }>) => {
+      const started = performance.now();
+      expect((await run()).status, name).toBe(200);
+      timings[name] = Math.round(performance.now() - started);
+    };
+    await timed("makeable list", () => list("limit=100"));
+    await timed("full list by rating", () => list("makeableOnly=false&sort=-rating&limit=100"));
+    await timed("free-text search", () => list("makeableOnly=false&q=c4ca42"));
+    await timed("brand search", () => list("brand=Label"));
+    await timed("detail", () => detail(drinks["Detail Sour"]!));
+    console.info(`VER-004 query budget (ms): ${JSON.stringify(timings)}`);
+    // Each request runs several statements, so the whole request under 1s bounds every one of them.
+    for (const [name, elapsed] of Object.entries(timings)) expect(elapsed, name).toBeLessThan(1000);
   });
 });
