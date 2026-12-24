@@ -1,5 +1,5 @@
 // VER-004 T27, T28 and T31 (STR-023): the Catalog Viewer and Cocktail Detail at 360x800.
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -7,12 +7,22 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { v7 as uuidv7 } from "uuid";
 
-import { addGuestPass, closeSeedDb, ORIGIN, query, resetAccessState, seedDisplay } from "../support/sessions";
+import {
+  addGuestPass,
+  closeSeedDb,
+  ORIGIN,
+  query,
+  resetAccessState,
+  seedDisplay,
+  signInLockedGuest,
+} from "../support/sessions";
 
 test.skip(({ viewport }) => viewport?.width !== 360, "360px suite: runs under mobile-360");
 
 const MAX_THUMB_BYTES = 150 * 1024;
 const LONG_WORD = "Supercalifragilisticexpialidocious".repeat(2);
+
+const mediaDirectories: string[] = [];
 
 async function resetCatalog() {
   await query("DELETE FROM cocktails");
@@ -98,6 +108,7 @@ async function photo(cocktailId: string, body: Buffer, order = 0) {
     [id, cocktailId, order === 0, order, body.length],
   );
   const directory = join(process.env.LOCAL_MEDIA_DIR!, "cocktails", cocktailId, id);
+  mediaDirectories.push(directory);
   await mkdir(directory, { recursive: true });
   for (const variant of ["thumb", "detail", "display"]) await writeFile(join(directory, `${variant}.webp`), body);
   return id;
@@ -147,6 +158,7 @@ const guest = async (context: BrowserContext) => {
 test.afterAll(async () => {
   await resetCatalog();
   await closeSeedDb();
+  for (const directory of mediaDirectories) await rm(directory, { recursive: true, force: true });
 });
 
 test.describe("T27 viewer and detail", () => {
@@ -312,21 +324,81 @@ test.describe("T27 viewer and detail", () => {
     expect(problems).toEqual([]);
   });
 
+  test("keeps both the search and the filter while the server is slow", async ({ context, page }) => {
+    const problems = watchProblems(page);
+    await guest(context);
+    await page.goto("/");
+    let hold = 1000;
+    await page.route("**/*", async (route) => {
+      if (route.request().headers()["rsc"]) await new Promise((resolve) => setTimeout(resolve, hold));
+      // A superseded navigation is aborted by the page, so there may be nothing left to continue.
+      await route.continue().catch(() => {});
+    });
+    const searchbox = page.getByRole("searchbox");
+    const applied = (expected: Record<string, string>) =>
+      expect.poll(() => Object.fromEntries(new URL(page.url()).searchParams)).toEqual(expected);
+
+    // Tapped before the debounce fires.
+    await searchbox.pressSequentially("mule");
+    await page.getByRole("link", { name: "Show All Cocktails" }).click();
+    await applied({ q: "mule", makeableOnly: "false" });
+    await expect(cards(page)).toHaveText(["Titos Mule"]);
+
+    // Tapped and sorted while the search request is still in flight.
+    await page.getByText("Filters", { exact: true }).click();
+    const sent = page.waitForRequest((request) => request.url().includes("q=negroni"));
+    await searchbox.fill("negroni");
+    await sent;
+    await page.getByRole("link", { name: "classic", exact: true }).click();
+    await page.getByRole("combobox", { name: "Sort" }).selectOption("-createdAt");
+    await applied({ q: "negroni", makeableOnly: "false", tag: "classic", sort: "-createdAt" });
+    await expect(cards(page)).toHaveText(["Negroni"]);
+    await expect(searchbox).toHaveValue("negroni");
+
+    // A card tapped before the debounce fires is not pulled back by the late search.
+    hold = 0;
+    await searchbox.pressSequentially("x");
+    await page.getByRole("link", { name: /Negroni/ }).click();
+    await expect(page).toHaveURL(`${ORIGIN}/cocktails/${ids.negroni}`);
+    await page.waitForTimeout(600);
+    await expect(page).toHaveURL(`${ORIGIN}/cocktails/${ids.negroni}`);
+    expect(problems).toEqual([]);
+  });
+
   test("sends visitors without access to the gate with no catalog data", async ({ context, page }) => {
-    await resetAccessState();
-    for (const path of ["/", `/cocktails/${ids.negroni}`, "/cocktails/not-a-uuid"]) {
-      for (const headers of [{}, { RSC: "1" }] as Record<string, string>[]) {
-        const response = await context.request.get(path, { maxRedirects: 0, headers });
-        const body = await response.text();
-        if (!headers.RSC) {
-          expect([303, 307]).toContain(response.status());
-          expect(response.headers().location).toBe("/gate");
+    const refused: [string, () => Promise<unknown>][] = [
+      ["anonymous", async () => {}],
+      [
+        "revoked Guest Pass",
+        async () => {
+          await addGuestPass(context);
+          await query("UPDATE guest_access_policy SET access_epoch = access_epoch + 1 WHERE id = 1");
+        },
+      ],
+      ["locked guest", () => signInLockedGuest(context)],
+      ["paired display", () => seedDisplay("Kitchen", context)],
+    ];
+    for (const [who, arrive] of refused) {
+      await context.clearCookies();
+      await resetAccessState();
+      await arrive();
+      for (const path of ["/?makeableOnly=false", `/cocktails/${ids.negroni}`, "/cocktails/not-a-uuid"]) {
+        for (const headers of [{}, { RSC: "1" }] as Record<string, string>[]) {
+          const response = await context.request.get(path, { maxRedirects: 0, headers });
+          const body = await response.text();
+          // HTML is a real redirect; a flight payload is a 200 that carries the redirect.
+          if (headers.RSC) {
+            expect(response.status(), who).toBe(200);
+            expect(body, who).toContain("NEXT_REDIRECT;replace;/gate;");
+          } else {
+            expect([303, 307], who).toContain(response.status());
+            expect(response.headers().location, who).toBe("/gate");
+          }
+          expect(body, who).not.toMatch(/Negroni|Martini|Titos Mule|Beefeater|\/api\/v1\/media/);
         }
-        expect(body).not.toMatch(/Negroni|Martini|Titos Mule|Beefeater|\/api\/v1\/media/);
       }
     }
     // A paired display is refused by scope and keeps its cookie.
-    await seedDisplay("Kitchen", context);
     await page.goto("/");
     await expect(page).toHaveURL(`${ORIGIN}/gate`);
     await expect(page.getByText("This browser is a paired display.")).toBeVisible();
@@ -358,10 +430,13 @@ test("T28 the viewer paints within 2s on throttled 4G without shifting", async (
     // Warms the script and style cache with a view that loads no photo.
     await page.goto(`${ORIGIN}/?q=nothing-like-this`, { waitUntil: "networkidle" });
     await page.addInitScript(() => {
-      const seen = { lcp: 0, cls: 0 };
+      const seen = { lcp: 0, cls: 0, url: "" };
       Object.assign(window, { seen });
       new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) seen.lcp = entry.startTime;
+        for (const entry of list.getEntries() as (PerformanceEntry & { url: string })[]) {
+          seen.lcp = entry.startTime;
+          seen.url = entry.url;
+        }
       }).observe({ type: "largest-contentful-paint", buffered: true });
       new PerformanceObserver((list) => {
         for (const entry of list.getEntries() as (PerformanceEntry & { value: number; hadRecentInput: boolean })[]) {
@@ -380,7 +455,10 @@ test("T28 the viewer paints within 2s on throttled 4G without shifting", async (
     await page.goto(`${ORIGIN}/`, { waitUntil: "load", timeout: 30_000 });
     const images = page.locator("main img");
     await expect(images).toHaveCount(24);
-    await expect.poll(() => images.first().evaluate((image: HTMLImageElement) => image.complete)).toBe(true);
+    // `complete` is also true for a broken image, so the decoded width is checked.
+    await expect
+      .poll(() => images.first().evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0))
+      .toBe(true);
     for (const index of [0, 1]) {
       await expect(images.nth(index)).toHaveAttribute("loading", "eager");
       await expect(images.nth(index)).toHaveAttribute("fetchpriority", "high");
@@ -388,7 +466,8 @@ test("T28 the viewer paints within 2s on throttled 4G without shifting", async (
       await expect(images.nth(index)).toHaveAttribute("height", "360");
     }
     await expect(images.nth(2)).toHaveAttribute("loading", "lazy");
-    const seen = await page.evaluate(() => (window as unknown as { seen: { lcp: number; cls: number } }).seen);
+    const seen = await page.evaluate(() => (window as unknown as { seen: { lcp: number; cls: number; url: string } }).seen);
+    expect(seen.url).toContain("/api/v1/media/");
     paints.push(seen.lcp);
     shifts.push(seen.cls);
     await context.close();
@@ -439,6 +518,12 @@ test("T31 pages through 60 cocktails and filters from the second page", async ({
   await page.goto("/?offset=50");
   await page.getByRole("link", { name: "Previous" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/`);
+  // Raw extras, duplicates and mixed case are not copied into links, and the chip switches off.
+  await page.goto(`/?baseSpirit=RUM&baseSpirit=rum&junk=x&tag=${"y".repeat(65)}`);
+  await page.getByText("Filters (1 active)").click();
+  await expect(group("Base spirit").filter({ hasText: "rum" })).toHaveAttribute("href", "/");
+  await expect(group("Base spirit").filter({ hasText: "gin" })).toHaveAttribute("href", "/?baseSpirit=rum&baseSpirit=gin");
+
   await page.goto("/?offset=500");
   await expect(page).toHaveURL(`${ORIGIN}/`);
 });

@@ -6,7 +6,7 @@ export const secondaryLink = `${control} border border-neutral-600 px-4 py-2 tex
 export const textLink = `${control} px-2 underline underline-offset-4`;
 export const noticeClass = "rounded-lg border border-amber-500 bg-amber-950/40 p-3 text-sm";
 
-const pill = "inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-xs break-words";
+const pill = "inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-xs wrap-anywhere";
 export const tagPill = `${pill} border-neutral-700 text-neutral-300`;
 export const stockPill = (inStock: boolean) =>
   `${pill} ${inStock ? "border-emerald-600 text-emerald-300" : "border-amber-700 text-amber-300"}`;

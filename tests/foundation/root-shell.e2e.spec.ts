@@ -24,7 +24,8 @@ test("T6: an unauthenticated root request reaches the gate with no Cocktail data
     SENTINEL,
   ]);
   try {
-    const refused = await request.get("/", { maxRedirects: 0 });
+    // Show All, since a Cocktail without recipe items would not be listed as Makeable anyway.
+    const refused = await request.get("/?makeableOnly=false", { maxRedirects: 0 });
     expect([303, 307]).toContain(refused.status());
     expect(refused.headers().location).toBe("/gate");
     expect(await refused.text()).not.toContain(SENTINEL);
@@ -34,7 +35,7 @@ test("T6: an unauthenticated root request reaches the gate with no Cocktail data
       if (new URL(sent.url()).pathname.startsWith("/api/")) apiRequests.push(sent.url());
     });
     expect(page.viewportSize()).toEqual({ width: 360, height: 800 });
-    const response = await page.goto("/", { waitUntil: "networkidle" });
+    const response = await page.goto("/?makeableOnly=false", { waitUntil: "networkidle" });
     expect(response?.status()).toBe(200);
     await expect(page).toHaveURL(`${ORIGIN}/gate`);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);

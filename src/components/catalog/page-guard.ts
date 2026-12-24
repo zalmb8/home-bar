@@ -2,6 +2,7 @@
 import { redirect } from "next/navigation";
 
 import { authenticatePage } from "@/modules/access/page-auth";
+import { logDbWarning } from "@/modules/access/rate-limit";
 import type { AuthContext, RoutePolicy } from "@/modules/access/types";
 
 const CATALOG_PAGE_POLICY = {
@@ -24,6 +25,20 @@ export async function requireCatalogPage(): Promise<AuthContext> {
   redirect("/gate");
 }
 
+/**
+ * Runs catalog reads. A database error carries its SQL and bound values, which include what the
+ * guest searched for, so only its code is logged and a bare error reaches the boundary (NFR-001).
+ * Never call `redirect()` inside `read`.
+ */
+export async function readCatalog<T>(requestId: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    logDbWarning("catalog_page_read_failed", error, requestId);
+    throw new Error("Catalog read failed");
+  }
+}
+
 export function toURLSearchParams(params: Awaited<SearchParams>): URLSearchParams {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -35,4 +50,4 @@ export function toURLSearchParams(params: Awaited<SearchParams>): URLSearchParam
 }
 
 export const hrefWith = (path: string, search: URLSearchParams) =>
-  search.size > 0 ? `${path}?${search}` : path;
+  search.toString() ? `${path}?${search}` : path;

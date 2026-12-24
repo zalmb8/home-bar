@@ -7,7 +7,7 @@ import { CatalogHeader } from "@/components/catalog/CatalogHeader";
 import { formatRating, missingNames } from "@/components/catalog/CocktailCard";
 import { CocktailPhotoGallery } from "@/components/catalog/CocktailPhotoGallery";
 import { CocktailReviewsSlot } from "@/components/catalog/CocktailReviewsSlot";
-import { hrefWith, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
+import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
 import { noticeClass, secondaryLink, stockLabel, stockPill, tagPill, textLink } from "@/components/catalog/styles";
 import type { CocktailDetail } from "@/components/catalog/types";
 import { getCocktailDetail } from "@/modules/catalog/read-service";
@@ -68,7 +68,9 @@ export default async function CocktailDetailPage({
   const auth = await requireCatalogPage();
   const { cocktailId } = await params;
   // A malformed id is null too, so a stale QR code never dead-ends.
-  const cocktail = await getCocktailDetail(cocktailId, { includeTotalReviewCount: false });
+  const cocktail = await readCatalog(auth.requestId, () =>
+    getCocktailDetail(cocktailId, { includeTotalReviewCount: false }),
+  );
   if (!cocktail) redirect("/?notice=cocktail_unavailable");
 
   const query = await searchParams;

@@ -7,7 +7,7 @@ import { CatalogEmptyState } from "@/components/catalog/CatalogEmptyState";
 import { CatalogFilterBar } from "@/components/catalog/CatalogFilterBar";
 import { CatalogHeader } from "@/components/catalog/CatalogHeader";
 import { CocktailCard } from "@/components/catalog/CocktailCard";
-import { hrefWith, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
+import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
 import { secondaryLink } from "@/components/catalog/styles";
 import { UnavailableNoticeBanner } from "@/components/catalog/UnavailableNoticeBanner";
 import { getCatalogFilterFacets, listCocktails, type CocktailSort } from "@/modules/catalog/read-service";
@@ -16,14 +16,23 @@ export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 50;
 const SORTS: readonly CocktailSort[] = ["name", "-rating", "-createdAt"];
+// Every selected value is repeated in every chip link, so both are bounded to keep the page small.
+const MAX_FACET_VALUES = 20;
+const MAX_FACET_LENGTH = 64;
 
 /** Trimmed, NUL-free and cut to the contract's length: a mistyped URL is not an error here. */
 const text = (value: string | null, max: number) =>
   Array.from((value ?? "").replaceAll("\0", "").trim()).slice(0, max).join("").trim();
 
-const facet = (search: URLSearchParams, key: string) => [
-  ...new Set(search.getAll(key).map((value) => value.replaceAll("\0", "").trim().toLowerCase()).filter(Boolean)),
-];
+const facet = (search: URLSearchParams, key: string) =>
+  [
+    ...new Set(
+      search
+        .getAll(key)
+        .map((value) => value.replaceAll("\0", "").trim().toLowerCase())
+        .filter((value) => value && value.length <= MAX_FACET_LENGTH),
+    ),
+  ].slice(0, MAX_FACET_VALUES);
 
 export default async function CatalogPage({ searchParams }: { searchParams: SearchParams }) {
   const auth = await requireCatalogPage();
@@ -42,30 +51,37 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
     tag: facet(raw, "tag"),
   };
 
-  const [{ items, pagination }, facets] = await Promise.all([
-    listCocktails({
-      makeableOnly,
-      q: q || null,
-      brand,
-      bottleId: null,
-      ingredientIds: [],
-      baseSpirits: selected.baseSpirit,
-      flavorProfiles: selected.flavorProfile,
-      tags: selected.tag,
-      sort,
-      limit: PAGE_SIZE,
-      offset,
-    }),
-    getCatalogFilterFacets(),
-  ]);
+  const [{ items, pagination }, facets] = await readCatalog(auth.requestId, () =>
+    Promise.all([
+      listCocktails({
+        makeableOnly,
+        q: q || null,
+        brand,
+        bottleId: null,
+        ingredientIds: [],
+        baseSpirits: selected.baseSpirit,
+        flavorProfiles: selected.flavorProfile,
+        tags: selected.tag,
+        sort,
+        limit: PAGE_SIZE,
+        offset,
+      }),
+      getCatalogFilterFacets(),
+    ]),
+  );
 
   const search = new URLSearchParams(raw);
   search.delete("authError");
   const returnTo = hrefWith("/", search);
-  const withoutNotice = new URLSearchParams(search);
-  withoutNotice.delete("notice");
-  const filterSearch = new URLSearchParams(withoutNotice);
-  filterSearch.delete("offset");
+  // Links are built only from the parsed values, never by copying the raw query.
+  const filterSearch = new URLSearchParams();
+  if (!makeableOnly) filterSearch.set("makeableOnly", "false");
+  if (q) filterSearch.set("q", q);
+  if (brand) filterSearch.set("brand", brand);
+  for (const [key, values] of Object.entries(selected)) {
+    for (const value of values) filterSearch.append(key, value);
+  }
+  if (sort !== "name") filterSearch.set("sort", sort);
   const pageHref = (next: number) => {
     const target = new URLSearchParams(filterSearch);
     if (next > 0) target.set("offset", String(next));
@@ -90,15 +106,11 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
           canRetry={auth.principalType === "GUEST_PASS"}
         />
         {params.notice === "cocktail_unavailable" && (
-          <UnavailableNoticeBanner dismissHref={hrefWith("/", withoutNotice)} />
+          <UnavailableNoticeBanner dismissHref={pageHref(offset)} />
         )}
         <CatalogFilterBar
           search={filterSearch.toString()}
-          makeableOnly={makeableOnly}
           q={q}
-          brand={brand}
-          sort={sort}
-          selected={selected}
           facets={{ baseSpirit: facets.baseSpirits, flavorProfile: facets.flavorProfiles, tag: facets.tags }}
         />
         {items.length === 0 ? (
