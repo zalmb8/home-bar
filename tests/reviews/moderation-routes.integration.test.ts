@@ -312,13 +312,14 @@ describe("T15 moderation queue", () => {
         (await queue(headers, query)).body.items.map((item: { id: string }) => item.id);
       expect(await ids(`?cocktailId=${first}&visibility=visible`)).toEqual([b1]);
       expect(await ids(`?cocktailId=${first}&visibility=hidden`)).toEqual([a1]);
-      // Equal ratings fall back to id ascending.
       expect(await ids(`?authorId=${bob.id}`)).toEqual([b1]);
+      expect(await ids(`?authorId=${alice.id}`)).toEqual([a2, a1]);
       expect(await ids(`?authorId=${alice.id}&sort=-rating`)).toEqual([a2, a1]);
       expect(await ids(`?cocktailId=${second}&sort=-rating`)).toEqual([a2]);
       expect(await ids(`?authorId=${alice.id}&sort=createdAt&limit=1&offset=1`)).toEqual([a2]);
     }
 
+    // Equal ratings fall back to id ascending.
     const tied = await cocktail();
     const tiedIds = [
       await review(tied, (await barGuest()).headers, { rating: 3 }),
@@ -667,7 +668,10 @@ describe("concurrent removal and foreign key races", () => {
       await lockWaiters(1);
       if (actor === "cohost") {
         await client.query("DELETE FROM review_hides WHERE hidden_by_user_id = $1", [cohost().id]);
-        await client.query("UPDATE reviews SET visibility = 'visible' WHERE id NOT IN (SELECT id FROM review_hides)");
+        await client.query(
+          `UPDATE reviews r SET visibility = 'visible' WHERE NOT EXISTS
+             (SELECT 1 FROM review_hides h WHERE h.cocktail_id = r.cocktail_id AND h.author_user_id = r.author_user_id)`,
+        );
         await client.query("DELETE FROM user_sessions WHERE user_profile_id = $1", [cohost().id]);
         await client.query("DELETE FROM reviews WHERE author_user_id = $1", [cohost().id]);
         await client.query("DELETE FROM user_profiles WHERE id = $1", [cohost().id]);

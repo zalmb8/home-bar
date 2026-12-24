@@ -162,8 +162,8 @@ async function display(revoked = false) {
   return cookieHeaders(`hb_display=${raw}`);
 }
 
-/** The real STR-028 soft-hide, sent by an admin API Token. */
-async function moderatorHide(cocktailId: string, authorUserId: string) {
+/** Readies the real STR-028 soft-hide by an admin API Token; calling the result sends it. */
+async function prepareModeratorHide(cocktailId: string, authorUserId: string) {
   const [review] = await getDb()
     .select({ id: schema.reviews.id })
     .from(schema.reviews)
@@ -173,8 +173,10 @@ async function moderatorHide(cocktailId: string, authorUserId: string) {
     headers: { ...(await bearer("admin")), "content-type": "application/json" },
     body: JSON.stringify({ reason: "Private note" }),
   });
-  const response = await hideRoute(request, { params: Promise.resolve({ reviewId: review!.id }) });
-  expect(response.status).toBe(200);
+  return async () => {
+    const response = await hideRoute(request, { params: Promise.resolve({ reviewId: review!.id }) });
+    expect(response.status).toBe(200);
+  };
 }
 
 const reviewRows = (cocktailId: string) =>
@@ -380,7 +382,8 @@ describe("T10 retained hide", () => {
     const id = await cocktail();
     const guest = await barGuest();
     await put(id, guest.headers, { rating: 5, comment: "Great" });
-    await moderatorHide(id, guest.id);
+    const hide = await prepareModeratorHide(id, guest.id);
+    await hide();
 
     const expectExcluded = async () => {
       const page = await list(id, guest.headers);
@@ -428,10 +431,11 @@ describe("T11 concurrency", () => {
       const id = await cocktail();
       const guest = await barGuest();
       await put(id, guest.headers);
+      const hide = await prepareModeratorHide(id, guest.id);
       const [first, second] = await Promise.all([
         put(id, guest.headers, { rating: 4 }),
         put(id, guest.headers, { rating: 5 }),
-        moderatorHide(id, guest.id),
+        hide(),
       ]);
       expect([first.status, second.status]).toEqual([200, 200]);
       const rows = await reviewRows(id);
