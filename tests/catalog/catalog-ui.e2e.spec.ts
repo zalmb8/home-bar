@@ -280,7 +280,7 @@ test.describe("T27 viewer and detail", () => {
     for (const path of ["/?authError=cancelled&makeableOnly=false", `/cocktails/${ids.negroni}?authError=cancelled`]) {
       await page.goto(path);
       await expect(page.getByRole("status")).toContainText("Sign-in was cancelled.");
-      for (const link of [page.getByRole("link", { name: "Try again" }), page.getByRole("link", { name: "Sign in with Google" })]) {
+      for (const link of [page.getByRole("link", { name: "Try again" }), page.getByRole("link", { name: "Sign in with Google", exact: true })]) {
         const returnTo = new URL((await link.getAttribute("href"))!, ORIGIN).searchParams.get("returnTo")!;
         expect(returnTo).not.toContain("authError");
         expect(returnTo).toBe(path.replace(/authError=cancelled&?/, "").replace(/\?$/, ""));
@@ -297,7 +297,7 @@ test.describe("T27 viewer and detail", () => {
     await expect(page.getByText("On hand:")).toBeVisible();
     await expect(page.getByText("(classic juniper-forward)")).toBeVisible();
     await expect(page.getByText("Optional")).toBeVisible();
-    await expect(page.getByText("Be the first to rate!")).toBeVisible();
+    await expect(page.getByText("Be the first to rate!").first()).toBeVisible();
     await expect(page.locator('[data-slot="cocktail-reviews"]')).toHaveCount(1);
     const active = page.getByRole("img", { name: "Negroni" });
     const first = await active.getAttribute("src");
@@ -874,7 +874,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await refuse(401, "COHOST_SESSION_EXPIRED");
     await page.getByRole("button", { name: "Save cocktail" }).click();
     await expect(page.getByText("Your Co-Host session expired.", { exact: false })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Sign in with Google" })).toHaveAttribute(
+    await expect(page.getByRole("link", { name: "Sign in with Google", exact: true })).toHaveAttribute(
       "href",
       "/auth/google/start?returnTo=%2Fadmin%2Fcocktails",
     );

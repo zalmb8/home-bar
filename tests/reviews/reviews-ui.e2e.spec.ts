@@ -1,0 +1,454 @@
+// VER-005 T22-T24 at 360x800: the Cocktail Review section and the Co-Host Moderation Dashboard (STR-029).
+import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { v7 as uuidv7 } from "uuid";
+
+import {
+  addGuestPass,
+  closeSeedDb,
+  ORIGIN,
+  query,
+  resetAccessState,
+  seedProfile,
+  signInCoHost,
+  signInLockedGuest,
+} from "../support/sessions";
+
+test.skip(({ viewport }) => viewport?.width !== 360, "360px suite: runs under mobile-360");
+
+const EMAIL = "secret.guest@example.com";
+const HASH = "0123456789abcdef";
+const XSS = "<script>window.__xss=1</script><img src=x onerror=alert(1)>";
+const LONG_WORD = "Supercalifragilisticexpialidocious".repeat(4);
+const RLO = "\u202E";
+
+async function reset() {
+  await query("DELETE FROM review_hides");
+  await query("DELETE FROM reviews");
+  await query("DELETE FROM cocktails");
+  await query("DELETE FROM stocked_bottles");
+  await query("DELETE FROM canonical_ingredients");
+  await resetAccessState();
+}
+
+async function seedCocktail(name: string, inStock = true) {
+  const ingredientId = uuidv7();
+  const id = uuidv7();
+  await query("INSERT INTO canonical_ingredients (id, name, category, direct_in_stock) VALUES ($1, $2, 'other', $3)", [
+    ingredientId,
+    `${name} spirit`,
+    inStock,
+  ]);
+  await query("INSERT INTO cocktails (id, name, preparation_steps) VALUES ($1, $2, ARRAY['Stir'])", [id, name]);
+  await query(
+    "INSERT INTO recipe_items (id, cocktail_id, ingredient_id, quantity, unit, is_required, display_order) VALUES ($1,$2,$3,2,'oz',true,0)",
+    [uuidv7(), id, ingredientId],
+  );
+  return id;
+}
+
+async function seedReview(cocktailId: string, authorId: string, halfStars: number, comment: string | null) {
+  const id = uuidv7();
+  await query(
+    "INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars, comment) VALUES ($1,$2,$3,$4,$5)",
+    [id, cocktailId, authorId, halfStars, comment],
+  );
+  return id;
+}
+
+async function count(table: "reviews" | "review_hides", authorId: string) {
+  const [row] = await query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${table} WHERE author_user_id = $1`, [
+    authorId,
+  ]);
+  return row!.n;
+}
+
+/** No horizontal overflow, and every visible control is a 44px touch target. */
+async function assertLayout(page: Page) {
+  const report = await page.evaluate(() => {
+    const visible = (element: Element) => element.checkVisibility() && element.getBoundingClientRect().width > 0;
+    const describe = (element: Element) => `${element.tagName} ${element.textContent?.trim().slice(0, 30)}`;
+    const all = [...document.querySelectorAll("body *")].filter(visible);
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      // The body clips horizontal overflow, so element edges are checked as well.
+      overflowing: all.filter((element) => element.getBoundingClientRect().right > 360.5).map(describe),
+      small: all
+        .filter((element) => element.matches("a[href], button, select, textarea, input"))
+        .filter((element) => {
+          const box = element.getBoundingClientRect();
+          return box.height < 43.5 || box.width < 43.5;
+        })
+        .map(describe),
+      dialogScrolls: [...document.querySelectorAll("dialog[open]")].some((d) => d.scrollWidth > d.clientWidth),
+    };
+  });
+  expect(report).toEqual({ scrollWidth: expect.any(Number), overflowing: [], small: [], dialogScrolls: false });
+  expect(report.scrollWidth).toBeLessThanOrEqual(360);
+}
+
+/** Collects page errors, console errors other than provoked statuses, dialogs and leaking requests. */
+function watch(page: Page, provoked: number[] = []) {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    if (!provoked.some((status) => message.text().includes(`status of ${status}`))) problems.push(message.text());
+  });
+  page.on("dialog", (dialog) => {
+    problems.push(`dialog: ${dialog.message()}`);
+    void dialog.dismiss();
+  });
+  page.on("request", (request) => {
+    if (request.url().includes("googleusercontent.com")) problems.push(request.url());
+  });
+  return problems;
+}
+
+async function assertNoLeaks(page: Page) {
+  const html = await page.content();
+  for (const secret of ["@example.com", "googleusercontent", "hidden_by_api_token_id", "hiddenByApiTokenId"]) {
+    expect(html).not.toContain(secret);
+  }
+}
+
+async function unlockedGuest(context: BrowserContext, displayName = "Riley Guest") {
+  const guest = await signInLockedGuest(context, { displayName, email: EMAIL });
+  await addGuestPass(context);
+  return guest.userProfileId;
+}
+
+const phoneContext = (browser: Browser) =>
+  browser.newContext({
+    baseURL: ORIGIN,
+    viewport: { width: 360, height: 800 },
+    isMobile: true,
+    hasTouch: true,
+    extraHTTPHeaders: { "x-forwarded-for": "127.0.0.1" },
+  });
+
+const section = (page: Page) => page.getByRole("region", { name: "Reviews" });
+const star = (page: Page, value: string) => page.getByRole("radio", { name: `${value} out of 5 stars` });
+const comment = (page: Page) => page.getByLabel("Comment (optional)");
+
+test.beforeEach(reset);
+test.afterAll(async () => {
+  await reset();
+  await closeSeedDb();
+});
+
+test("T22 anonymous Guest Pass sees ratings, escaped cards, initials and the sign-in link", async ({
+  context,
+  page,
+}) => {
+  const problems = watch(page, [404]);
+  const cocktailId = await seedCocktail("Negroni");
+  await addGuestPass(context);
+  await page.goto(`/cocktails/${cocktailId}`);
+  await expect(section(page).getByText("Be the first to rate!")).toBeVisible();
+  await assertLayout(page);
+
+  const alex = await seedProfile("Alex Rivera", EMAIL);
+  const sam = await seedProfile(`Sam ${RLO}Stone ${LONG_WORD.slice(0, 80)}`, "sam@example.com", HASH);
+  await seedReview(cocktailId, alex, 9, `${XSS}\n${RLO}reversed\n${LONG_WORD}`);
+  await seedReview(cocktailId, sam, 8, "Lovely.");
+  const avatar = page.waitForResponse((response) => response.url().includes(`/api/v1/media/avatars/${sam}/${HASH}`));
+  await page.reload();
+  const cards = page.getByRole("list", { name: "Reviews list" }).getByRole("listitem");
+  await cards.last().scrollIntoViewIfNeeded();
+  expect((await avatar).status()).toBe(404);
+
+  await expect(section(page).getByTestId("aggregate-rating")).toHaveText("4.3 ★ (2)");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.filter({ hasText: "Alex Rivera" })).toContainText(XSS);
+  await expect(cards.getByTestId("avatar-initials")).toHaveCount(2);
+  await expect(cards.locator("img")).toHaveCount(0);
+  await expect(cards.locator("bdi")).toHaveCount(4);
+  expect(await page.evaluate(() => (window as { __xss?: number }).__xss)).toBeUndefined();
+  await expect(page.getByRole("link", { name: "Sign in with Google to rate & review" })).toHaveAttribute(
+    "href",
+    `/auth/google/start?returnTo=${encodeURIComponent(`/cocktails/${cocktailId}`)}`,
+  );
+  await expect(page.getByRole("form", { name: "Your Review" })).toHaveCount(0);
+  await assertLayout(page);
+  await assertNoLeaks(page);
+  expect(problems).toEqual([]);
+});
+
+test("T22 sorts and loads more from the rows already shown", async ({ context, page }) => {
+  const cocktailId = await seedCocktail("Negroni");
+  for (let index = 0; index < 52; index++) {
+    const author = await seedProfile(`Guest ${index}`, `g${index}@example.com`);
+    await seedReview(cocktailId, author, index === 0 ? 2 : 8, null);
+  }
+  await addGuestPass(context);
+  await page.goto(`/cocktails/${cocktailId}`);
+  const cards = page.getByRole("list", { name: "Reviews list" }).getByRole("listitem");
+  await expect(cards).toHaveCount(50);
+  const more = page.waitForRequest((request) => request.url().includes("offset=50"));
+  await page.getByRole("button", { name: "Load more" }).click();
+  await more;
+  await expect(cards).toHaveCount(52);
+  await expect(page.getByRole("button", { name: "Load more" })).toHaveCount(0);
+
+  const sorted = page.waitForRequest((request) => request.url().includes("offset=0&sort=rating"));
+  await page.getByLabel("Sort").selectOption({ label: "Lowest Rated" });
+  await sorted;
+  await expect(cards).toHaveCount(50);
+  await expect(cards.first()).toContainText("1.0 ★");
+});
+
+test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", async ({ context, page }) => {
+  const problems = watch(page);
+  const cocktailId = await seedCocktail("Empress Sour", false);
+  const userId = await unlockedGuest(context);
+  await page.goto(`/cocktails/${cocktailId}`);
+  await expect(page.getByText("Currently Unavailable")).toBeVisible();
+  await expect(page.getByText(/rated 4\.0 stars or higher may be displayed/)).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Rating" }).getByRole("radio")).toHaveCount(9);
+
+  await page.getByRole("button", { name: "Submit Review" }).click();
+  await expect(page.getByText("Choose a star rating.")).toBeVisible();
+
+  // 500 lines: 1000 code points once \r\n is one.
+  await comment(page).fill(`${"a\r\n".repeat(499)}ab`);
+  await expect(page.getByText("1000 / 1000")).toBeVisible();
+  await comment(page).fill("🍸".repeat(1001));
+  await expect(page.getByText("1001 / 1000")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Submit Review" })).toBeDisabled();
+
+  const text = "<script>window.__xss=1</script>Crisp!";
+  await comment(page).fill(text);
+  await star(page, "4.0").click();
+  await page.keyboard.press("ArrowRight");
+  await expect(star(page, "4.5")).toBeChecked();
+  await expect(star(page, "4.5")).toBeFocused();
+  await assertLayout(page);
+  await page.getByRole("button", { name: "Submit Review" }).click();
+  const aggregate = section(page).getByTestId("aggregate-rating");
+  await expect(aggregate).toHaveText("4.5 ★ (1)");
+  // The page header outside the section follows too.
+  await expect(page.getByText("4.5 ★ (1)")).toHaveCount(2);
+  await expect(page.getByRole("list", { name: "Reviews list" })).toContainText(text);
+  expect(await page.evaluate(() => (window as { __xss?: number }).__xss)).toBeUndefined();
+
+  await page.reload();
+  await expect(star(page, "4.5")).toBeChecked();
+  await expect(comment(page)).toHaveValue(text);
+  await star(page, "5.0").click();
+  await page.getByRole("button", { name: "Update Review" }).click();
+  await expect(aggregate).toHaveText("5.0 ★ (1)");
+  await expect(page.getByText("5.0 ★ (1)")).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Delete My Review" }).click();
+  await assertLayout(page);
+  await page.getByRole("button", { name: "Yes, delete" }).click();
+  await expect(aggregate).toHaveText("Be the first to rate!");
+  await expect(page.getByText("Be the first to rate!")).toHaveCount(2);
+  await expect(comment(page)).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Submit Review" })).toBeVisible();
+  expect(await count("reviews", userId)).toBe(0);
+  await assertLayout(page);
+  await assertNoLeaks(page);
+  expect(problems).toEqual([]);
+});
+
+test("T23 form failures keep input, then fall back to sign-in, unavailable or the gate", async ({
+  context,
+  page,
+}) => {
+  const cocktailId = await seedCocktail("Negroni");
+  await unlockedGuest(context);
+  await page.goto(`/cocktails/${cocktailId}`);
+  await star(page, "3.0").click();
+  await comment(page).fill("Keep me");
+
+  await page.route("**/reviews/me", (route) =>
+    route.fulfill({
+      status: 422,
+      json: { error: { code: "VALIDATION_ERROR", details: { fields: [{ field: "comment", message: "Too long." }] } } },
+    }),
+  );
+  await page.getByRole("button", { name: "Submit Review" }).click();
+  await expect(page.getByText("Too long.")).toBeVisible();
+  await expect(comment(page)).toHaveValue("Keep me");
+  await expect(star(page, "3.0")).toBeChecked();
+  await page.unroute("**/reviews/me");
+
+  await query("DELETE FROM cocktails WHERE id = $1", [cocktailId]);
+  await page.getByRole("button", { name: "Submit Review" }).click();
+  await expect(page.getByText("This Cocktail is no longer available.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Back to the catalog" })).toHaveAttribute("href", "/");
+
+  const other = await seedCocktail("Martini");
+  const author = await seedProfile("Alex Rivera", "alex@example.com");
+  await seedReview(other, author, 8, "Still readable");
+  await page.goto(`/cocktails/${other}`);
+  await star(page, "3.0").click();
+  await query("DELETE FROM user_sessions");
+  await page.getByRole("button", { name: "Submit Review" }).click();
+  await expect(page.getByText("Your Google sign-in expired — sign in again to save your Review")).toBeVisible();
+  await expect(page.getByRole("form", { name: "Your Review" })).toHaveCount(0);
+  await expect(page.getByText("Still readable")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in with Google to rate & review" })).toBeVisible();
+  await assertLayout(page);
+
+  await context.clearCookies();
+  await unlockedGuest(context);
+  await page.reload();
+  await star(page, "3.0").click();
+  await context.clearCookies();
+  await page.getByRole("button", { name: "Submit Review" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/gate`);
+});
+
+test("T24 non-Co-Hosts see no moderation data", async ({ context, page }) => {
+  const cocktailId = await seedCocktail("Negroni");
+  const author = await seedProfile("Alex Rivera", EMAIL);
+  await seedReview(cocktailId, author, 8, "Private queue text");
+
+  await page.goto("/admin/moderation");
+  await expect(page).toHaveURL(`${ORIGIN}/gate`);
+
+  await unlockedGuest(context);
+  const response = await page.goto("/admin/moderation");
+  expect(await response!.text()).not.toContain("Private queue text");
+  await expect(page).toHaveURL(`${ORIGIN}/`);
+  await expect(page.getByRole("navigation", { name: "Co-Host" })).toHaveCount(0);
+});
+
+test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes guest data", async ({
+  browser,
+  context,
+  page,
+}) => {
+  const problems = watch(page, [409]);
+  const negroni = await seedCocktail("Negroni");
+  const martini = await seedCocktail(`Martini ${LONG_WORD.slice(0, 68)}`);
+  const guestContext = await phoneContext(browser);
+  const guestId = await unlockedGuest(guestContext, "Jordan Guest");
+  await seedReview(negroni, guestId, 2, `${XSS} ${RLO}${LONG_WORD}`);
+  await seedReview(martini, guestId, 9, "Second review");
+  const { userProfileId: hostId } = await signInCoHost(context);
+  await seedReview(negroni, hostId, 8, "Host review");
+
+  await page.goto("/admin/moderation");
+  const reviews = page.getByTestId("moderation-review");
+  const hides = page.getByTestId("retained-hide");
+  const dialog = page.getByRole("dialog");
+  const spam = reviews.filter({ hasText: XSS });
+  await expect(reviews).toHaveCount(3);
+  await expect(page.getByRole("link", { name: "Moderation" })).toBeVisible();
+  await assertLayout(page);
+
+  // Soft-hide with a reason.
+  await spam.getByRole("button", { name: "Soft-Hide" }).click();
+  await dialog.getByLabel(/^Reason/).fill("x".repeat(251));
+  await expect(dialog.getByText("251 / 250")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Hide Review" })).toBeDisabled();
+  await dialog.getByLabel(/^Reason/).fill(`Spam ${LONG_WORD}`);
+  await assertLayout(page);
+  await dialog.getByRole("button", { name: "Hide Review" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(spam).toContainText("Hidden by Co-Host");
+  await expect(spam).toContainText(`Reason: Spam ${LONG_WORD}`);
+
+  // Re-hide: unchanged omits the reason, emptied clears it.
+  const bodies: (string | null)[] = [];
+  page.on("request", (request) => request.url().endsWith("/hide") && bodies.push(request.postData()));
+  await spam.getByRole("button", { name: "Edit hide reason" }).click();
+  await dialog.getByRole("button", { name: "Save reason" }).click();
+  await expect(dialog).toHaveCount(0);
+  await spam.getByRole("button", { name: "Edit hide reason" }).click();
+  await dialog.getByLabel(/^Reason/).fill("");
+  await dialog.getByRole("button", { name: "Save reason" }).click();
+  await expect(spam).toContainText("No reason recorded");
+  expect(bodies).toEqual(["{}", '{"reason":null}']);
+
+  // Un-hide, then hide again.
+  await spam.getByRole("button", { name: "Un-Hide" }).click();
+  await expect(spam.getByRole("button", { name: "Soft-Hide" })).toBeVisible();
+  await spam.getByRole("button", { name: "Soft-Hide" }).click();
+  await dialog.getByRole("button", { name: "Hide Review" }).click();
+  await expect(spam).toContainText("Hidden by Co-Host");
+
+  // Filters pivot from a card and clear again.
+  await spam.getByRole("button", { name: "This Cocktail only" }).click();
+  await expect(reviews).toHaveCount(2);
+  await assertLayout(page);
+  await page.getByRole("button", { name: /Cocktail: Negroni/ }).click();
+  await page.getByLabel("Visibility").selectOption("hidden");
+  await expect(reviews).toHaveCount(1);
+  await page.getByLabel("Visibility").selectOption("all");
+  await expect(reviews).toHaveCount(3);
+
+  // The author self-deletes; the hide is retained.
+  const guestPage = await guestContext.newPage();
+  await guestPage.goto(`/cocktails/${negroni}`);
+  await expect(comment(guestPage)).toHaveValue(new RegExp("window.__xss"));
+  await guestPage.getByRole("button", { name: "Delete My Review" }).click();
+  await guestPage.getByRole("button", { name: "Yes, delete" }).click();
+  await expect(guestPage.getByRole("button", { name: "Submit Review" })).toBeVisible();
+
+  await page.getByRole("tab", { name: "Retained Hides" }).click();
+  await page.getByRole("checkbox", { name: "Orphaned tombstones only" }).check();
+  await expect(hides).toHaveCount(1);
+  await expect(hides).toContainText("Author Self-Deleted — Retained Hide");
+  await expect(hides).toContainText("Jordan Guest");
+  await assertLayout(page);
+  await hides.getByRole("button", { name: "Clear Retained Hide" }).click();
+  await assertLayout(page);
+  await dialog.getByRole("button", { name: "Clear hide" }).click();
+  await expect(page.getByText("No retained hides match.")).toBeVisible();
+  expect(await count("review_hides", guestId)).toBe(0);
+
+  // Confirmed hard-delete.
+  await page.getByRole("tab", { name: "Reviews Queue" }).click();
+  await expect(reviews).toHaveCount(2);
+  await seedReview(negroni, guestId, 6, "Delete me");
+  await page.getByRole("tab", { name: "Reviews Queue" }).click();
+  await reviews.filter({ hasText: "Delete me" }).getByRole("button", { name: "Hard-Delete" }).click();
+  await assertLayout(page);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(reviews).toHaveCount(3);
+  await reviews.filter({ hasText: "Delete me" }).getByRole("button", { name: "Hard-Delete" }).click();
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await expect(reviews).toHaveCount(2);
+
+  // A Co-Host: Step 1 only.
+  const purges: string[] = [];
+  page.on("request", (request) => request.url().includes("/api/v1/users/") && purges.push(request.url()));
+  await reviews.filter({ hasText: "Host review" }).getByRole("button", { name: "Remove Guest Data..." }).click();
+  await dialog.getByRole("button", { name: "Delete Reviews & hides" }).click();
+  await expect(dialog).toContainText("Active Household Co-Host profiles cannot be purged.");
+  await assertLayout(page);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  expect(purges).toEqual([]);
+  await expect(reviews).toHaveCount(1);
+
+  // A guest: Step 1, a conflicting new Review, Step 1 again, then Step 2.
+  await reviews.getByRole("button", { name: "Remove Guest Data..." }).click();
+  await assertLayout(page);
+  await dialog.getByRole("button", { name: "Delete Reviews & hides" }).click();
+  await expect(dialog).toContainText("deleted 1 review(s)");
+  await seedReview(negroni, guestId, 6, "Came back");
+  await dialog.getByRole("button", { name: "Purge Guest Profile" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Remaining reviews: 1. Retained hides: 0.");
+  await assertLayout(page);
+  await dialog.getByRole("button", { name: "Re-run Step 1" }).click();
+  await dialog.getByRole("button", { name: "Purge Guest Profile" }).click();
+  await expect(dialog).toContainText("Guest profile purged.");
+  await assertLayout(page);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByText("No Reviews match.")).toBeVisible();
+  expect(await query("SELECT 1 FROM user_profiles WHERE id = $1", [guestId])).toEqual([]);
+
+  expect(await page.evaluate(() => (window as { __xss?: number }).__xss)).toBeUndefined();
+  await assertNoLeaks(page);
+  expect(problems).toEqual([]);
+
+  // A session that ends mid-moderation leaves for the gate.
+  await query("DELETE FROM user_sessions");
+  await page.getByRole("tab", { name: "Retained Hides" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/gate`);
+  await guestContext.close();
+});
