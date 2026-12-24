@@ -33,6 +33,33 @@ export async function setRotation({ slide = 15, rotate = true, comment = 5 }): P
   );
 }
 
+/** Collects every `/api/v1/promotion/*` response the context receives, for the NFR-001 checks. */
+export function auditPromotion(context: BrowserContext) {
+  const seen: Promise<{ path: string; headers: Record<string, string>; body: string }>[] = [];
+  context.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+    // A response a test fulfils itself says so, and is not the server's to answer for.
+    if (!path.startsWith("/api/v1/promotion/") || response.headers()["x-test-fake"]) return;
+    seen.push(
+      response
+        .text()
+        .catch(() => "")
+        .then((body) => ({ path, headers: response.headers(), body })),
+    );
+  });
+  return async function check(): Promise<string[]> {
+    const responses = await Promise.all(seen);
+    // An audit that saw nothing has checked nothing.
+    expect(responses.length, "audited promotion responses").toBeGreaterThan(0);
+    for (const { path, headers, body } of responses) {
+      expect(headers["x-robots-tag"], path).toBe("noindex, nofollow");
+      expect(headers["x-request-id"], path).toBeTruthy();
+      expect(body, path).not.toMatch(/[\w.+-]+@[\w-]+\.\w+|googleusercontent\.com/);
+    }
+    return responses.map((response) => response.path);
+  };
+}
+
 /** A drawn cocktail on a bar top: large shapes that read as a photograph from across a room. */
 export function cocktailArt(hue: number, width = 1200, height = 1500): Promise<Buffer> {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 400 500">
@@ -87,10 +114,12 @@ export async function seedCocktail(
     options.description ?? null,
   ]);
   for (const [index, ingredient] of ingredients.entries()) {
-    await query(
-      `INSERT INTO canonical_ingredients (id, name, category, direct_in_stock) VALUES ($1, $2, 'other', true)`,
+    const [stored] = await query<{ id: string }>(
+      `INSERT INTO canonical_ingredients (id, name, category, direct_in_stock) VALUES ($1, $2, 'other', true)
+       ON CONFLICT (LOWER(BTRIM(name))) DO UPDATE SET direct_in_stock = true RETURNING id`,
       [ingredientIds[index], ingredient],
     );
+    ingredientIds[index] = stored!.id;
     await query(
       "INSERT INTO recipe_items (id, cocktail_id, ingredient_id, quantity, unit, is_required, display_order) VALUES ($1,$2,$3,2,'oz',true,$4)",
       [uuidv7(), id, ingredientIds[index], index],

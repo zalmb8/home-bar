@@ -159,72 +159,108 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
   const { averageRating, reviewCount } = slide.aggregateRating;
   const comment = slide.highRaterComments[slot.commentIndex] ?? slide.highRaterComments[0];
   const avatar = comment?.authorAvatarUrl ? slot.avatars[comment.authorAvatarUrl] : undefined;
+  // Past 40 characters a name can wrap to three lines, so it drops a type size and the description and
+  // comment give up a line each (issue #114).
+  const longName = slide.name.length > 40;
+  // The description and comment give up lines as the name and badges grow: names past 80 characters take
+  // three lines, and more than 80 characters of badges take a second or third row.
+  const manyBadges = slide.keyIngredients.slice(0, 6).join("").length > 80;
+  const crowded = !longName && slide.name.length > 30 && manyBadges;
+  const descriptionClamp = longName
+    ? "line-clamp-2"
+    : crowded
+      ? "landscape:line-clamp-2 portrait:line-clamp-3"
+      : "line-clamp-3";
+  const commentClamp = longName
+    ? `${slide.name.length > 80 && manyBadges ? "landscape:line-clamp-1" : "landscape:line-clamp-2"} portrait:line-clamp-4`
+    : crowded
+      ? "landscape:line-clamp-2 portrait:line-clamp-3"
+      : "line-clamp-3";
 
+  // In landscape every text size, the avatar and the fixed gaps follow the screen: `--u` is 1/1080 of a 16:9
+  // screen's height, or less where the panel is narrower (4:3), so 720p and 540p lay out like 1080p.
   return (
-    <article className="flex h-full w-full flex-col landscape:flex-row">
-      <div className="h-[40%] w-full shrink-0 landscape:h-full landscape:w-1/2">
+    <article className="flex h-full w-full flex-col landscape:flex-row landscape:[--spacing:calc(var(--u)*0.37037)] landscape:[--u:min(1vh,0.5625vw)]">
+      <div className="min-h-0 w-full flex-1 landscape:h-full landscape:w-1/2 landscape:flex-none">
         {/* eslint-disable-next-line @next/next/no-img-element -- a local ObjectURL of the gated derivative */}
         <img src={slot.heroUrl} alt={slide.name} className="h-full w-full object-cover" />
       </div>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-[2vh] p-[4vmin]">
+      <div className="flex min-w-0 shrink-0 flex-col gap-[1.5vh] p-[4vmin] landscape:min-h-0 landscape:flex-1 landscape:shrink">
         <h2
           className={`line-clamp-3 shrink-0 leading-tight font-semibold break-words ${
-            slide.name.length > 60 ? "text-3xl lg:text-5xl" : "text-4xl lg:text-6xl"
+            longName
+              ? "portrait:text-3xl portrait:lg:text-5xl landscape:text-[length:calc(var(--u)*4.2)]"
+              : "portrait:text-4xl portrait:lg:text-6xl landscape:text-[length:calc(var(--u)*5.556)]"
           }`}
         >
           {slide.name}
         </h2>
         {slide.description && (
-          <p className="line-clamp-3 shrink-0 text-xl text-neutral-300 lg:text-3xl">{slide.description}</p>
+          <p
+            className={`shrink-0 break-words text-neutral-300 portrait:text-xl portrait:lg:text-3xl landscape:text-[length:calc(var(--u)*2.778)] landscape:leading-[1.2] ${descriptionClamp}`}
+          >
+            {slide.description}
+          </p>
         )}
-        <ul className="flex shrink-0 flex-wrap gap-2">
+        {/* At most three rows of badges, each no wider than the panel. */}
+        <ul className="flex max-h-[calc(3lh+10*var(--spacing))] shrink-0 flex-wrap gap-2 overflow-hidden portrait:text-lg portrait:lg:text-2xl landscape:text-[length:calc(var(--u)*2.222)] landscape:leading-[1.333]">
           {slide.keyIngredients.slice(0, 6).map((ingredient) => (
-            <li key={ingredient} className="rounded-full bg-neutral-800 px-4 py-1 text-lg lg:text-2xl">
+            <li key={ingredient} className="max-w-full truncate rounded-full bg-neutral-800 px-4 py-1">
               {ingredient}
             </li>
           ))}
         </ul>
-        <p className="shrink-0 text-2xl font-semibold text-amber-300 lg:text-4xl">
+        <p className="shrink-0 font-semibold text-amber-300 portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3.333)] landscape:leading-[1.111]">
           {reviewCount > 0 && averageRating !== null
             ? `${averageRating.toFixed(1)} ★ (${reviewCount})`
             : "Be the first to rate!"}
         </p>
-        <div className="min-h-0 flex-1 overflow-hidden">
-          {comment && (
-            <figure data-testid="comment-card" className="rounded-2xl bg-neutral-900 p-[2vmin]">
-              <figcaption className="flex items-center gap-4 text-xl lg:text-2xl">
-                {avatar ? (
-                  // eslint-disable-next-line @next/next/no-img-element -- a local ObjectURL of the gated avatar
-                  <img src={avatar} alt="" className="h-14 w-14 shrink-0 rounded-full object-cover" />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    data-testid="avatar-initials"
-                    className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-amber-800 font-semibold [unicode-bidi:isolate]"
-                  >
-                    {computeInitials(comment.authorDisplayName)}
+        <div className="flex flex-col gap-[1.5vh] portrait:md:flex-row portrait:md:items-start landscape:min-h-0 landscape:flex-1">
+          {/* When space runs out the comment gives way, never the QR card below it. */}
+          <div className="min-w-0 portrait:md:flex-1 landscape:min-h-0 landscape:flex-1 landscape:overflow-hidden">
+            {comment && (
+              <figure data-testid="comment-card" className="rounded-2xl bg-neutral-900 p-[2vmin]">
+                <figcaption className="flex items-center gap-4 portrait:text-xl portrait:lg:text-2xl landscape:text-[length:calc(var(--u)*2.222)] landscape:leading-[1.333]">
+                  {avatar ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- a local ObjectURL of the gated avatar
+                    <img src={avatar} alt="" className="h-14 w-14 shrink-0 rounded-full object-cover" />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      data-testid="avatar-initials"
+                      className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-amber-800 font-semibold [unicode-bidi:isolate]"
+                    >
+                      {computeInitials(comment.authorDisplayName)}
+                    </span>
+                  )}
+                  <span className="min-w-0 truncate font-semibold [unicode-bidi:isolate]">
+                    {comment.authorDisplayName}
                   </span>
-                )}
-                <span className="min-w-0 truncate font-semibold [unicode-bidi:isolate]">
-                  {comment.authorDisplayName}
-                </span>
-                <span className="ml-auto shrink-0 text-amber-300">{comment.rating.toFixed(1)} ★</span>
-              </figcaption>
-              <blockquote className="mt-3 line-clamp-3 text-xl break-words text-neutral-100 lg:text-3xl">
-                {comment.comment}
-              </blockquote>
-            </figure>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-6 rounded-3xl bg-white p-3 text-neutral-950">
-          {qrExpired || !slide.qrUrl ? (
-            <p className="w-full py-8 text-center text-3xl font-semibold lg:text-4xl">{HOUSE_CODE_PROMPT}</p>
-          ) : (
-            <>
-              <QrCodeSvg value={slide.qrUrl} label="Recipe and menu QR code" className="h-[28vh] w-[28vh] shrink-0" />
-              <p className="text-2xl font-semibold lg:text-4xl">Scan for recipe &amp; menu</p>
-            </>
-          )}
+                  <span className="ml-auto shrink-0 text-amber-300">{comment.rating.toFixed(1)} ★</span>
+                </figcaption>
+                <blockquote
+                  className={`mt-3 break-words text-neutral-100 portrait:text-xl portrait:lg:text-3xl landscape:text-[length:calc(var(--u)*2.778)] landscape:leading-[1.2] ${commentClamp}`}
+                >
+                  {comment.comment}
+                </blockquote>
+              </figure>
+            )}
+          </div>
+          <div
+            data-testid="qr-card"
+            className={`flex shrink-0 items-center gap-6 rounded-3xl bg-white p-3 text-neutral-950 ${
+              comment ? "portrait:md:w-[calc(28vh+1.5rem)] portrait:md:flex-col portrait:md:gap-2 portrait:md:text-center" : ""
+            }`}
+          >
+            {qrExpired || !slide.qrUrl ? (
+              <p className="w-full py-8 text-center font-semibold portrait:text-3xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3.333)] landscape:leading-[1.111]">{HOUSE_CODE_PROMPT}</p>
+            ) : (
+              <>
+                <QrCodeSvg value={slide.qrUrl} label="Recipe and menu QR code" className="h-[28vh] w-[28vh] shrink-0" />
+                <p className="font-semibold portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3.333)] landscape:leading-[1.111]">Scan for recipe &amp; menu</p>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </article>

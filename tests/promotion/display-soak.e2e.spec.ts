@@ -10,6 +10,8 @@ import { v7 as uuidv7 } from "uuid";
 import { closeSeedDb } from "../support/sessions";
 import {
   activeSlide,
+  auditPromotion,
+  coHost,
   instrument,
   pairDisplay,
   pairingCode,
@@ -17,6 +19,7 @@ import {
   recordText,
   resetPromotionState,
   seedCocktail,
+  seedComment,
   setRotation,
   slideName,
   storedData,
@@ -33,9 +36,15 @@ test.afterAll(async () => {
 });
 
 test("no file of the display uses setInterval", () => {
-  const directory = join(process.cwd(), "src/components/promotion");
-  const offenders = readdirSync(directory).filter((file) => readFileSync(join(directory, file), "utf8").includes("setInterval("));
-  expect(offenders).toEqual([]);
+  for (const directory of ["src/components/promotion", "src/modules/promotion/client"]) {
+    const files = readdirSync(join(process.cwd(), directory), { recursive: true, encoding: "utf8" });
+    const sources = files.filter((file) => /\.tsx?$/.test(file));
+    expect(sources.length, directory).toBeGreaterThan(0);
+    const offenders = sources.filter((file) =>
+      /\bsetInterval\b/.test(readFileSync(join(process.cwd(), directory, file), "utf8")),
+    );
+    expect(offenders, directory).toEqual([]);
+  }
 });
 
 /** Heap after a forced collection, so the figure is retained memory and not garbage. */
@@ -173,7 +182,6 @@ test.describe("T22", () => {
       const body = media.get(new URL(route.request().url()).pathname);
       return body ? route.fulfill({ status: 200, contentType: "image/webp", body }) : route.fulfill({ status: 404 });
     });
-    await instrument(page);
     await page.addInitScript(() => {
       // Lets the driver wait for a check-in to land before virtual time moves past its 10s timeout.
       const real = window.fetch.bind(window);
@@ -194,6 +202,8 @@ test.describe("T22", () => {
 
     await page.clock.install({ time: BASE_MS });
     await page.clock.pauseAt(BASE_MS + 1_000);
+    // After the clock: installing it replaces window.setInterval, and with it any counter already there.
+    await instrument(page);
     virtualNow = BASE_MS + 1_000;
     const started = Date.now();
     await page.goto("/promotion");
@@ -227,6 +237,7 @@ test.describe("T22", () => {
     let peakHeroCache = 0;
     let peakAvatarCache = 0;
     let expiredQrs = 0;
+    let codesRead = 0;
     let previous = (await sample()).name;
 
     while (transitions < 2_000 || checkIns < 960 || buckets.size < 23) {
@@ -238,6 +249,7 @@ test.describe("T22", () => {
       });
       const steady = await sample();
       for (const value of steady.qrs) {
+        codesRead += 1;
         const bucket = Number(new URL(value).searchParams.get("t")!.split(".")[0]);
         if ((bucket + 2) * BUCKET_S * 1000 <= steady.now) expiredQrs += 1;
       }
@@ -289,6 +301,7 @@ test.describe("T22", () => {
       cache: { peakHeroes: peakHeroCache, peakAvatars: peakAvatarCache, final: finalCounts },
       heapDeltaMB: Number((heapDelta / 1024 / 1024).toFixed(2)),
       setIntervalCalls: measured.setIntervalCalls,
+      codesRead,
       expiredQrs,
       pageErrors: errors.length,
       runSeconds: Math.round((Date.now() - started) / 1000),
@@ -312,6 +325,8 @@ test.describe("T22", () => {
     expect(finalCounts.avatars).toBeGreaterThan(90);
     expect(heapDelta).toBeLessThan(HEAP_LIMIT);
     expect(measured.setIntervalCalls).toBe(0);
+    // At least one code on screen for every transition, or the expiry count has checked nothing.
+    expect(codesRead).toBeGreaterThanOrEqual(transitions);
     expect(expiredQrs).toBe(0);
     expect(errors).toEqual([]);
   });
@@ -321,6 +336,8 @@ test.describe("T22", () => {
 // T23: a next slide whose photo cannot be had
 // ---------------------------------------------------------------------------
 
+const CORRUPT_BYTES = 4_096;
+
 for (const failure of ["uncached and unreachable", "corrupt"] as const) {
   test(`T23: a next Hero Photo that is ${failure} is skipped without a broken frame`, async ({ browser, context, page }) => {
     await seedCocktail("Alpha Fizz");
@@ -329,12 +346,13 @@ for (const failure of ["uncached and unreachable", "corrupt"] as const) {
     await setRotation({ slide: 5 });
     await pairDisplay(browser, context);
     await instrument(page);
+    const audit = auditPromotion(context);
     let blocked = 0;
     // Blocked from the first sync, so it never reaches the media cache.
     await page.route(`**${bravo.displayPath}`, (route) => {
       blocked += 1;
       return failure === "corrupt"
-        ? route.fulfill({ status: 200, contentType: "image/webp", body: randomBytes(4_096) })
+        ? route.fulfill({ status: 200, contentType: "image/webp", body: randomBytes(CORRUPT_BYTES) })
         : route.abort("failed");
     });
     const warnings: string[] = [];
@@ -362,8 +380,12 @@ for (const failure of ["uncached and unreachable", "corrupt"] as const) {
     expect(blocked).toBeGreaterThan(0);
     expect(warnings.join("\n")).toContain("Skipping a slide");
     // The visible hero and at most one preload: nothing left over from the failed one.
-    expect(Object.keys((await probe(page)).live).length).toBeLessThanOrEqual(2);
+    const { live } = await probe(page);
+    expect(Object.keys(live).length).toBeLessThanOrEqual(2);
+    // Two URLs could also be one visible hero and one leak of the corrupt body.
+    if (failure === "corrupt") expect(Object.values(live)).not.toContain(CORRUPT_BYTES);
     expect(errors).toEqual([]);
+    expect(await audit()).toContain("/api/v1/promotion/deck");
   });
 }
 
@@ -377,22 +399,34 @@ if (realtimeMinutes > 0) {
   test("real-time soak against the real routes", async ({ browser, context, page }) => {
     test.setTimeout((realtimeMinutes + 5) * 60_000);
     for (const [index, name] of ["Alpha Fizz", "Bravo Smash", "Charlie Flip"].entries()) {
-      await seedCocktail(name, { hue: index * 110 });
+      const cocktail = await seedCocktail(name, { hue: index * 110 });
+      await seedComment(cocktail.id, `Guest ${index}`, `First on ${name}`, { avatar: true });
+      await seedComment(cocktail.id, `Regular ${index}`, `Second on ${name}`, { avatar: true, ageMinutes: 5 });
     }
     await setRotation({ slide: 15 });
-    await pairDisplay(browser, context);
+    const displayId = await pairDisplay(browser, context);
     await instrument(page);
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto("/promotion");
     await expect(slideName(page)).toBeVisible({ timeout: 15_000 });
-    await page.waitForTimeout(30_000);
+    // The baseline is read where every later sample is: 1s after a transition, the outgoing slide gone.
+    // A fixed wait can land in a crossfade, with both slides in the DOM.
+    for (let warmUp = 0; warmUp < 2; warmUp += 1) {
+      const shown = await slideName(page).textContent();
+      await expect(slideName(page)).not.toHaveText(shown!, { timeout: 25_000 });
+    }
+    await page.waitForTimeout(1_000);
     const readHeap = await heapMeter(page);
     const baselineHeap = await readHeap();
     const baselineNodes = await nodeCount(page);
 
     const end = Date.now() + realtimeMinutes * 60_000;
     let previous = await slideName(page).textContent();
+    let transitions = 0;
+    let codesRead = 0;
+    let expiredQrs = 0;
+    let heapDelta = 0;
     while (Date.now() < end) {
       await expect(slideName(page)).not.toHaveText(previous!, { timeout: 25_000 });
       previous = await slideName(page).textContent();
@@ -400,11 +434,55 @@ if (realtimeMinutes > 0) {
       expect(Math.abs((await nodeCount(page)) - baselineNodes)).toBeLessThanOrEqual(baselineNodes * 0.05);
       const measured = await probe(page);
       expect(measured.peakHero).toBeLessThanOrEqual(2);
+      // Two heroes and the incoming slide's two reviewers.
+      expect(measured.peakTotal).toBeLessThanOrEqual(2 + 2);
       expect(measured.setIntervalCalls).toBe(0);
+      // A Rolling QR Token is `qr1.<payload>.<mac>`, and the payload carries its expiry.
+      const { codes, now } = await page.evaluate(() => ({
+        codes: [...document.querySelectorAll("[data-qr-value]")].map((el) => el.getAttribute("data-qr-value")!),
+        now: Date.now(),
+      }));
+      for (const code of codes) {
+        const payload = new URL(code).searchParams.get("t")!.split(".")[1]!;
+        const { exp } = JSON.parse(Buffer.from(payload, "base64url").toString()) as { exp: number };
+        codesRead += 1;
+        if (!(exp * 1000 > now)) expiredQrs += 1;
+      }
+      expect(expiredQrs).toBe(0);
+      transitions += 1;
       const counts = mediaCounts((await storedData(page)).media);
       expect(Math.max(counts.heroes, counts.avatars)).toBeLessThanOrEqual(100);
-      expect((await readHeap()) - baselineHeap).toBeLessThan(HEAP_LIMIT);
+      heapDelta = (await readHeap()) - baselineHeap;
+      expect(heapDelta).toBeLessThan(HEAP_LIMIT);
     }
+    const measured = await probe(page);
+    const counts = mediaCounts((await storedData(page)).media);
+    const nodes = await nodeCount(page);
+
+    const host = await coHost(browser);
+    expect((await host.delete(`/api/v1/promotion/displays/${displayId}`)).status()).toBe(200);
+    await host.close();
+    await expect(pairingCode(page)).toBeVisible({ timeout: 45_000 });
+    const afterUnmount = Object.keys((await probe(page)).live).length;
+    console.log(
+      `SOAK ${JSON.stringify({
+        minutes: realtimeMinutes,
+        transitions,
+        domNodes: { baseline: baselineNodes, final: nodes },
+        objectUrls: { created: measured.created, peakHero: measured.peakHero, peakTotal: measured.peakTotal, afterUnmount },
+        cache: counts,
+        heapDeltaMB: Number((heapDelta / 1024 / 1024).toFixed(2)),
+        setIntervalCalls: measured.setIntervalCalls,
+        codesRead,
+        expiredQrs,
+        pageErrors: errors.length,
+      })}`,
+    );
+    // The avatars and codes were really there to be counted.
+    expect(measured.peakTotal).toBeGreaterThanOrEqual(3);
+    expect(counts.avatars).toBe(6);
+    expect(codesRead).toBeGreaterThanOrEqual(transitions);
+    expect(afterUnmount).toBe(0);
     expect(errors).toEqual([]);
   });
 }

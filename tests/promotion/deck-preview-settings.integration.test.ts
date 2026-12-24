@@ -15,6 +15,7 @@ import { resetEnvForTest } from "@/env";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import { mintRollingQrToken, mintRollingQrTokensForDeck } from "@/modules/access/projections";
+import { flushThrottledWritesForTest } from "@/modules/access/rate-limit";
 import { deleteCocktail, setCatalogWriteAdaptersForTest } from "@/modules/catalog/write-service";
 import { handleDeckRequest, matchesIfNoneMatch } from "@/modules/promotion/deck-service";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
@@ -289,8 +290,8 @@ describe("T4: deck authorization", () => {
 
 /** C1-C7 of VER-006 T5. */
 async function seedDeck() {
-  const c1 = await cocktail({ name: "Zombie" });
-  const c2 = await cocktail({ name: "Vesper" });
+  const c1 = await cocktail({ name: "Vesper" });
+  const c2 = await cocktail({ name: "Zombie" });
   const c3 = await cocktail({ name: "aperol Spritz" });
   const c4 = await cocktail({ name: "Negroni" });
   const c5 = await cocktail({ name: "Boulevardier" });
@@ -319,6 +320,14 @@ describe("T5: deck assembly", () => {
     const older = await review(c4.id, 5, "Great", at(1));
     const newer = await review(c4.id, 5, "Superb", at(2));
     await review(c4.id, 3.5, "Fine", at(3));
+    // Equal rating and time, so only reviewId orders them; the higher id goes in first.
+    const tied = ["ffffffff", "eeeeeeee"].map((head) => `${head}-0000-7000-8000-000000000000`);
+    for (const id of tied) {
+      const author = await session(`guest${++serial}@example.com`);
+      await getDb()
+        .insert(schema.reviews)
+        .values({ id, cocktailId: c3.id, authorUserId: author.id, ratingHalfStars: 10, comment: "Tie", updatedAt: at(5) });
+    }
 
     const { body } = await send(deckRoute, { cookie: (await display()).cookie });
     expect(slideIds(body)).toEqual([c2.id, c1.id, c3.id, c4.id]);
@@ -329,6 +338,7 @@ describe("T5: deck assembly", () => {
     expect(negroni.keyIngredients[1]).toBe("Plymouth");
     expect(negroni.aggregateRating).toEqual({ averageRating: 4.4, reviewCount: 4 });
     expect(negroni.highRaterComments.map((c: { reviewId: string }) => c.reviewId)).toEqual([newer, older, lower]);
+    expect(body.slides[2].highRaterComments.map((c: { reviewId: string }) => c.reviewId)).toEqual([...tied].reverse());
     expect(negroni.heroPhoto).toEqual({
       photoId: c4.photoId,
       displayUrl: `/api/v1/media/cocktails/${c4.photoId}/display`,
@@ -361,9 +371,14 @@ describe("T6: strong ETag check-in", () => {
 
     const first = await send(deckAt(BUCKET_START), { cookie });
     let etag = first.headers.get("etag")!;
+    expect(etag).toMatch(/^"[^"]+"$/);
 
     // Polls as a display this process has not stamped, so its own write throttle does not apply.
     const stale = new Date(Date.now() - 16 * 60_000);
+    // Inside the 15 minutes, so a check-in must not write.
+    const recent = new Date(Date.now() - 14 * 60_000);
+    const fresh = await display({ lastCheckInAt: recent });
+    expect((await send(deckAt(BUCKET_START), { cookie: fresh.cookie })).status).toBe(200);
     const idle = await display({ lastCheckInAt: stale });
     const lastCheckIn = async () =>
       (await getDb().select().from(schema.promotionDisplaySessions).where(eq(schema.promotionDisplaySessions.id, idle.id)))[0]!
@@ -378,6 +393,12 @@ describe("T6: strong ETag check-in", () => {
     expect(unchanged.headers.get("vary")).toBe("Cookie");
     expect(unchanged.headers.get("x-ratelimit-limit")).toBe("10");
     await vi.waitFor(async () => expect(await lastCheckIn()).toBeGreaterThan(stale.getTime()));
+    await flushThrottledWritesForTest();
+    const [kept15] = await getDb()
+      .select()
+      .from(schema.promotionDisplaySessions)
+      .where(eq(schema.promotionDisplaySessions.id, fresh.id));
+    expect(kept15!.lastCheckInAt).toEqual(recent);
 
     const changed = async (nowUnix = BUCKET_START + 30) => {
       const next = await send(deckAt(nowUnix), { cookie, "if-none-match": etag });
@@ -415,6 +436,7 @@ describe("T6: strong ETag check-in", () => {
 
     // A second display, to stay under 10 check-ins a minute. The tag does not depend on the display.
     ({ cookie } = await display());
+    const oldEpoch = (await send(deckAt(BUCKET_START + 30), { cookie })).body;
     const [before] = await getDb().select().from(schema.guestAccessPolicy);
     const rotated = await send(
       rotateRoute,
@@ -424,9 +446,12 @@ describe("T6: strong ETag check-in", () => {
     expect(rotated.status).toBe(200);
     const [after] = await getDb().select().from(schema.guestAccessPolicy);
     expect(after!.accessEpoch).toBe(before!.accessEpoch + 1);
-    await changed();
+    const newEpoch = await changed();
+    expect(newEpoch.slides[0].qrUrl).not.toBe(oldEpoch.slides[0].qrUrl);
+    expect(newEpoch.standbyQrUrl).not.toBe(oldEpoch.standbyQrUrl);
 
     const rolled = await changed(BUCKET_START + 1350);
+    expect(rolled.slides[0].qrUrl).not.toBe(newEpoch.slides[0].qrUrl);
     expect(Date.parse(rolled.qrTokenExpiresAt) / 1000).toBe(BUCKET_START + 1350 + 2700);
   });
 
@@ -522,10 +547,16 @@ describe("T8: settings authorization", () => {
     const active = await getSettings({ cookie: (await display()).cookie });
     expect([active.status, active.body.error.code]).toEqual([403, "FORBIDDEN_SCOPE"]);
     expect(active.headers.get("set-cookie")).toBeNull();
+    const written = await put({ cookie: (await display()).cookie, origin: ORIGIN }, update());
+    expect([written.status, written.body.error.code]).toEqual([403, "FORBIDDEN_SCOPE"]);
+    expect(written.headers.get("set-cookie")).toBeNull();
     const revoked = await display({ revokedAt: new Date(), revokedReason: "individual" });
     const gone = await getSettings({ cookie: revoked.cookie });
     expect([gone.status, gone.body.error.code]).toEqual([401, "DISPLAY_SESSION_REVOKED"]);
     expect(gone.headers.get("set-cookie")).toMatch(/Max-Age=0/);
+    const refused = await put({ cookie: revoked.cookie, origin: ORIGIN }, update());
+    expect([refused.status, refused.body.error.code]).toEqual([401, "DISPLAY_SESSION_REVOKED"]);
+    expect(refused.headers.get("set-cookie")).toMatch(/Max-Age=0/);
   });
 });
 
@@ -725,6 +756,16 @@ describe("T11: OpenAPI", () => {
     expect(operations.preview.security).toEqual([{ CoHostCookie: [] }]);
     expect(operations.read.security).toEqual([{ CoHostCookie: [] }, { BearerAuth: [] }]);
     expect(operations.write.security).toEqual(operations.read.security);
+    expect(Object.keys(document.components.securitySchemes)).toEqual(
+      expect.arrayContaining(["DisplaySessionCookie", "CoHostCookie", "BearerAuth"]),
+    );
+    for (const [name, operation] of Object.entries(operations)) {
+      const errors = Object.entries(operation.responses as Record<string, object>).filter(([status]) => Number(status) >= 400);
+      expect(errors.length, name).toBeGreaterThan(0);
+      for (const [status, response] of errors) {
+        expect(JSON.stringify(response), `${name} ${status}`).toContain("#/components/schemas/ApiErrorEnvelope");
+      }
+    }
     for (const operation of [operations.deck, operations.preview]) expect(operation.description).toContain("Hard Ban 2");
     for (const operation of Object.values(operations)) expect(Object.keys(operation.responses)).toContain("503");
     expect(Object.keys(operations.write.responses)).toEqual(expect.arrayContaining(["400", "409", "422", "429"]));
