@@ -243,6 +243,11 @@ test.describe("T19: comment rotation, empty states and standby", () => {
       await expect(quote).toHaveText(comment === 5 ? "Second verdict" : "Opening verdict");
       await page.clock.runFor(5_000);
       await expect(quote).toHaveText("Opening verdict");
+      if (comment === 15) {
+        // Past 15s: a wrongly scheduled timer would have moved on by now.
+        await page.clock.runFor(6_000);
+        await expect(quote).toHaveText("Opening verdict");
+      }
     });
   }
 
@@ -420,6 +425,50 @@ test("T20: offline rotation, QR expiry, clock jump and the 12h cold-reload wipe"
   await expect(slideName(page)).toBeVisible({ timeout: 15_000 });
   await expect(activeSlide(page).getByTestId("qr-code")).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("T20 (old QR): a Cocktail removed during an outage never brings its expired code back", async ({
+  browser,
+  context,
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const seeded = [await seedCocktail("Alpha Fizz"), await seedCocktail("Bravo Smash")];
+  await setRotation({ slide: 60 });
+  await pairDisplay(browser, context);
+  await page.clock.install();
+  await openPaired(page, "Alpha Fizz");
+  await expect.poll(async () => (await storedData(page)).media.length, { timeout: 20_000 }).toBe(2);
+  const qr = page.getByTestId("qr-code");
+
+  await context.setOffline(true);
+  const stored = (await storedData(page)).record as {
+    qrTokenRemainingAtCheckInMs: number;
+    cachedDeck: { slides: { cocktailId: string; qrUrl: string }[] };
+  };
+  await page.clock.fastForward(stored.qrTokenRemainingAtCheckInMs);
+  await elapse(page, 6_000);
+  await expect(qr).toHaveCount(0);
+  const visible = (await slideName(page).textContent())!;
+  const removed = seeded.find((cocktail) => cocktail.name === visible)!;
+  const oldQr = stored.cachedDeck.slides.find((slide) => slide.cocktailId === removed.id)!.qrUrl;
+  await query("UPDATE canonical_ingredients SET direct_in_stock = false WHERE id = $1", [removed.ingredientId]);
+  await page.evaluate(() => {
+    const drawn: string[] = [];
+    Object.assign(window, { __drawn: drawn });
+    new MutationObserver(() => {
+      for (const el of document.querySelectorAll("[data-qr-value]")) drawn.push(el.getAttribute("data-qr-value")!);
+    }).observe(document.body, { subtree: true, childList: true, attributes: true });
+  });
+
+  await context.setOffline(false);
+  // The next poll is at most the longest backoff step away.
+  await page.clock.fastForward("02:30");
+  await expect(slideName(page)).not.toHaveText(visible, { timeout: 15_000 });
+  await elapse(page, 1_000);
+  const drawn = await page.evaluate(() => (window as unknown as { __drawn: string[] }).__drawn);
+  // A token names its Cocktail, so only the removed slide could have drawn this one.
+  expect(drawn).not.toContain(oldQr);
 });
 
 /** Forwards to the real server until told to hang, when it accepts requests and never answers. */

@@ -7,6 +7,8 @@ export const CROSSFADE_MS = 500;
 const RETIRE_MS = 550;
 /** A reviewer photo that is slower than this falls back to initials rather than holding up the slide. */
 const AVATAR_WAIT_MS = 2_000;
+/** A decode that never settles would otherwise end the timer chain. */
+const DECODE_WAIT_MS = 10_000;
 
 export type SlotIndex = 0 | 1;
 
@@ -55,6 +57,24 @@ const avatarUrlsOf = (slide: PromotionSlide): string[] => [
 
 const holds = (comments: PromotionHighRaterComment[], wanted: PromotionHighRaterComment) =>
   comments.some((c) => c.reviewId === wanted.reviewId && c.updatedAt === wanted.updatedAt);
+
+/** `image.decode()`, given up on after a deadline or an abort. */
+function decodeWithin(image: HTMLImageElement, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const settle = (done: () => void) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abandon);
+      done();
+    };
+    const abandon = () => settle(() => reject(new Error("Image decode abandoned")));
+    const timer = setTimeout(abandon, DECODE_WAIT_MS);
+    signal.addEventListener("abort", abandon);
+    image.decode().then(
+      () => settle(resolve),
+      (error: unknown) => settle(() => reject(error)),
+    );
+  });
+}
 
 export function createSlideshow(deps: SlideshowDeps) {
   const urls: [SlotUrls, SlotUrls] = [
@@ -126,22 +146,25 @@ export function createSlideshow(deps: SlideshowDeps) {
   }
 
   async function loadHero(slide: PromotionSlide, slot: SlotIndex, signal: AbortSignal): Promise<string | null> {
-    const blob = await deps.loadMedia(slide.heroPhoto.displayUrl, signal);
-    if (signal.aborted) return null;
-    if (!blob) return null;
-    const objectUrl = URL.createObjectURL(blob);
-    // Registered before the await, so a cancel revokes it at once.
-    urls[slot].hero = objectUrl;
+    let objectUrl: string | null = null;
     try {
+      const blob = await deps.loadMedia(slide.heroPhoto.displayUrl, signal);
+      if (signal.aborted || !blob) return null;
+      objectUrl = URL.createObjectURL(blob);
+      // Registered before the await, so a cancel revokes it at once.
+      urls[slot].hero = objectUrl;
       const image = new Image();
       image.src = objectUrl;
-      await image.decode();
+      await decodeWithin(image, signal);
       if (!signal.aborted) return objectUrl;
     } catch {
-      // Corrupt bytes: skipped below.
+      // Corrupt, hung or unreadable: skipped below.
     }
-    URL.revokeObjectURL(objectUrl);
-    if (urls[slot].hero === objectUrl) urls[slot].hero = null;
+    // A cancel has already revoked what was registered.
+    if (objectUrl && urls[slot].hero === objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      urls[slot].hero = null;
+    }
     return null;
   }
 
@@ -164,6 +187,14 @@ export function createSlideshow(deps: SlideshowDeps) {
   const preloadMatches = (slide: PromotionSlide) =>
     preload?.cocktailId === slide.cocktailId && preload.photoId === slide.heroPhoto.photoId;
 
+  /** True while the slide on screen still has a photo the deck has replaced. */
+  function photoReplaced(): boolean {
+    const current = visible();
+    if (!current) return false;
+    const latest = deck?.slides[indexOf(current.slide.cocktailId)];
+    return latest !== undefined && latest.heroPhoto.photoId !== current.slide.heroPhoto.photoId;
+  }
+
   /** Loads the following hero ahead of time, once the outgoing one is gone. */
   function preloadNext(): void {
     const current = visible();
@@ -184,7 +215,7 @@ export function createSlideshow(deps: SlideshowDeps) {
         let late = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const blob = await Promise.race([
-          deps.loadMedia(url, signal),
+          deps.loadMedia(url, signal).catch(() => null),
           new Promise<null>((resolve) => {
             timer = setTimeout(() => {
               late = true;
@@ -236,13 +267,11 @@ export function createSlideshow(deps: SlideshowDeps) {
   function scheduleSlide(): void {
     clearTimeout(slideTimer);
     slideTimer = undefined;
-    // One slide is held steadily: no reload, no fade.
-    if (!deck || deck.slides.length < 2) return;
+    // One slide is held steadily, with no reload or fade, unless its new photo is still to be loaded.
+    if (!deck?.slides.length || (deck.slides.length < 2 && !photoReplaced())) return;
     slideTimer = setTimeout(() => {
       slideTimer = undefined;
-      const current = visible();
-      const index = current ? indexOf(current.slide.cocktailId) : -1;
-      void advance(index < 0 ? currentIndex : index + 1);
+      void advance(followingIndex());
     }, deck.rotationSettings.slideDurationSeconds * 1000);
   }
 
@@ -263,7 +292,7 @@ export function createSlideshow(deps: SlideshowDeps) {
       { slide, heroUrl, avatars: Object.fromEntries(urls[load.slot].avatars), commentIndex: 0 },
       { activeSlot: load.slot, mode: "slides" },
     );
-    currentIndex = indexOf(slide.cocktailId);
+    currentIndex = Math.max(0, indexOf(slide.cocktailId));
     advancing = false;
     scheduleSlide();
     scheduleComment();
@@ -275,12 +304,37 @@ export function createSlideshow(deps: SlideshowDeps) {
     }, RETIRE_MS);
   }
 
-  /** Transitions to the slide at `start`, skipping any whose photo cannot be shown. */
+  /** Where rotation continues from the slide on screen. */
+  function followingIndex(): number {
+    const current = visible();
+    const index = current ? indexOf(current.slide.cocktailId) : -1;
+    return index < 0 ? currentIndex : index + 1;
+  }
+
+  /** Transitions to the slide at `start`. A failure is retried, so the timer chain never ends. */
   async function advance(start: number): Promise<void> {
     if (!deck?.slides.length) return;
     clearSlideTimers();
     const run = ++epoch;
     advancing = true;
+    try {
+      await transition(start, run);
+    } catch (error) {
+      console.warn("[promotion] A slide transition failed", error);
+      if (run !== epoch || !deck) return;
+      advancing = false;
+      discardPreload();
+      clearSlideTimers();
+      slideTimer = setTimeout(() => {
+        slideTimer = undefined;
+        void advance(followingIndex());
+      }, deck.rotationSettings.slideDurationSeconds * 1000);
+      scheduleComment();
+    }
+  }
+
+  /** Skips any slide whose photo cannot be shown. */
+  async function transition(start: number, run: number): Promise<void> {
     deps.onTransition();
     if (run !== epoch || !deck) return;
     finishRetire();
@@ -305,8 +359,17 @@ export function createSlideshow(deps: SlideshowDeps) {
       // The outgoing reviewer photos are already painted, so revoking them now blanks nothing.
       revokeAvatars(view.activeSlot);
       await loadAvatars(latest, load.slot, run);
-      if (run !== epoch) return;
-      commit(load, heroUrl, deck.slides.find((s) => s.cocktailId === slide.cocktailId) ?? latest);
+      if (run !== epoch || !deck) return;
+      // The deck may have dropped or re-photographed this slide while the avatars loaded.
+      const fresh = deck.slides.find(
+        (s) => s.cocktailId === latest.cocktailId && s.heroPhoto.photoId === latest.heroPhoto.photoId,
+      );
+      if (!fresh) {
+        revokeSlot(load.slot);
+        return advance(followingIndex());
+      }
+      revokeAvatars(load.slot, new Set(avatarUrlsOf(fresh)));
+      commit(load, heroUrl, fresh);
       return;
     }
 
@@ -342,6 +405,8 @@ export function createSlideshow(deps: SlideshowDeps) {
       showStandby();
       return;
     }
+    // A fading slot would otherwise keep drawing the QR code of the old deck.
+    finishRetire();
     const current = visible();
     if (!current) {
       emit();
@@ -358,7 +423,8 @@ export function createSlideshow(deps: SlideshowDeps) {
     if (preloadGone) discardPreload();
 
     if (!match) {
-      emit();
+      // Its code may be expired or from an old epoch, and it stays up until the next photo is ready.
+      setSlot(view.activeSlot, { ...current, slide: { ...current.slide, qrUrl: null } });
       void advance(currentIndex % next.slides.length);
       return;
     }
@@ -366,10 +432,12 @@ export function createSlideshow(deps: SlideshowDeps) {
     const shownChanged = shown !== null && !holds(match.highRaterComments, shown);
     const listChanged = current.slide.highRaterComments.some((c) => !holds(match.highRaterComments, c));
     const single = next.slides.length === 1;
+    // The text follows the deck, but the photo's description must keep matching the pixels.
+    const inPlace = { ...match, heroPhoto: current.slide.heroPhoto };
 
     if (shownChanged || listChanged) {
       const kept = shownChanged ? 0 : match.highRaterComments.findIndex((c) => c.reviewId === shown!.reviewId);
-      updateVisible(current, match, Math.max(0, kept));
+      updateVisible(current, inPlace, Math.max(0, kept));
       void refreshAvatars();
       if (!advancing) {
         if (shownChanged) scheduleSlide();
@@ -378,7 +446,7 @@ export function createSlideshow(deps: SlideshowDeps) {
     } else if (single) {
       // No transition will ever come, so the whole slide is refreshed in place.
       const kept = shown ? match.highRaterComments.findIndex((c) => c.reviewId === shown.reviewId) : 0;
-      updateVisible(current, match, Math.max(0, kept));
+      updateVisible(current, inPlace, Math.max(0, kept));
       void refreshAvatars();
       if (!advancing && commentTimer === undefined) scheduleComment();
     } else {
@@ -388,7 +456,7 @@ export function createSlideshow(deps: SlideshowDeps) {
     if (single && match.heroPhoto.photoId !== current.slide.heroPhoto.photoId) {
       void advance(0);
     } else if (preloadGone && advancing) {
-      void advance(currentIndex + 1);
+      void advance(indexOf(match.cocktailId) + 1);
     } else if (!advancing) {
       if (single) {
         clearTimeout(slideTimer);

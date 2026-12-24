@@ -47,7 +47,8 @@ export function PromotionDisplayShell({ initialPaired }: { initialPaired: boolea
             unpairWiped = resolve;
           });
         }
-        // Only a real 200 or 304 reaches ActiveOnline, so this is a live check-in.
+        // Only a real 200 or 304 reaches ActiveOnline. An unchanged 304 emits no state, so this runs on
+        // each 200 and on a change of status, not on every check-in.
         if (state.runtimeStatus === "ActiveOnline") shell.cacheShell();
         setRuntime(state);
       },

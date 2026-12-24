@@ -30,7 +30,10 @@ export function registerDisplayShell() {
   let busy = false;
 
   return {
-    /** Call on every live check-in: posts once, then again if storing failed or the worker changed. */
+    /**
+     * Posts once, then again on a later call if storing failed or the worker changed. Unchanged 304s
+     * make no call, so online a retry waits for the next 200, at most until the QR token rolls over.
+     */
     cacheShell(): void {
       if (!supported || busy) return;
       busy = true;

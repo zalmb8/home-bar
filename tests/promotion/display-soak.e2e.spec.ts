@@ -307,6 +307,9 @@ test.describe("T22", () => {
     for (const count of [peakHeroCache, peakAvatarCache, finalCounts.heroes, finalCounts.avatars]) {
       expect(count).toBeLessThanOrEqual(100);
     }
+    // The 110-slide deck overfills both ceilings, so a near-empty cache is a failure too.
+    expect(finalCounts.heroes).toBeGreaterThan(90);
+    expect(finalCounts.avatars).toBeGreaterThan(90);
     expect(heapDelta).toBeLessThan(HEAP_LIMIT);
     expect(measured.setIntervalCalls).toBe(0);
     expect(expiredQrs).toBe(0);
