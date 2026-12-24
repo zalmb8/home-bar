@@ -8,9 +8,9 @@ const SOI = 0xd8;
 const EOI = 0xd9;
 const SOS = 0xda;
 
-/** Markers with no length field: stuffed 0xFF00 data, TEM, RST0-7 and SOI. */
+/** Markers with no length field: stuffed 0xFF00 data, TEM, reserved 0x02-0xBF, RST0-7 and SOI. */
 const isStandalone = (code: number) =>
-  code === 0x00 || code === 0x01 || code === SOI || (code >= 0xd0 && code <= 0xd7);
+  code < 0xc0 || code === SOI || (code >= 0xd0 && code <= 0xd7);
 
 /**
  * Counts SOS segments up to the first EOI, stopping early once `max` is exceeded.
