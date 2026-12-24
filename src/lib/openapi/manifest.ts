@@ -1,5 +1,6 @@
 import { registerAccessRoutes } from "../../modules/access/openapi-access";
 import { registerTokenRoutes } from "../../modules/access/openapi-tokens";
+import { registerCatalogPhotoRoutes } from "../../modules/catalog/openapi-catalog-photos";
 import { registerCatalogReadRoutes } from "../../modules/catalog/openapi-catalog-read";
 import { registerExportRoutes } from "../../modules/media/openapi-export";
 import { registerMediaRoutes } from "../../modules/media/openapi-media";
@@ -20,6 +21,7 @@ export function registerApiRoutes(): void {
   registerMediaRoutes();
   registerExportRoutes();
   registerCatalogReadRoutes();
+  registerCatalogPhotoRoutes();
 
   // Set last, so a registration that throws is retried instead of being latched as done.
   registered = true;

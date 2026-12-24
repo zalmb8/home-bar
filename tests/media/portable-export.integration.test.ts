@@ -782,7 +782,7 @@ describe("memory flatness (ADR-001 512 MB)", () => {
 });
 
 describe("OpenAPI single-owner boundary", () => {
-  it("serves all three CTR-007 operations and no cocktail photo management routes", async () => {
+  it("serves all three CTR-007 operations and one registration of the photo management routes", async () => {
     const host = await coHost();
     const response = await openApiRoute(
       new Request(`${ORIGIN}/api/v1/openapi.json`, {
@@ -794,7 +794,13 @@ describe("OpenAPI single-owner boundary", () => {
     expect(openapi).toBe("3.1.0");
     expect(paths["/api/v1/media/cocktails/{photoId}/{variant}"]).toHaveProperty("get");
     expect(paths["/api/v1/media/avatars/{userId}/{avatarHash16}"]).toHaveProperty("get");
-    expect(Object.keys(paths).filter((name) => name.startsWith("/api/v1/cocktails/{cocktailId}/photos"))).toEqual([]);
+    const photoPaths = Object.keys(paths).filter((name) => /\/photos(\/|$)/.test(name) && !name.startsWith("/api/v1/media/"));
+    expect(photoPaths.sort()).toEqual([
+      "/api/v1/cocktails/{cocktailId}/photos",
+      "/api/v1/cocktails/{cocktailId}/photos/order",
+      "/api/v1/cocktails/{cocktailId}/photos/{photoId}",
+    ]);
+    expect(photoPaths.flatMap((name) => Object.keys(paths[name]!)).sort()).toEqual(["delete", "patch", "post", "put"]);
 
     expect(Object.keys(paths).filter((name) => /^\/api\/v1\/(media|admin)\//.test(name))).toHaveLength(3);
 
