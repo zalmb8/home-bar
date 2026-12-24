@@ -231,6 +231,53 @@ describe("a transition that goes wrong", () => {
   });
 });
 
+describe("a slide that stays up after its reviewer photos were revoked (RES-Q2)", () => {
+  /** Every avatar the active slot names is a live ObjectURL. */
+  function expectLiveAvatar(h: Harness, url: string): void {
+    const objectUrl = h.active()!.avatars[url];
+    expect(objectUrl).toBeDefined();
+    expect(revocations.get(objectUrl!) ?? 0).toBe(0);
+  }
+
+  const withAvatar = (id: string) => slide(id, { avatar: `/avatar/${id.toLowerCase()}` });
+
+  it("reloads them when the slide is held because nothing else can be shown", async () => {
+    const h = harness();
+    holding.add("/avatar/b");
+    failures.set("/hero/C1", Infinity);
+    h.show.applyDeck(deck(withAvatar("A"), withAvatar("B")));
+    await h.run(SLIDE_MS + 100);
+    // B is dropped while its avatar loads, and C cannot be shown, so A is held.
+    h.show.applyDeck(deck(withAvatar("A"), slide("C")));
+    h.release("/avatar/b");
+    await h.run(600);
+    expect(h.name()).toBe("A");
+    expectLiveAvatar(h, "/avatar/a");
+    await settleAndCheck(h, 1);
+  });
+
+  it("reloads them when the transition throws", async () => {
+    const h = harness();
+    const create = vi.mocked(URL.createObjectURL).getMockImplementation()!;
+    let thrown = false;
+    vi.mocked(URL.createObjectURL).mockImplementation((blob) => {
+      const url = create(blob);
+      if (!thrown && created.get(url) === "/avatar/b") {
+        thrown = true;
+        created.delete(url);
+        throw new Error("out of memory");
+      }
+      return url;
+    });
+    h.show.applyDeck(deck(withAvatar("A"), withAvatar("B")));
+    await h.run(SLIDE_MS + 600);
+    expect(thrown).toBe(true);
+    expect(h.name()).toBe("A");
+    expectLiveAvatar(h, "/avatar/a");
+    await settleAndCheck(h, 2);
+  });
+});
+
 describe("a single slide whose photo is replaced", () => {
   it.each([0, 1])("shows the new photo when its first %i loads fail", async (failed) => {
     const h = harness();
@@ -274,6 +321,19 @@ describe("an old QR code after a reconnect", () => {
     for (const id of rest) h.release(`/hero/${id}1`);
     await h.run(600);
     expect(qrValues(h.history.slice(from)).filter((qr) => qr?.startsWith("OLD"))).toEqual([]);
+    await settleAndCheck(h, 2);
+  });
+});
+
+describe("a deck applied during the crossfade while the visible Cocktail stays", () => {
+  it("leaves no slot holding the outgoing slide's old QR code (COR-Q4)", async () => {
+    const h = harness();
+    h.show.applyDeck(deck(slide("A", { qr: "OLD-A" }), slide("B", { qr: "OLD-B" })));
+    await h.run(SLIDE_MS + 100);
+    expect(h.name()).toBe("B");
+    expect(h.view().slots.map((s) => s?.slide.qrUrl)).toContain("OLD-A");
+    h.show.applyDeck(deck(slide("B", { qr: "NEW-B" }), slide("C", { qr: "NEW-C" })));
+    expect(h.view().slots.map((s) => s?.slide.qrUrl)).not.toContain("OLD-A");
     await settleAndCheck(h, 2);
   });
 });

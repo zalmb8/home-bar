@@ -63,8 +63,15 @@ export async function seedCocktail(name: string, options: { inStock?: boolean; p
   return id;
 }
 
-export async function seedReview(cocktailId: string, author: string, comment: string) {
-  const authorId = await seedProfile(author, `${uuidv7()}@example.com`);
+export async function seedReview(cocktailId: string, author: string, comment: string, avatarHash: string | null = null) {
+  const authorId = await seedProfile(author, `${uuidv7()}@example.com`, avatarHash);
+  if (avatarHash) {
+    const directory = join(process.env.LOCAL_MEDIA_DIR!, "avatars", authorId);
+    mediaDirectories.push(directory);
+    await mkdir(directory, { recursive: true });
+    const face = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#4a7fb5" } }).webp().toBuffer();
+    await writeFile(join(directory, `${avatarHash}.webp`), face);
+  }
   await query("INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars, comment) VALUES ($1,$2,$3,9,$4)", [
     uuidv7(),
     cocktailId,
@@ -193,3 +200,19 @@ export async function assertLayout(page: Page) {
   expect(report.small).toEqual([]);
   expect(report.scrollWidth).toBeLessThanOrEqual(360);
 }
+
+/** Records the stack of every `window.setInterval` call made by the page. */
+export async function countIntervals(page: Page) {
+  await page.addInitScript(() => {
+    const calls: string[] = [];
+    Object.assign(window, { __intervals: calls });
+    const real = window.setInterval.bind(window);
+    window.setInterval = ((...args: Parameters<typeof real>) => {
+      calls.push(new Error().stack ?? "");
+      return real(...args);
+    }) as typeof window.setInterval;
+  });
+}
+
+export const intervalCalls = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __intervals: string[] }).__intervals);

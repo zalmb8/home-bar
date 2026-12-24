@@ -33,6 +33,31 @@ export async function setRotation({ slide = 15, rotate = true, comment = 5 }): P
   );
 }
 
+/** Collects every `/api/v1/promotion/*` response the context receives, for the NFR-001 checks. */
+export function auditPromotion(context: BrowserContext) {
+  const seen: Promise<{ path: string; headers: Record<string, string>; body: string }>[] = [];
+  context.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+    // A response a test fulfils itself says so, and is not the server's to answer for.
+    if (!path.startsWith("/api/v1/promotion/") || response.headers()["x-test-fake"]) return;
+    seen.push(
+      response
+        .text()
+        .catch(() => "")
+        .then((body) => ({ path, headers: response.headers(), body })),
+    );
+  });
+  return async function check(): Promise<string[]> {
+    const responses = await Promise.all(seen);
+    for (const { path, headers, body } of responses) {
+      expect(headers["x-robots-tag"], path).toBe("noindex, nofollow");
+      expect(headers["x-request-id"], path).toBeTruthy();
+      expect(body, path).not.toMatch(/[\w.+-]+@[\w-]+\.\w+|googleusercontent\.com/);
+    }
+    return responses.map((response) => response.path);
+  };
+}
+
 /** A drawn cocktail on a bar top: large shapes that read as a photograph from across a room. */
 export function cocktailArt(hue: number, width = 1200, height = 1500): Promise<Buffer> {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 400 500">

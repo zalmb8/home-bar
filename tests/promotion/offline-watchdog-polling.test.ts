@@ -727,12 +727,19 @@ describe("T16 wipe versus non-wipe error codes", () => {
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
 describe("static invariants", () => {
+  it("never uses setInterval in the display components either", () => {
+    const components = `${root}src/components/promotion/`;
+    const files = readdirSync(components, { recursive: true, encoding: "utf8" }).filter((name) => /\.tsx?$/.test(name));
+    expect(files.length).toBeGreaterThan(0);
+    for (const name of files) expect(readFileSync(components + name, "utf8"), name).not.toMatch(/\bsetInterval\b/);
+  });
+
   const dir = `${root}src/modules/promotion/client/`;
   const sources = readdirSync(dir).map((name) => readFileSync(dir + name, "utf8"));
   const worker = readFileSync(`${root}public/promotion-sw.js`, "utf8");
 
   it("never uses setInterval", () => {
-    for (const source of [...sources, worker]) expect(source).not.toMatch(/setInterval\s*\(/);
+    for (const source of [...sources, worker]) expect(source).not.toMatch(/\bsetInterval\b/);
   });
 
   it("imports only sibling client modules", () => {

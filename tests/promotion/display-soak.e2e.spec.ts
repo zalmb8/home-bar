@@ -10,6 +10,8 @@ import { v7 as uuidv7 } from "uuid";
 import { closeSeedDb } from "../support/sessions";
 import {
   activeSlide,
+  auditPromotion,
+  coHost,
   instrument,
   pairDisplay,
   pairingCode,
@@ -17,6 +19,7 @@ import {
   recordText,
   resetPromotionState,
   seedCocktail,
+  seedComment,
   setRotation,
   slideName,
   storedData,
@@ -33,9 +36,15 @@ test.afterAll(async () => {
 });
 
 test("no file of the display uses setInterval", () => {
-  const directory = join(process.cwd(), "src/components/promotion");
-  const offenders = readdirSync(directory).filter((file) => readFileSync(join(directory, file), "utf8").includes("setInterval("));
-  expect(offenders).toEqual([]);
+  for (const directory of ["src/components/promotion", "src/modules/promotion/client"]) {
+    const files = readdirSync(join(process.cwd(), directory), { recursive: true, encoding: "utf8" });
+    const sources = files.filter((file) => /\.tsx?$/.test(file));
+    expect(sources.length, directory).toBeGreaterThan(0);
+    const offenders = sources.filter((file) =>
+      /\bsetInterval\b/.test(readFileSync(join(process.cwd(), directory, file), "utf8")),
+    );
+    expect(offenders, directory).toEqual([]);
+  }
 });
 
 /** Heap after a forced collection, so the figure is retained memory and not garbage. */
@@ -329,6 +338,7 @@ for (const failure of ["uncached and unreachable", "corrupt"] as const) {
     await setRotation({ slide: 5 });
     await pairDisplay(browser, context);
     await instrument(page);
+    const audit = auditPromotion(context);
     let blocked = 0;
     // Blocked from the first sync, so it never reaches the media cache.
     await page.route(`**${bravo.displayPath}`, (route) => {
@@ -364,6 +374,7 @@ for (const failure of ["uncached and unreachable", "corrupt"] as const) {
     // The visible hero and at most one preload: nothing left over from the failed one.
     expect(Object.keys((await probe(page)).live).length).toBeLessThanOrEqual(2);
     expect(errors).toEqual([]);
+    expect(await audit()).toContain("/api/v1/promotion/deck");
   });
 }
 
@@ -377,22 +388,34 @@ if (realtimeMinutes > 0) {
   test("real-time soak against the real routes", async ({ browser, context, page }) => {
     test.setTimeout((realtimeMinutes + 5) * 60_000);
     for (const [index, name] of ["Alpha Fizz", "Bravo Smash", "Charlie Flip"].entries()) {
-      await seedCocktail(name, { hue: index * 110 });
+      const cocktail = await seedCocktail(name, { hue: index * 110 });
+      await seedComment(cocktail.id, `Guest ${index}`, `First on ${name}`, { avatar: true });
+      await seedComment(cocktail.id, `Regular ${index}`, `Second on ${name}`, { avatar: true, ageMinutes: 5 });
     }
     await setRotation({ slide: 15 });
-    await pairDisplay(browser, context);
+    const displayId = await pairDisplay(browser, context);
     await instrument(page);
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto("/promotion");
     await expect(slideName(page)).toBeVisible({ timeout: 15_000 });
-    await page.waitForTimeout(30_000);
+    // The baseline is read where every later sample is: 1s after a transition, the outgoing slide gone.
+    // A fixed wait can land in a crossfade, with both slides in the DOM.
+    for (let warmUp = 0; warmUp < 2; warmUp += 1) {
+      const shown = await slideName(page).textContent();
+      await expect(slideName(page)).not.toHaveText(shown!, { timeout: 25_000 });
+    }
+    await page.waitForTimeout(1_000);
     const readHeap = await heapMeter(page);
     const baselineHeap = await readHeap();
     const baselineNodes = await nodeCount(page);
 
     const end = Date.now() + realtimeMinutes * 60_000;
     let previous = await slideName(page).textContent();
+    let transitions = 0;
+    let codesRead = 0;
+    let expiredQrs = 0;
+    let heapDelta = 0;
     while (Date.now() < end) {
       await expect(slideName(page)).not.toHaveText(previous!, { timeout: 25_000 });
       previous = await slideName(page).textContent();
@@ -400,11 +423,55 @@ if (realtimeMinutes > 0) {
       expect(Math.abs((await nodeCount(page)) - baselineNodes)).toBeLessThanOrEqual(baselineNodes * 0.05);
       const measured = await probe(page);
       expect(measured.peakHero).toBeLessThanOrEqual(2);
+      // Two heroes and the incoming slide's two reviewers.
+      expect(measured.peakTotal).toBeLessThanOrEqual(2 + 2);
       expect(measured.setIntervalCalls).toBe(0);
+      // A Rolling QR Token is `qr1.<payload>.<mac>`, and the payload carries its expiry.
+      const { codes, now } = await page.evaluate(() => ({
+        codes: [...document.querySelectorAll("[data-qr-value]")].map((el) => el.getAttribute("data-qr-value")!),
+        now: Date.now(),
+      }));
+      for (const code of codes) {
+        const payload = new URL(code).searchParams.get("t")!.split(".")[1]!;
+        const { exp } = JSON.parse(Buffer.from(payload, "base64url").toString()) as { exp: number };
+        codesRead += 1;
+        if (!(exp * 1000 > now)) expiredQrs += 1;
+      }
+      expect(expiredQrs).toBe(0);
+      transitions += 1;
       const counts = mediaCounts((await storedData(page)).media);
       expect(Math.max(counts.heroes, counts.avatars)).toBeLessThanOrEqual(100);
-      expect((await readHeap()) - baselineHeap).toBeLessThan(HEAP_LIMIT);
+      heapDelta = (await readHeap()) - baselineHeap;
+      expect(heapDelta).toBeLessThan(HEAP_LIMIT);
     }
+    const measured = await probe(page);
+    const counts = mediaCounts((await storedData(page)).media);
+    const nodes = await nodeCount(page);
+
+    const host = await coHost(browser);
+    expect((await host.delete(`/api/v1/promotion/displays/${displayId}`)).status()).toBe(200);
+    await host.close();
+    await expect(pairingCode(page)).toBeVisible({ timeout: 45_000 });
+    const afterUnmount = Object.keys((await probe(page)).live).length;
+    console.log(
+      `SOAK ${JSON.stringify({
+        minutes: realtimeMinutes,
+        transitions,
+        domNodes: { baseline: baselineNodes, final: nodes },
+        objectUrls: { created: measured.created, peakHero: measured.peakHero, peakTotal: measured.peakTotal, afterUnmount },
+        cache: counts,
+        heapDeltaMB: Number((heapDelta / 1024 / 1024).toFixed(2)),
+        setIntervalCalls: measured.setIntervalCalls,
+        codesRead,
+        expiredQrs,
+        pageErrors: errors.length,
+      })}`,
+    );
+    // The avatars and codes were really there to be counted.
+    expect(measured.peakTotal).toBeGreaterThanOrEqual(3);
+    expect(counts.avatars).toBe(6);
+    expect(codesRead).toBeGreaterThanOrEqual(transitions);
+    expect(afterUnmount).toBe(0);
     expect(errors).toEqual([]);
   });
 }

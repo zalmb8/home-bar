@@ -159,23 +159,28 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
   const { averageRating, reviewCount } = slide.aggregateRating;
   const comment = slide.highRaterComments[slot.commentIndex] ?? slide.highRaterComments[0];
   const avatar = comment?.authorAvatarUrl ? slot.avatars[comment.authorAvatarUrl] : undefined;
+  // Past 40 characters a name can wrap to three lines, so it drops a type size and the description and
+  // comment give up a line each (issue #114).
+  const longName = slide.name.length > 40;
 
   return (
     <article className="flex h-full w-full flex-col landscape:flex-row">
-      <div className="h-[40%] w-full shrink-0 landscape:h-full landscape:w-1/2">
+      <div className="min-h-0 w-full flex-1 landscape:h-full landscape:w-1/2 landscape:flex-none">
         {/* eslint-disable-next-line @next/next/no-img-element -- a local ObjectURL of the gated derivative */}
         <img src={slot.heroUrl} alt={slide.name} className="h-full w-full object-cover" />
       </div>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-[2vh] p-[4vmin]">
+      <div className="flex min-w-0 shrink-0 flex-col gap-[1.5vh] p-[4vmin] landscape:min-h-0 landscape:flex-1 landscape:shrink">
         <h2
           className={`line-clamp-3 shrink-0 leading-tight font-semibold break-words ${
-            slide.name.length > 60 ? "text-3xl lg:text-5xl" : "text-4xl lg:text-6xl"
+            longName ? "text-3xl lg:text-5xl" : "text-4xl lg:text-6xl"
           }`}
         >
           {slide.name}
         </h2>
         {slide.description && (
-          <p className="line-clamp-3 shrink-0 text-xl text-neutral-300 lg:text-3xl">{slide.description}</p>
+          <p className={`shrink-0 text-xl text-neutral-300 lg:text-3xl ${longName ? "line-clamp-2" : "line-clamp-3"}`}>
+            {slide.description}
+          </p>
         )}
         <ul className="flex shrink-0 flex-wrap gap-2">
           {slide.keyIngredients.slice(0, 6).map((ingredient) => (
@@ -189,42 +194,53 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
             ? `${averageRating.toFixed(1)} ★ (${reviewCount})`
             : "Be the first to rate!"}
         </p>
-        <div className="min-h-0 flex-1 overflow-hidden">
-          {comment && (
-            <figure data-testid="comment-card" className="rounded-2xl bg-neutral-900 p-[2vmin]">
-              <figcaption className="flex items-center gap-4 text-xl lg:text-2xl">
-                {avatar ? (
-                  // eslint-disable-next-line @next/next/no-img-element -- a local ObjectURL of the gated avatar
-                  <img src={avatar} alt="" className="h-14 w-14 shrink-0 rounded-full object-cover" />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    data-testid="avatar-initials"
-                    className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-amber-800 font-semibold [unicode-bidi:isolate]"
-                  >
-                    {computeInitials(comment.authorDisplayName)}
+        <div className="flex flex-col gap-[1.5vh] portrait:md:flex-row portrait:md:items-start landscape:min-h-0 landscape:flex-1">
+          <div className="min-w-0 portrait:md:flex-1 landscape:flex-1">
+            {comment && (
+              <figure data-testid="comment-card" className="rounded-2xl bg-neutral-900 p-[2vmin]">
+                <figcaption className="flex items-center gap-4 text-xl lg:text-2xl">
+                  {avatar ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- a local ObjectURL of the gated avatar
+                    <img src={avatar} alt="" className="h-14 w-14 shrink-0 rounded-full object-cover" />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      data-testid="avatar-initials"
+                      className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-amber-800 font-semibold [unicode-bidi:isolate]"
+                    >
+                      {computeInitials(comment.authorDisplayName)}
+                    </span>
+                  )}
+                  <span className="min-w-0 truncate font-semibold [unicode-bidi:isolate]">
+                    {comment.authorDisplayName}
                   </span>
-                )}
-                <span className="min-w-0 truncate font-semibold [unicode-bidi:isolate]">
-                  {comment.authorDisplayName}
-                </span>
-                <span className="ml-auto shrink-0 text-amber-300">{comment.rating.toFixed(1)} ★</span>
-              </figcaption>
-              <blockquote className="mt-3 line-clamp-3 text-xl break-words text-neutral-100 lg:text-3xl">
-                {comment.comment}
-              </blockquote>
-            </figure>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-6 rounded-3xl bg-white p-3 text-neutral-950">
-          {qrExpired || !slide.qrUrl ? (
-            <p className="w-full py-8 text-center text-3xl font-semibold lg:text-4xl">{HOUSE_CODE_PROMPT}</p>
-          ) : (
-            <>
-              <QrCodeSvg value={slide.qrUrl} label="Recipe and menu QR code" className="h-[28vh] w-[28vh] shrink-0" />
-              <p className="text-2xl font-semibold lg:text-4xl">Scan for recipe &amp; menu</p>
-            </>
-          )}
+                  <span className="ml-auto shrink-0 text-amber-300">{comment.rating.toFixed(1)} ★</span>
+                </figcaption>
+                <blockquote
+                  className={`mt-3 text-xl break-words text-neutral-100 lg:text-3xl ${
+                    longName ? "landscape:line-clamp-2 portrait:line-clamp-4" : "line-clamp-3"
+                  }`}
+                >
+                  {comment.comment}
+                </blockquote>
+              </figure>
+            )}
+          </div>
+          <div
+            data-testid="qr-card"
+            className={`flex shrink-0 items-center gap-6 rounded-3xl bg-white p-3 text-neutral-950 ${
+              comment ? "portrait:md:w-[calc(28vh+1.5rem)] portrait:md:flex-col portrait:md:gap-2 portrait:md:text-center" : ""
+            }`}
+          >
+            {qrExpired || !slide.qrUrl ? (
+              <p className="w-full py-8 text-center text-3xl font-semibold lg:text-4xl">{HOUSE_CODE_PROMPT}</p>
+            ) : (
+              <>
+                <QrCodeSvg value={slide.qrUrl} label="Recipe and menu QR code" className="h-[28vh] w-[28vh] shrink-0" />
+                <p className="text-2xl font-semibold lg:text-4xl">Scan for recipe &amp; menu</p>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </article>

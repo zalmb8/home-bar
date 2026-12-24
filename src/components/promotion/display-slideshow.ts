@@ -325,6 +325,8 @@ export function createSlideshow(deps: SlideshowDeps) {
       advancing = false;
       discardPreload();
       clearSlideTimers();
+      // The slide stays up, and its reviewer photos may already be revoked.
+      void refreshAvatars();
       slideTimer = setTimeout(() => {
         slideTimer = undefined;
         void advance(followingIndex());
@@ -376,7 +378,9 @@ export function createSlideshow(deps: SlideshowDeps) {
     advancing = false;
     const current = visible();
     if (current && indexOf(current.slide.cocktailId) >= 0) {
-      // Nothing else can be shown: hold this slide and try again after a full duration.
+      // Nothing else can be shown: hold this slide and try again after a full duration. Its reviewer
+      // photos were revoked if an incoming slide got as far as loading its own.
+      void refreshAvatars();
       scheduleSlide();
       scheduleComment();
       return;

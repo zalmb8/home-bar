@@ -13,6 +13,8 @@ import {
 import {
   assertLayout,
   browserStorage,
+  countIntervals,
+  intervalCalls,
   pairDisplay,
   recordTraffic,
   resetPromotion,
@@ -93,6 +95,9 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   };
   await seedCocktail("Last Word", { inStock: false, photo: false });
   await seedReview(ids.negroni, "Alex Rivera", XSS);
+  // A reviewer with a Google avatar: it is kept as a hash, and only the gated route may name it.
+  await seedReview(ids.boulevardier, "Blake Stone", "Bitter and lovely", "0123456789abcdef");
+  await countIntervals(page);
   const traffic = recordTraffic(page);
   const bodies = puts(page);
   await open(page);
@@ -143,6 +148,7 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   await expect(page.getByText("Unsaved changes")).toBeVisible();
   // The live region is there before the news, so that the confirmation is announced.
   await expect(page.getByTestId("save-status")).toBeAttached();
+  await expect(page.getByTestId("save-status")).toHaveAttribute("role", "status");
   await expect(page.getByTestId("save-status")).toBeEmpty();
   await saveButton(page).click();
   await expect(page.getByTestId("save-status")).toContainText("Settings saved.");
@@ -181,6 +187,7 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   await expect(negroni).toContainText(XSS);
   await expect(negroni.getByTestId("avatar-initials")).toHaveText("AR");
   await expect(page.getByTestId("preview-slide").first()).toContainText("Be the first to rate!");
+  await expect(page.getByTestId("preview-slide").nth(2).locator(`img[src^="/api/v1/media/avatars/"]`)).toHaveCount(1);
   await assertLayout(page);
 
   const refreshed = page.waitForResponse((response) => response.url().endsWith("/api/v1/promotion/preview"));
@@ -207,6 +214,7 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   const display = (await context.cookies()).find((cookie) => cookie.name === "hb_display");
   expect(display?.value).toBeTruthy();
   expect(await browserStorage(page)).not.toContain(display!.value);
+  expect(await intervalCalls(page)).toEqual([]);
 });
 
 test("T25 validates without clamping and resolves 409 by reloading or overwriting", async ({ context, page }) => {
@@ -215,6 +223,7 @@ test("T25 validates without clamping and resolves 409 by reloading or overwritin
   const negroni = await seedCocktail("Negroni", { hue: 5 });
   await seedCocktail("Aperol Spritz", { hue: 20 });
   const bodies = puts(page);
+  const traffic = recordTraffic(page);
   await open(page);
 
   for (const [input, value, message] of [
@@ -295,6 +304,12 @@ test("T25 validates without clamping and resolves 409 by reloading or overwritin
   await saveButton(page).click();
   await expect(saved(page)).toBeVisible();
   expect(await storedSettings()).toMatchObject({ slide: 23 });
+  expect(traffic.promotion.length).toBeGreaterThan(5);
+  for (const response of traffic.promotion) {
+    expect(response.headers["x-robots-tag"]).toBe("noindex, nofollow");
+    expect(response.headers["x-request-id"]).toBeTruthy();
+    expect(await response.body).not.toMatch(/@example\.com|googleusercontent\.com/);
+  }
 });
 
 test("retries a failed reload after a 409 as a reload", async ({ context, page }) => {
@@ -498,14 +513,18 @@ test("loads more than 100 Cocktails, and never shows a partial list as whole", a
   }
   let broken = true;
   let shrunk = false;
+  let repeated = false;
+  let firstPageItem: unknown;
   await page.route("**/api/v1/cocktails?*", async (route) => {
     const second = route.request().url().includes("offset=100");
     if (second && broken) return fail(route, 503, "SERVICE_UNAVAILABLE");
-    if (!second || !shrunk) return route.continue();
-    // As if one Cocktail had been deleted after the first page was read.
     const response = await route.fetch();
     const body = await response.json();
-    body.pagination.total -= 1;
+    if (!second) firstPageItem = body.items[0];
+    // As if one Cocktail had been deleted after the first page was read.
+    else if (shrunk) body.pagination.total -= 1;
+    // As if a rename had moved a first-page Cocktail past the offset: same total, one missed.
+    else if (repeated) body.items[0] = firstPageItem;
     await route.fulfill({ response, json: body });
   });
   await open(page);
@@ -517,6 +536,12 @@ test("loads more than 100 Cocktails, and never shows a partial list as whole", a
   await expect(page.getByText("The cocktail list changed while it was loading.")).toBeVisible();
   await expect(page.getByTestId("override-row")).toHaveCount(0);
   shrunk = false;
+  repeated = true;
+  // A fresh load, so that the message from the phase above cannot stand in for this one.
+  await open(page);
+  await expect(page.getByText("The cocktail list changed while it was loading.")).toBeVisible();
+  await expect(page.getByTestId("override-row")).toHaveCount(0);
+  repeated = false;
   await page.getByRole("button", { name: "Retry cocktail list" }).click();
   await expect(page.getByTestId("override-row")).toHaveCount(105);
   await page.getByLabel("Search cocktails").fill("drink 104");

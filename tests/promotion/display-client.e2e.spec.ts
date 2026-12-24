@@ -2,11 +2,13 @@
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 import { addGuestPass, closeSeedDb, ORIGIN, query, signInCoHost } from "../support/sessions";
+import { browserStorage } from "./support/admin-helpers";
 import {
   activeSlide,
+  auditPromotion,
   coHost,
   decodeQr,
   instrument,
@@ -29,7 +31,18 @@ const CODE = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 /** A check-in is due within 33s; NFR-003 allows 60s. */
 const FRESH = { timeout: 45_000 };
 
+let auditResponses: ReturnType<typeof auditPromotion> | undefined;
+
 test.beforeEach(resetPromotionState);
+// NFR-001 across T17-T21: headers and no personal data on every promotion response the display got.
+test.beforeEach(({ context }) => {
+  auditResponses = auditPromotion(context);
+});
+test.afterEach(async () => {
+  // Unset when the test was skipped: this hook still runs.
+  await auditResponses?.();
+  auditResponses = undefined;
+});
 test.afterAll(async () => {
   await resetPromotionState();
   await closeSeedDb();
@@ -465,6 +478,8 @@ test("T20 (old QR): a Cocktail removed during an outage never brings its expired
   // The next poll is at most the longest backoff step away.
   await page.clock.fastForward("02:30");
   await expect(slideName(page)).not.toHaveText(visible, { timeout: 15_000 });
+  // The 60s slide timer can change the slide from cached media alone; only the new deck brings a code.
+  await expect(activeSlide(page).getByTestId("qr-code")).toBeVisible({ timeout: 15_000 });
   await elapse(page, 1_000);
   const drawn = await page.evaluate(() => (window as unknown as { __drawn: string[] }).__drawn);
   // A token names its Cocktail, so only the removed slide could have drawn this one.
@@ -547,7 +562,11 @@ test("T21: a scope error keeps everything; revocation wipes it all and shows pai
   let refused = 0;
   await page.route("**/api/v1/promotion/deck", async (route) => {
     refused += 1;
-    await route.fulfill({ status: 403, json: { error: { code: "FORBIDDEN_SCOPE", message: "no" } } });
+    await route.fulfill({
+      status: 403,
+      headers: { "x-test-fake": "1" },
+      json: { error: { code: "FORBIDDEN_SCOPE", message: "no" } },
+    });
   });
   await expect.poll(() => refused, FRESH).toBeGreaterThan(0);
   await expect(slideName(page)).toHaveText("Bravo Smash", { timeout: 10_000 });
@@ -576,3 +595,259 @@ test("T21: a scope error keeps everything; revocation wipes it all and shows pai
   await again.close();
   await expect(slideName(page)).toBeVisible({ timeout: 20_000 });
 });
+
+// ---------------------------------------------------------------------------
+// Issue #114: worst-case slide content must never clip the comment or the QR card
+// ---------------------------------------------------------------------------
+
+/** 114 characters; the column allows 120. */
+const WORST_NAME =
+  "Grandmother Wilhelmina's Barrel-Aged Smoked Maple Old Fashioned with Burnt Orange Bitters and Luxardo Cherries";
+/** Wide words at the lengths where the type size and the line clamps change, and one past the longest. */
+const WORST_NAMES = [
+  "Mamma Mia Manhattan Mmm Marmalade Smash!",
+  "Mamma Mia Manhattan Mmm Marmalade Smash Deluxe Edition Twice",
+  WORST_NAME,
+];
+const WORST_DESCRIPTION =
+  "A slow, smoky stirred classic built on overproof rye and dark maple, rinsed with peated Scotch, finished with a " +
+  "flamed orange peel and served over one large clear cube in a chilled heavy rocks glass for long winter evenings.";
+const WORST_INGREDIENTS = [
+  "Overproof Straight Rye",
+  "Barrel-Aged Maple Syrup",
+  "Burnt Orange Bitters",
+  "Peated Islay Scotch",
+  "Luxardo Maraschino",
+  "Demerara Gum Syrup",
+];
+const WORST_COMMENT = "Easily the best thing poured at this bar all year, smoky and rich without being sweet. ".repeat(8);
+const WORST_AUTHOR = "Maximiliana Featherstonehaugh-Worthington";
+
+/** Where the card ends up, and whether anything cuts it off. */
+const cardFit = (card: Locator) =>
+  card.evaluate((element: HTMLElement) => {
+    const box = element.getBoundingClientRect();
+    const cut: string[] = [];
+    if (element.scrollHeight > element.clientHeight + 1) cut.push("overflows itself");
+    if (element.scrollWidth > element.clientWidth + 1) cut.push("overflows itself sideways");
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (getComputedStyle(parent).overflow === "visible") continue;
+      const clip = parent.getBoundingClientRect();
+      if (box.bottom > clip.bottom + 1 || box.top < clip.top - 1 || box.right > clip.right + 1) {
+        cut.push(`cut off by ${parent.className}`);
+      }
+    }
+    if (box.bottom > innerHeight + 1 || box.right > innerWidth + 1) cut.push("outside the screen");
+    return { cut, height: box.height };
+  });
+
+for (const [width, height] of [
+  [1920, 1080],
+  [768, 1024],
+] as const) {
+  for (const name of WORST_NAMES) {
+    test(`worst-case content fits whole at ${width}x${height} with a ${name.length}-character name`, async ({
+      browser,
+      context,
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height });
+      const cocktail = await seedCocktail(name, {
+        description: WORST_DESCRIPTION,
+        ingredients: WORST_INGREDIENTS,
+      });
+      await seedComment(cocktail.id, WORST_AUTHOR, WORST_COMMENT.slice(0, 1000).trim(), { avatar: true });
+      await pairDisplay(browser, context);
+      await openPaired(page, name);
+      const slide = activeSlide(page);
+      const comment = slide.getByTestId("comment-card");
+      const qrCard = slide.getByTestId("qr-card");
+      await expect(comment.locator("figcaption img")).toBeVisible();
+      await testInfo.attach(`worst-${width}x${height}-${name.length}`, { body: await page.screenshot(), contentType: "image/png" });
+      if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/worst-${width}x${height}-${name.length}.png` });
+
+      expect((await cardFit(comment)).cut).toEqual([]);
+      expect((await cardFit(qrCard)).cut).toEqual([]);
+      // Name, author and at least one line of the comment are readable; the QR code keeps its size.
+      expect((await cardFit(slideName(page))).cut.filter((reason) => reason.startsWith("cut off"))).toEqual([]);
+      const quote = await comment.locator("blockquote").evaluate((element: HTMLElement) => ({
+        height: element.clientHeight,
+        line: parseFloat(getComputedStyle(element).lineHeight),
+        ellipsis: getComputedStyle(element).webkitLineClamp,
+      }));
+      expect(quote.height).toBeGreaterThanOrEqual(quote.line - 1);
+      expect(Number(quote.ellipsis)).toBeGreaterThanOrEqual(1);
+      expect(parseFloat(await slideName(page).evaluate((el) => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(30);
+      const code = (await slide.getByTestId("qr-code").boundingBox())!;
+      expect(code.width).toBeGreaterThanOrEqual(height * 0.28 - 1);
+      expect(code.height).toBeGreaterThanOrEqual(height * 0.28 - 1);
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Display gaps routed to VER-006 (COR-N5), and NFR-001 storage on the display
+// ---------------------------------------------------------------------------
+
+function pairingRequests(page: Page, path: "pairings" | "pairings/claim"): number[] {
+  const statuses: number[] = [];
+  page.on("response", (res) => {
+    if (res.url().endsWith(`/api/v1/promotion/${path}`)) statuses.push(res.status());
+  });
+  return statuses;
+}
+
+test("a claim answered 401 PAIRING_CODE_INVALID brings a new code at once", async ({ page }) => {
+  const claims = pairingRequests(page, "pairings/claim");
+  await page.goto("/promotion");
+  await expect(pairingCode(page)).toHaveText(CODE);
+  const first = (await pairingCode(page).textContent())!;
+  // The challenge vanishes server-side, long before its 10 minutes are up.
+  await query("DELETE FROM display_pairing_codes");
+  await expect(pairingCode(page)).not.toHaveText(first, { timeout: 15_000 });
+  await expect(pairingCode(page)).toHaveText(CODE);
+  expect(claims).toContain(401);
+  await expect(page.getByText("Waiting to connect...")).toHaveCount(0);
+});
+
+test("a pairing 429 is waited out silently for as long as Retry-After asks", async ({ page }) => {
+  const limited = {
+    status: 429,
+    headers: { "Retry-After": "20", "x-test-fake": "1" },
+    json: { error: { code: "RATE_LIMITED", message: "slow down" } },
+  };
+  let creates = 0;
+  let claims = 0;
+  await page.route("**/api/v1/promotion/pairings", (route) => (++creates === 1 ? route.fulfill(limited) : route.continue()));
+  await page.route("**/api/v1/promotion/pairings/claim", (route) =>
+    ++claims === 1 ? route.fulfill(limited) : route.continue(),
+  );
+  let dialogs = 0;
+  page.on("dialog", (dialog) => {
+    dialogs += 1;
+    void dialog.dismiss();
+  });
+  const waiting = page.getByText("Waiting to connect...");
+  await page.clock.install();
+  await page.goto("/promotion");
+  await expect(waiting).toBeVisible();
+  await page.clock.runFor(19_000);
+  expect(creates).toBe(1);
+  await page.clock.runFor(1_500);
+  await expect(pairingCode(page)).toHaveText(CODE);
+  await expect(waiting).toHaveCount(0);
+
+  const code = (await pairingCode(page).textContent())!;
+  await page.clock.runFor(3_500);
+  await expect(waiting).toBeVisible();
+  await page.clock.runFor(18_000);
+  expect(claims).toBe(1);
+  await page.clock.runFor(3_000);
+  await expect(waiting).toHaveCount(0);
+  expect(claims).toBe(2);
+  await expect(pairingCode(page)).toHaveText(code);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(dialogs).toBe(0);
+});
+
+test("an unpaired visit wipes a stale cache left on the device", async ({ page }) => {
+  // Same origin, without running the display.
+  await page.goto("/robots.txt");
+  await page.evaluate(async () => {
+    await new Promise<void>((resolve) => {
+      const open = indexedDB.open("homebar_promo_cache", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("runtime");
+      open.onsuccess = () => {
+        const tx = open.result.transaction("runtime", "readwrite");
+        tx.objectStore("runtime").put({ etag: '"stale"', cachedDeck: { slides: [{ name: "Stale Sour" }] } }, "state");
+        tx.oncomplete = () => {
+          open.result.close();
+          resolve();
+        };
+      };
+    });
+    const cache = await caches.open("homebar-promo-media-v1");
+    await cache.put("/api/v1/media/cocktails/stale/display", new Response("stale"));
+  });
+  const seeded = await storedData(page);
+  expect(seeded.record).not.toBeNull();
+  expect(seeded.media).toHaveLength(1);
+
+  await page.goto("/promotion");
+  await expect(pairingCode(page)).toHaveText(CODE);
+  const after = await storedData(page);
+  expect(after.record).toBeNull();
+  expect(after.media).toEqual([]);
+  expect(await page.content()).not.toContain("Stale Sour");
+});
+
+test("standby drops an expired QR code and asks for the House Code", async ({ browser, context, page }) => {
+  await pairDisplay(browser, context);
+  await page.clock.install();
+  await page.goto("/promotion");
+  await expect(page.getByRole("img", { name: "Bar menu QR code" })).toBeVisible();
+  await expect.poll(async () => (await storedData(page)).record).not.toBeNull();
+  await context.setOffline(true);
+  const stored = (await storedData(page)).record as { qrTokenRemainingAtCheckInMs: number };
+  await page.clock.fastForward(stored.qrTokenRemainingAtCheckInMs);
+  await elapse(page, 6_000);
+  await expect(page.getByText("Ask a host or scan to explore the bar menu")).toBeVisible();
+  await expect(page.getByTestId("qr-code")).toHaveCount(0);
+  await expect(page.getByText("Ask a host for the House Code")).toBeVisible();
+});
+
+test("a shell that failed to be stored is posted again on the next 200", async ({ browser, context, page }) => {
+  test.setTimeout(120_000);
+  await seedCocktail("Alpha Fizz");
+  await pairDisplay(browser, context);
+  await page.addInitScript(() => {
+    // The first CACHE_SHELL never arrives, as if the worker had failed to store the shell.
+    const real = ServiceWorker.prototype.postMessage as (message: unknown) => void;
+    const state = { posts: 0 };
+    Object.assign(window, { __shell: state });
+    ServiceWorker.prototype.postMessage = function (this: ServiceWorker, message: unknown) {
+      if ((message as { type?: string }).type === "CACHE_SHELL" && ++state.posts === 1) return;
+      real.call(this, message);
+    } as ServiceWorker["postMessage"];
+  });
+  const posts = () => page.evaluate(() => (window as unknown as { __shell: { posts: number } }).__shell.posts);
+  await openPaired(page, "Alpha Fizz");
+  await expect.poll(posts, { timeout: 20_000 }).toBe(1);
+  expect((await storedData(page)).shell).not.toContain("/promotion");
+
+  // A changed setting makes the next check-in a 200.
+  await setRotation({ slide: 20 });
+  await expect.poll(posts, FRESH).toBeGreaterThanOrEqual(2);
+  await expect.poll(async () => (await storedData(page)).shell, { timeout: 30_000 }).toContain("/promotion");
+});
+
+test("a paired display keeps no token and no personal data in browser storage", async ({ browser, context, page }) => {
+  const cocktail = await seedCocktail("Alpha Fizz");
+  await seedComment(cocktail.id, "Ada First", "With a face", { avatar: true });
+  await page.goto("/promotion");
+  await expect(pairingCode(page)).toHaveText(CODE, { timeout: 15_000 });
+  const host = await coHost(browser);
+  await host.approve((await pairingCode(page).textContent())!);
+  await host.close();
+  await expect(slideName(page)).toHaveText("Alpha Fizz", { timeout: 20_000 });
+  await shellReady(page);
+  await expect.poll(async () => (await storedData(page)).media.length, { timeout: 20_000 }).toBe(2);
+
+  const token = (await context.cookies()).find((cookie) => cookie.name === "hb_display")?.value;
+  expect(token).toBeTruthy();
+  const kept = await browserStorage(page);
+  // The deck is there, so the search looks where the data is.
+  expect(kept).toContain("With a face");
+  expect(kept).toContain("/promotion");
+  expect(kept).not.toContain(token);
+  expect(kept).not.toContain("hb_display");
+  expect(kept).not.toMatch(/[\w.+-]+@[\w-]+\.\w+|googleusercontent\.com/);
+  expect(await auditResponses!()).toEqual(
+    expect.arrayContaining([
+      "/api/v1/promotion/pairings",
+      "/api/v1/promotion/pairings/claim",
+      "/api/v1/promotion/deck",
+    ]),
+  );
+});
+
