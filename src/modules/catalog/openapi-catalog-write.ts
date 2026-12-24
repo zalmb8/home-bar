@@ -30,10 +30,12 @@ const MAX_QUANTITY = 9999.999;
 // optional string is accepted here and stored as null by the write service.
 // ---------------------------------------------------------------------------
 
-/** Lengths count code points, as PostgreSQL's char_length does. PostgreSQL text cannot hold NUL. */
+/** Lengths count code points, as PostgreSQL's char_length does. PostgreSQL text cannot hold NUL, and
+ * an unpaired surrogate would be stored as U+FFFD. */
 const text = (min: number, max: number, base = z.string().trim()) =>
   base
     .refine((value) => !value.includes("\0"), "must not contain a NUL character")
+    .refine((value) => !/\p{Surrogate}/u.test(value), "must not contain an unpaired surrogate")
     .refine((value) => [...value].length >= min, `must be at least ${min} character(s)`)
     .refine((value) => [...value].length <= max, `must be at most ${max} characters`)
     .openapi({ minLength: min, maxLength: max });

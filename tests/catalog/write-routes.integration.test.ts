@@ -379,6 +379,18 @@ describe("T16 create, replace and patch Cocktails", () => {
     }
   });
 
+  it("rejects an unpaired surrogate but keeps paired emoji", async () => {
+    const gin = await ingredient();
+    for (const name of ["a\ud800", "\udc00b"]) {
+      const result = await postCocktail(recipe(gin, { name }));
+      expect([result.status, result.error?.code]).toEqual([422, "VALIDATION_ERROR"]);
+      expect(fieldsOf(result)).toEqual(["name"]);
+    }
+    const paired = await postCocktail(recipe(gin, { name: "Sour \u{1F378}" }));
+    expect(paired.status).toBe(201);
+    expect(paired.body.name).toBe("Sour \u{1F378}");
+  });
+
   it("accepts the quantity bounds", async () => {
     const gin = await ingredient();
     const result = await postCocktail(
@@ -751,7 +763,7 @@ describe("T19 Stocked Bottles", () => {
 describe("T20 concurrent last-bottle delete", () => {
   it("serializes on the ingredient and reverts to direct out of stock", async () => {
     for (let round = 0; round < 5; round++) {
-      const vodka = await ingredient(false);
+      const vodka = await ingredient(true);
       const first = await bottle(vodka);
       const second = await bottle(vodka);
       const drink = await cocktail(vodka);
@@ -809,12 +821,24 @@ describe("T21 referential conflicts and CSRF", () => {
 
   it("returns 400 csrf_origin_mismatch for a foreign Origin on every mutation", async () => {
     const headers = { ...host, origin: "https://evil.example" };
-    const gin = await ingredient();
-    for (const result of [
-      await postIngredient({ name: unique("Csrf"), category: "spirit" }, headers),
-      await deleteCocktail(MISSING, "", headers),
-      await postBottle(gin, { brandName: "x" }, headers),
-    ]) {
+    const params = { cocktailId: MISSING, ingredientId: MISSING, bottleId: MISSING };
+    const mutations: Array<[unknown, string]> = [
+      [cocktailPostRoute, "POST"],
+      [cocktailPutRoute, "PUT"],
+      [cocktailPatchRoute, "PATCH"],
+      [cocktailDeleteRoute, "DELETE"],
+      [ingredientPostRoute, "POST"],
+      [ingredientPatchRoute, "PATCH"],
+      [ingredientStockRoute, "PUT"],
+      [ingredientDeleteRoute, "DELETE"],
+      [bottlePostRoute, "POST"],
+      [bottlePatchRoute, "PATCH"],
+      [bottleStockRoute, "PUT"],
+      [bottleDeleteRoute, "DELETE"],
+    ];
+    expect(mutations).toHaveLength(12);
+    for (const [route, method] of mutations) {
+      const result = await call(route, method, { params, headers, body: method === "DELETE" ? undefined : {} });
       expect([result.status, result.error.code]).toEqual([400, "BAD_REQUEST"]);
       expect(result.error.details).toEqual({ reason: "csrf_origin_mismatch" });
     }
