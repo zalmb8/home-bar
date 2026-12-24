@@ -368,14 +368,20 @@ export interface VerifiedIdentity {
 // PostgreSQL text cannot hold NUL.
 const clean = (value: unknown) => (typeof value === "string" ? value.replaceAll("\0", "").trim() : "");
 
-function toIdentity(claims: JWTPayload): VerifiedIdentity {
+// An address must never become a public display name (NFR-001).
+const EMAIL_LIKE = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+
+export function toIdentity(claims: JWTPayload): VerifiedIdentity {
   const { sub } = claims;
   if (typeof sub !== "string" || sub.length < 1 || sub.length > 255 || sub.includes("\0")) {
     throw new OidcError("failed", "id_token_sub");
   }
   const email = clean(claims.email).toLowerCase();
   // Code points, which is what varchar(120) counts.
-  const name = Array.from(clean(claims.name)).slice(0, 120).join("").trim();
+  const fullName = clean(claims.name);
+  // Checked before truncation, which could cut an address short enough to slip through.
+  const isAddress = EMAIL_LIKE.test(fullName) || fullName.toLowerCase() === email;
+  const name = isAddress ? "" : Array.from(fullName).slice(0, 120).join("").trim();
   return {
     googleSub: sub,
     displayName: name || "Bar Guest",
