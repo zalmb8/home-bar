@@ -105,6 +105,7 @@ async function guestPassCookie() {
 async function user(email: string) {
   const id = uuidv7();
   secrets.add(email);
+  secrets.add(`sub-${id}`);
   await getDb()
     .insert(schema.userProfiles)
     .values({ id, googleSub: `sub-${id}`, displayName: "Riley", verifiedEmail: email, avatarHash16: "0123456789abcdef" });
@@ -209,6 +210,16 @@ describe("NFR-003 Promotion Mode freshness", () => {
     expect(after).toMatchObject({ reviewId, rating: 4.5, comment: "Second", createdAt: before!.createdAt });
     expect(Date.parse(after!.updatedAt)).toBeGreaterThan(Date.parse(before!.updatedAt));
 
+    // Edits that end eligibility: a rating below 4.0, then no comment.
+    await submit(3.5, "Second");
+    expect(await comments()).toEqual([]);
+    await submit(4.5, "Second");
+    expect(await comments()).toHaveLength(1);
+    await submit(4.5, "");
+    expect(await comments()).toEqual([]);
+    await submit(4.5, "Second");
+    expect(await comments()).toHaveLength(1);
+
     // Author self-delete.
     expect((await call("deleteMine", author.headers, { id })).status).toBe(200);
     expect(await comments()).toEqual([]);
@@ -230,6 +241,12 @@ describe("NFR-003 Promotion Mode freshness", () => {
     // Co-Host hard-delete.
     expect((await call("hardDelete", host.headers, { id: second })).status).toBe(200);
     expect(await comments()).toEqual([]);
+
+    // Step-1 bulk removal of the author's reviews.
+    await submit(5, "Fourth");
+    expect(await comments()).toHaveLength(1);
+    expect((await call("bulk", host.headers, { id: author.id, query: "?confirm=true" })).status).toBe(200);
+    expect(await comments()).toEqual([]);
   });
 });
 
@@ -241,6 +258,8 @@ describe("global privacy headers and leakage", () => {
     for (const operation of Object.keys(OPERATIONS) as Operation[]) {
       expect((await call(operation, {}, { id })).status).toBe(401);
     }
+    // A Google sign-in alone, with no Guest Pass, does not open the list.
+    expect((await call("list", (await user("locked@example.com")).headers, { id })).status).toBe(401);
 
     // The two author writes: browser success, and Hard Ban 3 for a token.
     const author = await barGuest();
@@ -259,10 +278,11 @@ describe("global privacy headers and leakage", () => {
       expect([operation, result.status]).toEqual([operation, 200]);
       return result.body;
     };
+    const ofCocktail = `?cocktailId=${id}`;
     await succeed("hide", reviewId);
     // Token-hidden rows are what could leak the token id.
-    expect((await succeed("queue", "")).items).toHaveLength(1);
-    expect((await succeed("hides", "")).items).toHaveLength(1);
+    expect((await succeed("queue", "", ofCocktail)).items).toHaveLength(1);
+    expect((await succeed("hides", "", ofCocktail)).items).toHaveLength(1);
     expect((await call("list", author.headers, { id })).body.viewerReview.visibility).toBe("hidden");
     const exported = await getReviewsExportProjection();
     expect(exported.reviewHides).toMatchObject([{ hiddenByActorType: "api_token" }]);
@@ -282,6 +302,103 @@ describe("global privacy headers and leakage", () => {
     expect((await call("deleteMine", (await barGuest()).headers, { id: uuidv7() })).status).toBe(404);
   });
 });
+
+/** A schema as its property names, nested; arrays and nullable wrappers are looked through. */
+type Shape = true | { [key: string]: Shape };
+
+interface Schema {
+  $ref?: string;
+  properties?: Record<string, Schema>;
+  items?: Schema;
+  anyOf?: Schema[];
+  oneOf?: Schema[];
+  allOf?: Schema[];
+}
+
+function shapeOf(schema: Schema, components: Record<string, Schema>): Shape {
+  if (schema.$ref) return shapeOf(components[schema.$ref.replace("#/components/schemas/", "")]!, components);
+  if (schema.items) return shapeOf(schema.items, components);
+  const variants = schema.anyOf ?? schema.oneOf ?? schema.allOf;
+  if (variants) {
+    const shapes = variants.map((variant) => shapeOf(variant, components)).filter((shape) => shape !== true);
+    return shapes.length === 0 ? true : Object.assign({}, ...shapes);
+  }
+  if (!schema.properties) return true;
+  return Object.fromEntries(
+    Object.entries(schema.properties).map(([name, child]) => [name, shapeOf(child, components)]),
+  );
+}
+
+const fields = (names: string): { [key: string]: Shape } =>
+  Object.fromEntries(names.split(" ").map((name) => [name, true]));
+
+// The response shapes of CTR-005, verbatim. Exact equality also rules out token ids and emails.
+const aggregate = fields("averageRating reviewCount");
+const author = fields("userId displayName avatarUrl");
+const pagination = fields("limit offset total hasMore");
+const reviewItem = { ...fields("id cocktailId rating comment createdAt updatedAt"), author };
+const moderationReview = {
+  ...fields("id cocktailId cocktailName rating comment visibility createdAt updatedAt"),
+  author,
+  moderation: fields("hiddenAt hiddenByActorType reason"),
+};
+const retainedHide = fields(
+  "id cocktailId cocktailName authorUserId authorDisplayName hasActiveReview reviewId hiddenAt hiddenByActorType reason",
+);
+const upserted = { review: { ...reviewItem, visibility: true as const }, aggregate };
+const moderated = { review: moderationReview, aggregate };
+
+const RESPONSES: Record<string, Shape> = {
+  "get /api/v1/cocktails/{cocktailId}/reviews": {
+    cocktailId: true,
+    aggregate,
+    viewerReview: fields("id rating comment visibility createdAt updatedAt"),
+    items: reviewItem,
+    pagination,
+  },
+  "put /api/v1/cocktails/{cocktailId}/reviews/me": upserted,
+  "delete /api/v1/cocktails/{cocktailId}/reviews/me": { ...fields("deleted cocktailId"), aggregate },
+  "get /api/v1/moderation/reviews": { items: moderationReview, pagination },
+  "get /api/v1/moderation/hides": { items: retainedHide, pagination },
+  "delete /api/v1/moderation/hides/{hideId}": fields("clearedHideId cocktailId authorUserId restoredReviewVisibility"),
+  "post /api/v1/reviews/{reviewId}/hide": moderated,
+  "post /api/v1/reviews/{reviewId}/unhide": moderated,
+  "delete /api/v1/reviews/{reviewId}": { ...fields("deleted reviewId cocktailId clearedRetainedHide"), aggregate },
+  "delete /api/v1/moderation/users/{userId}/reviews": fields(
+    "userId deletedReviews deletedHides profilePurgeEligible",
+  ),
+};
+
+/** Query parameter names, each with its allowed values where CTR-005 lists them. */
+const QUERIES: Record<string, Record<string, string[] | null>> = {
+  "get /api/v1/cocktails/{cocktailId}/reviews": {
+    limit: null,
+    offset: null,
+    sort: ["-updatedAt", "updatedAt", "-rating", "rating"],
+  },
+  "get /api/v1/moderation/reviews": {
+    cocktailId: null,
+    authorId: null,
+    visibility: ["all", "visible", "hidden"],
+    limit: null,
+    offset: null,
+    sort: ["-updatedAt", "updatedAt", "-createdAt", "createdAt", "-rating", "rating"],
+  },
+  "get /api/v1/moderation/hides": {
+    cocktailId: null,
+    authorUserId: null,
+    orphanedOnly: ["true", "false"],
+    limit: null,
+    offset: null,
+    sort: ["-hiddenAt", "hiddenAt"],
+  },
+  "delete /api/v1/moderation/users/{userId}/reviews": { confirm: ["true"] },
+};
+
+const REQUEST_BODIES: Record<string, { properties: string[]; required: string[] }> = {
+  "put /api/v1/cocktails/{cocktailId}/reviews/me": { properties: ["rating", "comment"], required: ["rating"] },
+  "post /api/v1/reviews/{reviewId}/hide": { properties: ["reason"], required: [] },
+};
 
 describe("CTR-005 OpenAPI contract", () => {
   // Every operation also lists these.
@@ -323,6 +440,23 @@ describe("CTR-005 OpenAPI contract", () => {
         });
       }
 
+      const key = `${method} ${path}`;
+      const components = document.components.schemas;
+      const parameters: { in: string; name: string; schema: { enum?: string[] } }[] = operation.parameters ?? [];
+      const query = Object.fromEntries(
+        parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema.enum ?? null]),
+      );
+      expect([key, query]).toStrictEqual([key, QUERIES[key] ?? {}]);
+
+      const sent = operation.requestBody?.content["application/json"].schema;
+      const body = sent && { properties: Object.keys(sent.properties), required: sent.required ?? [] };
+      expect([key, body]).toStrictEqual([key, REQUEST_BODIES[key]]);
+
+      for (const status of successes) {
+        const schema = operation.responses[status].content["application/json"].schema;
+        expect([key, status, shapeOf(schema, components)]).toStrictEqual([key, status, RESPONSES[key]]);
+      }
+
       if (!path.startsWith(AUTHOR)) {
         expect(operation.description).toContain("admin scope");
         expect(operation.security).toEqual([{ CoHostCookie: [] }, { BearerAuth: [] }]);
@@ -330,6 +464,8 @@ describe("CTR-005 OpenAPI contract", () => {
         expect(operation.description).toContain("Hard Ban 3");
         expect(operation.description).toContain("API_TOKEN_ACTION_FORBIDDEN");
         expect(JSON.stringify(operation.security)).not.toContain("BearerAuth");
+      } else {
+        expect(operation.security).toEqual([{ CoHostCookie: [] }, { GuestPassCookie: [] }, { BearerAuth: [] }]);
       }
     }
   });

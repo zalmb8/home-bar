@@ -544,16 +544,18 @@ describe("T11 concurrency", () => {
             $$ BEGIN PERFORM pg_advisory_xact_lock(5005); RETURN NULL; END $$;
           CREATE TRIGGER ver005_gate AFTER INSERT ON reviews FOR EACH ROW EXECUTE FUNCTION ver005_gate();
         `);
+        let reviewing: ReturnType<typeof put> | undefined;
+        let deleting: Promise<Response> | undefined;
         try {
           await client.query("SELECT pg_advisory_lock(5005)");
-          const reviewing = put(id, guest.headers);
+          reviewing = put(id, guest.headers);
           await lockWaiters(1);
-          const deleting = deleteCocktail(id, admin);
+          deleting = deleteCocktail(id, admin);
           await lockWaiters(2);
           await client.query("SELECT pg_advisory_unlock(5005)");
 
-          expect((await reviewing).status).toBe(201);
-          const response = await deleting;
+          expect((await reviewing)!.status).toBe(201);
+          const response = (await deleting)!;
           expect(response.status).toBe(409);
           expect((await response.json()).error).toMatchObject({
             code: "CONFIRMATION_REQUIRED",
@@ -561,6 +563,8 @@ describe("T11 concurrency", () => {
           });
         } finally {
           await client.query("SELECT pg_advisory_unlock_all()");
+          // Both requests must finish before the trigger they run through is dropped.
+          await Promise.allSettled([reviewing, deleting]);
           await client.query("DROP TRIGGER ver005_gate ON reviews; DROP FUNCTION ver005_gate()");
         }
       });
