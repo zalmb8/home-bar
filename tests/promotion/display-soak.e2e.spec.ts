@@ -236,6 +236,12 @@ test.describe("T22", () => {
       // Past the crossfade: the retired slot is gone and the next hero is loading.
       await advance(600);
       await heroesLoaded();
+      // A dropped slide has no QR code while its replacement's avatars load; sampled then, it reads short.
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid^="slot-"][data-active="true"] [data-qr-value]') !== null,
+        undefined,
+        { timeout: 20_000 },
+      );
       let steady = await sample();
       // A check-in during that step can drop the slide on screen, which starts a crossfade at once. Step
       // past it, so this sample and the later ones, on a timer that restarted, see one slot.
