@@ -286,8 +286,9 @@ async function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
 export async function verifyHouseCodeAttempt(
   headers: Headers,
   readHouseCode: () => Promise<string>,
+  requestId?: string,
 ): Promise<{ accessEpoch: number }> {
-  const key = `hc:${extractClientIp(headers)}`;
+  const key = `hc:${extractClientIp(headers, requestId)}`;
   await assertDbBucket(key, HC_LIMIT);
   const houseCode = await readHouseCode();
   return serialized(key, async () => {
@@ -384,8 +385,8 @@ export async function wipeElapsedApprovedPairings(now = new Date()): Promise<voi
 }
 
 /** Counts every request, atomically: the block starts at the first request past the limit. */
-export async function countPairingCreate(headers: Headers): Promise<Record<string, string>> {
-  const key = `pair_create:${extractClientIp(headers)}`;
+export async function countPairingCreate(headers: Headers, requestId?: string): Promise<Record<string, string>> {
+  const key = `pair_create:${extractClientIp(headers, requestId)}`;
   const decision = await recordDbBucketFailure(key, PAIR_CREATE_LIMIT + 1, WINDOW_SECONDS);
   const quota = { ...decision, limit: PAIR_CREATE_LIMIT, remaining: Math.max(0, decision.remaining - 1) };
   if (!quota.allowed) throw limited(quota);
@@ -533,7 +534,7 @@ export async function approvePairing(input: {
   readInput: () => Promise<{ rawBody: string; pairingCode: string; label: string | null }>;
 }) {
   const actor = actorOf(input.auth);
-  const buckets = [`pair_approve_actor:${actor.key}`, `pair_approve_ip:${extractClientIp(input.headers)}`] as const;
+  const buckets = [`pair_approve_actor:${actor.key}`, `pair_approve_ip:${extractClientIp(input.headers, input.auth.requestId)}`] as const;
   const assertQuota = async () => {
     for (const bucket of buckets) await assertDbBucket(bucket, PAIR_APPROVE_LIMIT);
   };
@@ -690,7 +691,7 @@ function seeOther(location: string, requestId: string, cookies: string[] = []) {
 export async function handleEntry(request: Request, source: "qr" | "invite"): Promise<Response> {
   const requestId = getRequestId(request);
   try {
-    const key = `entry:${extractClientIp(request.headers)}`;
+    const key = `entry:${extractClientIp(request.headers, requestId)}`;
     const quota = await checkDbBucket(key, ENTRY_LIMIT, WINDOW_SECONDS);
     if (!quota.allowed) {
       return entryHtml(429, requestId, "Too many attempts. Please try again later.", {

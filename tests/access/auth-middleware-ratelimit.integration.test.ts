@@ -10,11 +10,17 @@ import { closeDb, getDb } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
+import {
+  approvePairing,
+  countPairingCreate,
+  handleEntry,
+  verifyHouseCodeAttempt,
+} from "@/modules/access/access-service";
 import { guardedTransaction, lookupIdempotencyKey, withIdempotencyKey } from "@/modules/access/idempotency";
 import { authenticateRequest } from "@/modules/access/auth-middleware";
 import { authenticatePage } from "@/modules/access/page-auth";
 import * as limits from "@/modules/access/rate-limit";
-import type { RoutePolicy } from "@/modules/access/types";
+import type { AuthContext, RoutePolicy } from "@/modules/access/types";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 import { handle, policies } from "./support/test-routes";
@@ -882,6 +888,29 @@ describe("#39 RES-N5 fail-closed cause codes", () => {
     vi.stubEnv("NODE_ENV", "production");
     try {
       await expectCause("TRUSTED_PROXY_IP_MISSING", { headers: { authorization: "Bearer hb_tok_bad" } });
+
+      // The callers outside the middleware correlate the log with their request too.
+      const headers = new Headers({ "x-request-id": REQUEST_ID });
+      const auth = { principalType: "COHOST_BROWSER", userProfileId: hostId, requestId: REQUEST_ID } as AuthContext;
+      const callers = {
+        entry: () => handleEntry(new Request(`${ORIGIN}/enter/qr?t=x`, { headers }), "qr"),
+        approve: () =>
+          approvePairing({ auth, headers, idempotencyKey: null, path: "/approve", readInput: vi.fn() }),
+        houseCode: () => verifyHouseCodeAttempt(headers, vi.fn(), REQUEST_ID),
+        pairingCreate: () => countPairingCreate(headers, REQUEST_ID),
+      };
+      for (const [caller, run] of Object.entries(callers)) {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        await run().catch(() => {});
+        const causes = warn.mock.calls
+          .map(([line]) => JSON.parse(line as string))
+          .filter((entry) => entry.event === "request_failed_closed");
+        warn.mockRestore();
+        expect([caller, causes.map((entry) => [entry.code, entry.requestId])]).toEqual([
+          caller,
+          [["TRUSTED_PROXY_IP_MISSING", REQUEST_ID]],
+        ]);
+      }
     } finally {
       vi.stubEnv("NODE_ENV", "test");
     }
