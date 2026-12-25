@@ -152,6 +152,51 @@ npx playwright test tests/access/access-ui.e2e.spec.ts --project=mobile-360
 npm run test:e2e
 ```
 
+These optional variables change which server the tests use:
+
+| Variable | Effect |
+| :--- | :--- |
+| `E2E_PORT` | Port of the server Playwright starts (default `3000`). To run worktrees at once, give each its own port, its own existing `_test` database in `TEST_DATABASE_URL` and its own `LOCAL_MEDIA_DIR`; runs that share a database delete each other's rows. |
+| `E2E_BASE_URL` | Test a server that is already running at this address, and start none. |
+| `E2E_SERVER_LOG` | File holding the server's output, which the access UI leak scan reads. Set it for an `E2E_BASE_URL` server, or those tests fail. For a server Playwright starts, leave it unset to use a temporary file that is removed afterwards; a file you name is overwritten and kept. |
+
+```bash
+E2E_PORT=3100 npm run test:e2e
+```
+
+A server named by `E2E_BASE_URL` must already be migrated, share the tests' database and media directory, and be given the same `APP_SIGNING_SECRET` and `COHOST_ALLOWLIST`.
+
+#### Real-time soak against a 512 MB container
+
+Run this after the `export` lines above, in the same shell:
+
+```bash
+DATABASE_URL="$TEST_DATABASE_URL" npm run db:migrate
+docker build -t home-bar-soak .
+
+# Published on loopback only: the signing secret above is public.
+docker run -d --name home-bar-soak --memory=512m \
+  --add-host=host.docker.internal:host-gateway \
+  -p 127.0.0.1:3100:3000 \
+  -e DATABASE_URL="${TEST_DATABASE_URL/127.0.0.1/host.docker.internal}" \
+  -e APP_SIGNING_SECRET -e COHOST_ALLOWLIST \
+  -e GOOGLE_CLIENT_ID=test-client -e GOOGLE_CLIENT_SECRET=test-secret \
+  -e APP_ENV=test -e APP_ORIGIN=http://127.0.0.1:3100 \
+  -e MEDIA_STORE_MODE=local -e TRUSTED_PROXY_IP_HEADER=x-forwarded-for \
+  -v "$LOCAL_MEDIA_DIR":/var/lib/homebar/media -e LOCAL_MEDIA_DIR=/var/lib/homebar/media \
+  home-bar-soak
+curl -sf -o /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:3100/robots.txt
+
+E2E_BASE_URL=http://127.0.0.1:3100 SOAK_REALTIME_MINUTES=480 \
+  npx playwright test tests/promotion/display-soak.e2e.spec.ts --project=display-1080p -g "real-time soak"
+
+# Expect "false 0 true": not killed for memory, never restarted, still running.
+docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}} {{.State.Running}}' home-bar-soak
+docker rm -f home-bar-soak
+```
+
+On Linux, `mktemp -d` makes a directory that the container's user (uid 1001) probably cannot read, so run `chmod 755 "$LOCAL_MEDIA_DIR"` first.
+
 ### Database Schema Migrations
 After modifying any Drizzle schema under `src/db/schema/`:
 ```bash
