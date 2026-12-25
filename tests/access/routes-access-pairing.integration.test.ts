@@ -436,6 +436,14 @@ describe("House Code unlock", () => {
     expect(Number(locked.headers.get("retry-after"))).toBeGreaterThan(0);
   });
 
+  it("counts guesses from one IPv6 /64 together (#38 SEC-N4)", async () => {
+    const guess = (i: number) => unlockWith("WRONG-CODE", { ip: `2001:db8:38:1:${(i + 1).toString(16)}::1` });
+    const burst = await Promise.all(Array.from({ length: 15 }, (_, i) => guess(i)));
+    expect(burst.filter((r) => r.code === "HOUSE_CODE_INVALID")).toHaveLength(10);
+    expect((await unlockWith("NEGRONI-2026", { ip: "2001:db8:38:1:ffff::9" })).status).toBe(429);
+    expect((await unlockWith("NEGRONI-2026", { ip: "2001:db8:38:2::1" })).status).toBe(200);
+  });
+
   it("rejects API Tokens and a sole display session", async () => {
     const admin = await apiToken("admin");
     expect((await unlockWith("NEGRONI-2026", { headers: admin.headers })).code).toBe("API_TOKEN_ACTION_FORBIDDEN");
