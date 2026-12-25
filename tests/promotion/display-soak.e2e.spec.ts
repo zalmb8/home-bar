@@ -345,6 +345,9 @@ for (const failure of ["uncached and unreachable", "corrupt"] as const) {
     await seedCocktail("Charlie Flip");
     await setRotation({ slide: 5 });
     await pairDisplay(browser, context);
+    // The clock keeps running by itself; it is only skipped forward over each slide's hold.
+    await page.clock.install();
+    // After the clock, which replaces window.setInterval.
     await instrument(page);
     const audit = auditPromotion(context);
     let blocked = 0;
@@ -372,6 +375,7 @@ for (const failure of ["uncached and unreachable", "corrupt"] as const) {
     }
 
     for (const name of ["Charlie Flip", "Alpha Fizz", "Charlie Flip"]) {
+      await page.clock.runFor(5_000);
       await expect(slideName(page)).toHaveText(name, { timeout: 10_000 });
       const image = activeSlide(page).getByRole("img", { name });
       expect(await image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
