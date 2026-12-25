@@ -687,6 +687,20 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await row.getByRole("button", { name: name(label), exact: true }).click();
   }
 
+  /**
+   * Types a search and waits for its filtered response. Where every seeded row matches the term, the
+   * unfiltered list looks the same, and the debounced search would still be pending: it can then undo
+   * a later page change, or overwrite a later edit with older rows.
+   */
+  async function search(page: Page, box: Locator, list: "ingredients" | "cocktails", term: string) {
+    const answered = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === `/api/v1/${list}` && url.searchParams.get("q") === term && response.ok();
+    });
+    await box.fill(term);
+    await (await answered).finished();
+  }
+
   const card = (page: Page, label: string) =>
     page.getByRole("list", { name: "Cocktails" }).getByRole("listitem").filter({ hasText: name(label) });
 
@@ -842,7 +856,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     const vodka = await seedIngredient("Vodka", [{ brand: "Grey Goose", note: "wheat-based" }]);
 
     await page.goto("/admin/inventory");
-    await page.getByLabel("Search ingredients").fill(PREFIX);
+    await search(page, page.getByLabel("Search ingredients"), "ingredients", PREFIX);
     const item = (label: string) => page.getByRole("listitem", { name: name(label), exact: true });
     const toast = page.getByRole("status");
 
@@ -875,7 +889,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(card.getByLabel("Note (optional)")).toHaveValue("half finished");
     await card.getByRole("button", { name: "Cancel" }).click();
     expect(await draftKeys(page)).toEqual([]);
-    await page.getByLabel("Search ingredients").fill(PREFIX);
+    await search(page, page.getByLabel("Search ingredients"), "ingredients", PREFIX);
     await assertLayout(page);
 
     await card.getByRole("button", { name: "+ Add Stocked Bottle" }).click();
@@ -1033,7 +1047,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     }
 
     await page.goto("/admin/inventory");
-    await page.getByLabel("Search ingredients").fill(PREFIX);
+    await search(page, page.getByLabel("Search ingredients"), "ingredients", PREFIX);
     await expect(page.getByText("1–50 of 110")).toBeVisible();
     await page.getByRole("button", { name: "Next" }).click();
     await expect(page.getByText("51–100 of 110")).toBeVisible();
@@ -1047,7 +1061,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(page.getByText("No ingredients found.")).toBeVisible();
 
     await page.goto("/admin/cocktails");
-    await page.getByLabel("Search cocktails").fill(PREFIX);
+    await search(page, page.getByLabel("Search cocktails"), "cocktails", PREFIX);
     await expect(page.getByText("1–50 of 60")).toBeVisible();
     await page.getByRole("button", { name: "Next" }).click();
     await expect(card(page, "Cocktail 060")).toBeVisible();
@@ -1057,7 +1071,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await page.getByRole("button", { name: "New Cocktail" }).click();
     const row = page.getByRole("group", { name: "Ingredient 1" });
     await row.getByRole("button", { name: "Choose ingredient" }).click();
-    await row.getByLabel("Search ingredients").fill(PREFIX);
+    await search(page, row.getByLabel("Search ingredients"), "ingredients", PREFIX);
     const results = row.getByRole("list", { name: "Ingredient results" }).getByRole("listitem");
     await expect(results).toHaveCount(50);
     await row.getByRole("button", { name: "Load more" }).click();
