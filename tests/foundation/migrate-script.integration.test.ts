@@ -1,9 +1,10 @@
 // #20: Drizzle wraps the driver error, so the SQLSTATE of a failed migration is on `cause.code`.
 // #27: the pre-deploy migrator must not hang. #144: it must stop a deploy without `en-x-icu`.
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createEphemeralDb,
@@ -13,6 +14,8 @@ import {
 } from "./helpers/pg-fixtures";
 
 const PREFIX = "homebar_w1_migrate";
+// MIGRATION_LOCK_KEY in scripts/migrate.ts, which runs on import and so cannot be imported.
+const MIGRATION_LOCK_KEY = "7526676540175443826";
 
 const databases: EphemeralDb[] = [];
 
@@ -63,6 +66,52 @@ describe("scripts/migrate.ts", () => {
         stderr: "migrate: failed (55P03)\n",
       });
       await client.query("ROLLBACK");
+    });
+  });
+
+  it("serializes two concurrent runs, and both succeed", async () => {
+    const database = await track(createEphemeralDb(PREFIX));
+    const runs = await withClient(database.url, async (client) => {
+      await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
+      const started = [runMigrate(database.url), runMigrate(database.url)];
+      // Keeps an early failure from being unhandled while the waiters are polled.
+      const settled = Promise.allSettled(started);
+      // Both migrators are queued on the lock at once, so their runs overlap for certain.
+      await vi.waitFor(
+        async () => {
+          const { rows } = await client.query(
+            `SELECT count(*)::int AS waiting FROM pg_locks
+             WHERE locktype = 'advisory' AND NOT granted
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+          );
+          expect(rows).toEqual([{ waiting: 2 }]);
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]);
+      return settled;
+    });
+
+    const success = { status: "fulfilled", value: { stdout: "migrate: migrations applied\n", stderr: "" } };
+    expect(runs).toMatchObject([success, success]);
+
+    const journal = JSON.parse(readFileSync("drizzle/meta/_journal.json", "utf8")) as { entries: unknown[] };
+    const { rows } = await withClient(database.url, (client) =>
+      client.query("SELECT count(*)::int AS applied FROM drizzle.__drizzle_migrations"),
+    );
+    expect(rows).toEqual([{ applied: journal.entries.length }]);
+  });
+
+  it("gives up with 55P03, without migrating, when the migration lock stays held", async () => {
+    const database = await track(createEphemeralDb(PREFIX));
+    await withClient(database.url, async (client) => {
+      await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
+      await expect(runMigrate(database.url, { MIGRATE_LOCK_TIMEOUT_MS: "500" })).rejects.toMatchObject({
+        code: 1,
+        stderr: "migrate: failed (55P03)\n",
+      });
+      const { rows } = await client.query("SELECT to_regnamespace('drizzle') AS journal");
+      expect(rows).toEqual([{ journal: null }]);
     });
   });
 
