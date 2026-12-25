@@ -467,7 +467,7 @@ describe("limits and failures (T13)", () => {
   });
 
   it("returns null when both sharp slots stay busy past 3 s", async () => {
-    const body = await png(); // sharp runs on libuv threads, so encode before faking timers
+    const body = await png();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let free!: () => void;
     const gate = new Promise<void>((resolve) => (free = resolve));
@@ -480,7 +480,7 @@ describe("limits and failures (T13)", () => {
       await new Promise(setImmediate);
       const lastDelay = timers.mock.calls.at(-1)?.[1];
       timers.mockRestore();
-      expect(lastDelay).toBe(QUEUE_TIMEOUT_MS);
+      expect(lastDelay).toBe(3000);
       await vi.advanceTimersByTimeAsync(QUEUE_TIMEOUT_MS);
       await expect(result).resolves.toEqual(NONE);
     } finally {
