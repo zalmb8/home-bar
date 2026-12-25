@@ -503,17 +503,20 @@ describe("sweep against a revived avatar (#42)", () => {
     expect(await exists(key)).toBe(true);
   });
 
-  it("deletes the avatar of a purged profile", async () => {
+  it("deletes the avatar of a purged profile under the default 5s deadline", async () => {
     await anotherGuest();
     const key = await blob(avatarKey(randomUUID()), 48 * HOUR);
     const timeout = vi.spyOn(AbortSignal, "timeout");
-    expect(await reconcileOrphanMediaBlobs({ blobStore: store })).toMatchObject({ orphansDeleted: 1 });
-    expect(timeout).toHaveBeenCalledWith(AVATAR_DELETE_TIMEOUT_MS);
-    timeout.mockRestore();
+    try {
+      expect(await reconcileOrphanMediaBlobs({ blobStore: store })).toMatchObject({ orphansDeleted: 1 });
+      expect(timeout).toHaveBeenCalledWith(AVATAR_DELETE_TIMEOUT_MS);
+    } finally {
+      timeout.mockRestore();
+    }
     expect(await exists(key)).toBe(false);
   });
 
-  it("aborts a hung delete after 5s, holding the profile lock until then, and carries on", async () => {
+  it("aborts a hung delete at the configured deadline, holding the profile lock until then, and carries on", async () => {
     await anotherGuest();
     await referencedPhoto();
     const userId = await profile(null);
@@ -598,17 +601,20 @@ describe("T27 pending keys and live avatars", () => {
     expect(await rows()).toHaveLength(0);
   });
 
-  it("deletes the avatar of a purged profile", async () => {
+  it("deletes the avatar of a purged profile under the default 5s deadline", async () => {
     const key = await blob(avatarKey(randomUUID()), HOUR);
     await enqueue(key);
     const timeout = vi.spyOn(AbortSignal, "timeout");
-    expect(await drainMediaDeletionOutbox({ db, blobStore: store })).toMatchObject({ deleted: 1 });
-    expect(timeout).toHaveBeenCalledWith(AVATAR_DELETE_TIMEOUT_MS);
-    timeout.mockRestore();
+    try {
+      expect(await drainMediaDeletionOutbox({ db, blobStore: store })).toMatchObject({ deleted: 1 });
+      expect(timeout).toHaveBeenCalledWith(AVATAR_DELETE_TIMEOUT_MS);
+    } finally {
+      timeout.mockRestore();
+    }
     expect(await exists(key)).toBe(false);
   });
 
-  it("aborts a hung avatar delete after 5s, holding the profile lock until then", async () => {
+  it("aborts a hung avatar delete at the configured deadline, holding the profile lock until then", async () => {
     const userId = await profile(null);
     const key = await blob(avatarKey(userId), HOUR);
     await enqueue(key);
@@ -775,7 +781,7 @@ function hungList() {
 }
 
 describe("slow storage: list requests are cancelled at their deadline (#67)", () => {
-  it("cancels the avatar check's list after 2s and reports a failed check with the request id (#134)", async () => {
+  it("cancels the avatar check's list at the configured deadline and reports a failed check with the request id (#134)", async () => {
     const { seen, store: hung } = hungList();
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -795,19 +801,22 @@ describe("slow storage: list requests are cancelled at their deadline (#67)", ()
     }
   });
 
-  it("tells a stored avatar from a missing one", async () => {
+  it("tells a stored avatar from a missing one under the default 2s deadline", async () => {
     const userId = randomUUID();
     const hash = "a".repeat(16);
     const opts = { requestId: "req-2", blobStore: store };
     const timeout = vi.spyOn(AbortSignal, "timeout");
-    await expect(checkStoredAvatar(userId, hash, opts)).resolves.toBe("missing");
-    expect(timeout).toHaveBeenCalledWith(AVATAR_CHECK_TIMEOUT_MS);
-    timeout.mockRestore();
+    try {
+      await expect(checkStoredAvatar(userId, hash, opts)).resolves.toBe("missing");
+      expect(timeout).toHaveBeenCalledWith(AVATAR_CHECK_TIMEOUT_MS);
+    } finally {
+      timeout.mockRestore();
+    }
     await blob(avatarKey(userId, hash));
     await expect(checkStoredAvatar(userId, hash, opts)).resolves.toBe("stored");
   });
 
-  it("cancels the locked avatar delete's list after 5s", async () => {
+  it("cancels the locked avatar delete's list at the configured deadline", async () => {
     const userId = await profile(null);
     await enqueue(avatarKey(userId));
     const { seen, store: hung } = hungList();
