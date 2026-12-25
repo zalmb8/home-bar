@@ -35,10 +35,12 @@ export interface MediaBlobListItem {
 
 export interface MediaBlobStore {
   put(input: MediaBlobPutInput): Promise<void>;
-  getStream(key: string): Promise<MediaBlobGetResult | null>;
+  /** Aborting `signal` cancels the read and rejects; no stream is left open. */
+  getStream(key: string, opts?: { signal?: AbortSignal }): Promise<MediaBlobGetResult | null>;
   /** Aborting `signal` cancels the delete and rejects. */
   delete(key: string, opts?: { signal?: AbortSignal }): Promise<void>;
-  listPrefix(prefix: string): AsyncIterable<MediaBlobListItem>;
+  /** Aborting `signal` cancels a pending list request and ends the iteration with a rejection. */
+  listPrefix(prefix: string, opts?: { signal?: AbortSignal }): AsyncIterable<MediaBlobListItem>;
 }
 
 export class InvalidMediaKeyError extends Error {
@@ -156,10 +158,12 @@ export class R2MediaBlobStore implements MediaBlobStore {
     );
   }
 
-  async getStream(key: string): Promise<MediaBlobGetResult | null> {
+  async getStream(key: string, opts?: { signal?: AbortSignal }): Promise<MediaBlobGetResult | null> {
     assertValidMediaKey(key);
     try {
-      const output = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+      const output = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
+        abortSignal: opts?.signal,
+      });
       const body: unknown = output.Body;
       let stream: Readable;
       if (body instanceof Readable) {
@@ -168,6 +172,11 @@ export class R2MediaBlobStore implements MediaBlobStore {
         stream = Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]);
       } else {
         throw new Error("media object response has no readable body");
+      }
+      // The answer may have arrived just as the caller gave up.
+      if (opts?.signal?.aborted) {
+        stream.destroy();
+        throw opts.signal.reason;
       }
       return {
         stream,
@@ -192,14 +201,16 @@ export class R2MediaBlobStore implements MediaBlobStore {
     }
   }
 
-  async *listPrefix(prefix: string): AsyncGenerator<MediaBlobListItem> {
+  async *listPrefix(prefix: string, opts?: { signal?: AbortSignal }): AsyncGenerator<MediaBlobListItem> {
     assertValidMediaPrefix(prefix);
     let token: string | undefined;
     do {
       const page = await this.client.send(
         new ListObjectsV2Command({ Bucket: this.bucket, Prefix: prefix, ContinuationToken: token }),
+        { abortSignal: opts?.signal },
       );
       for (const object of page.Contents ?? []) {
+        opts?.signal?.throwIfAborted();
         // The sweeper ages objects by lastModified, so never invent one.
         if (object.Key === undefined || object.LastModified === undefined) continue;
         yield { key: object.Key, lastModified: object.LastModified, sizeBytes: object.Size ?? 0 };
@@ -262,8 +273,9 @@ export class LocalFsMediaBlobStore implements MediaBlobStore {
     }
   }
 
-  async getStream(key: string): Promise<MediaBlobGetResult | null> {
+  async getStream(key: string, opts?: { signal?: AbortSignal }): Promise<MediaBlobGetResult | null> {
     assertValidMediaKey(key);
+    opts?.signal?.throwIfAborted();
     const target = await this.resolveSafePath(key);
     // Opened before stat so a concurrent delete cannot fail the stream after it is returned.
     let handle: fs.FileHandle;
@@ -275,6 +287,7 @@ export class LocalFsMediaBlobStore implements MediaBlobStore {
     }
     try {
       const stat = await handle.stat();
+      opts?.signal?.throwIfAborted();
       return { stream: handle.createReadStream(), contentLength: stat.size, contentType: "image/webp" };
     } catch (error) {
       await handle.close();
@@ -290,12 +303,16 @@ export class LocalFsMediaBlobStore implements MediaBlobStore {
     await fs.rm(target, { force: true });
   }
 
-  async *listPrefix(prefix: string): AsyncGenerator<MediaBlobListItem> {
+  async *listPrefix(prefix: string, opts?: { signal?: AbortSignal }): AsyncGenerator<MediaBlobListItem> {
     assertValidMediaPrefix(prefix);
+    opts?.signal?.throwIfAborted();
     // Only the directory named by the prefix needs walking; the rest of the prefix filters names.
     const base = prefix.slice(0, prefix.lastIndexOf("/") + 1);
     const start = base ? await this.resolveSafePath(base) : this.rootDir;
-    yield* this.walk(start, base, prefix);
+    for await (const item of this.walk(start, base, prefix)) {
+      opts?.signal?.throwIfAborted();
+      yield item;
+    }
   }
 
   private async *walk(directory: string, base: string, prefix: string): AsyncGenerator<MediaBlobListItem> {

@@ -127,9 +127,10 @@ async function deliver(
 
   let stored;
   try {
-    stored = await (deps.blobStore ?? getMediaBlobStore()).getStream(object.key);
+    stored = await (deps.blobStore ?? getMediaBlobStore()).getStream(object.key, { signal: request.signal });
   } catch (error) {
-    logStorage("storage_read_failed", auth.requestId, object.key, error);
+    // A client that left cancels the read, which is not a storage fault.
+    if (!request.signal.aborted) logStorage("storage_read_failed", auth.requestId, object.key, error);
     throw serviceUnavailable();
   }
   if (stored === null) {

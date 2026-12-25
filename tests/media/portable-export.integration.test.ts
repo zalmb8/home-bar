@@ -361,8 +361,8 @@ function trackStreams() {
   const store = getMediaBlobStore();
   const real = store.getStream.bind(store);
   const opened: Readable[] = [];
-  vi.spyOn(store, "getStream").mockImplementation(async (key) => {
-    const object = await real(key);
+  vi.spyOn(store, "getStream").mockImplementation(async (key, opts) => {
+    const object = await real(key, opts);
     if (object) opened.push(object.stream);
     return object;
   });
@@ -653,6 +653,40 @@ describe("T25 failures mid-stream", () => {
     expect(next.status).toBe(200);
     await bytesOf(next);
     expect(log).not.toHaveBeenCalled();
+  });
+});
+
+describe("a read still waiting on storage (#67)", () => {
+  it.each(["abort", "cancel", "stall"])("is cancelled on %s and not logged as a storage failure", async (how) => {
+    await seedLargeCocktail(1);
+    let received: AbortSignal | undefined;
+    vi.spyOn(getMediaBlobStore(), "getStream").mockImplementation(
+      (_key, opts) =>
+        new Promise<never>((_resolve, reject) => {
+          received = opts?.signal;
+          received?.addEventListener("abort", () => reject(received!.reason), { once: true });
+        }),
+    );
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const controller = new AbortController();
+    const { stream } = await createPortableBackupExportStream({
+      requestId: "req-cancel",
+      release: acquireExportLock()!,
+      signal: controller.signal,
+      stallTimeoutMs: how === "stall" ? 200 : 60_000,
+    });
+    const reader = stream.getReader();
+    const drained = (async () => {
+      while (!(await reader.read()).done);
+    })().catch(() => {});
+    await vi.waitFor(() => expect(received).toBeDefined());
+
+    if (how === "abort") controller.abort();
+    if (how === "cancel") await reader.cancel();
+    await vi.waitFor(() => expect(received!.aborted).toBe(true));
+    await drained;
+    const events = log.mock.calls.map(([line]) => (JSON.parse(line as string) as { event: string }).event);
+    expect(events).toEqual(how === "stall" ? ["export_stalled"] : []);
   });
 });
 

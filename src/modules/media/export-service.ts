@@ -241,6 +241,8 @@ export async function createPortableBackupExportStream(options: ExportStreamOpti
   const pack = tar.pack();
   const gzip = createGzip();
   let source: Readable | undefined;
+  // Cancels a read still waiting on storage when the export fails, stalls or is abandoned.
+  const reads = new AbortController();
   let currentKey: string | null = null;
   let settled = false;
   let body: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -253,6 +255,7 @@ export async function createPortableBackupExportStream(options: ExportStreamOpti
     clearTimeout(watchdog);
     release();
     if (!error) return;
+    reads.abort();
     source?.destroy();
     pack.destroy(error);
     gzip.destroy(error);
@@ -283,7 +286,7 @@ export async function createPortableBackupExportStream(options: ExportStreamOpti
 
   async function addMedia({ key, byteSize }: MediaMember): Promise<void> {
     currentKey = key;
-    const object: MediaBlobGetResult | null = await blobStore.getStream(key);
+    const object: MediaBlobGetResult | null = await blobStore.getStream(key, { signal: reads.signal });
     if (object === null) throw new Error("media object is missing");
     source = object.stream;
     // Kept until the iterator below takes over, so an early error cannot crash the process.

@@ -16,6 +16,7 @@ import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import {
   getMediaBlobStore,
+  assertValidMediaKey,
   LocalFsMediaBlobStore,
   R2MediaBlobStore,
   resetMediaBlobStoreForTest,
@@ -23,6 +24,7 @@ import {
 } from "@/lib/media/blob-store";
 import {
   computeNextRetryAt,
+  checkStoredAvatar,
   drainMediaDeletionOutbox,
   enqueueMediaDeletions,
   reconcileOrphanMediaBlobs,
@@ -116,9 +118,9 @@ const setAvatar = (userId: string, avatarHash16: string) =>
 function storeWith(overrides: Partial<MediaBlobStore>): MediaBlobStore {
   return {
     put: (input) => store.put(input),
-    getStream: (key) => store.getStream(key),
+    getStream: (key, opts) => store.getStream(key, opts),
     delete: (key, opts) => store.delete(key, opts),
-    listPrefix: (prefix) => store.listPrefix(prefix),
+    listPrefix: (prefix, opts) => store.listPrefix(prefix, opts),
     ...overrides,
   };
 }
@@ -741,5 +743,343 @@ describe("T29 fail closed", () => {
     expect(remove).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
     for (const key of keys) expect(await exists(key)).toBe(true);
+  });
+});
+
+/** A list request that never answers, and only ends if its signal cancels it. */
+function hungList() {
+  const seen: { signal?: AbortSignal } = {};
+  const listPrefix: MediaBlobStore["listPrefix"] = async function* (_prefix, opts) {
+    seen.signal = opts?.signal;
+    await new Promise<never>((_resolve, reject) => {
+      opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason), { once: true });
+    });
+  };
+  return { seen, store: storeWith({ listPrefix }) };
+}
+
+describe("slow storage: list requests are cancelled at their deadline (#67)", () => {
+  it("cancels the avatar check's list after 2s and reports a failed check with the request id (#134)", async () => {
+    const { seen, store: hung } = hungList();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const userId = randomUUID();
+      await expect(checkStoredAvatar(userId, "0".repeat(16), { requestId: "req-1", blobStore: hung })).resolves.toBe(
+        "check_failed",
+      );
+      expect(seen.signal?.aborted).toBe(true);
+      expect(errors.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([
+        expect.objectContaining({ event: "media_avatar_check_failed", requestId: "req-1" }),
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("tells a stored avatar from a missing one", async () => {
+    const userId = randomUUID();
+    const hash = "a".repeat(16);
+    const opts = { requestId: "req-2", blobStore: store };
+    await expect(checkStoredAvatar(userId, hash, opts)).resolves.toBe("missing");
+    await blob(avatarKey(userId, hash));
+    await expect(checkStoredAvatar(userId, hash, opts)).resolves.toBe("stored");
+  });
+
+  it("cancels the locked avatar delete's list after 5s", async () => {
+    const userId = await profile(null);
+    await enqueue(avatarKey(userId));
+    const { seen, store: hung } = hungList();
+    expect(await drainMediaDeletionOutbox({ db, blobStore: hung })).toMatchObject({ deleted: 0, failed: 1 });
+    expect(seen.signal?.aborted).toBe(true);
+  }, 15_000);
+});
+
+/** Orphaned cocktail photos held only in memory, so a sweep does no I/O and no database work. */
+function memorySweep(count: number, remove: (key: string) => Promise<void>) {
+  const orphans = Array.from({ length: count }, photoKey);
+  const kept = photoKey();
+  const deleteBlob = vi.fn(remove);
+  const blobStore = storeWith({
+    delete: deleteBlob,
+    async *listPrefix(prefix) {
+      if (prefix !== "cocktails/") return;
+      for (const key of orphans) yield { key, lastModified: new Date(0), sizeBytes: 1 };
+    },
+  });
+  return { orphans, deleteBlob, blobStore, getReferencedKeys: async () => new Set([kept]) };
+}
+
+describe("sweep against failing storage (#134)", () => {
+  const down = async () => Promise.reject(new Error("503"));
+
+  it("ends a pass after three consecutive failures and runs the next one as scheduled", async () => {
+    const { deleteBlob, blobStore, getReferencedKeys } = memorySweep(10, down);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const stop = startOrphanMediaSweeper({ intervalMs: HOUR, blobStore, getReferencedKeys });
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(deleteBlob).toHaveBeenCalledTimes(3);
+      expect(errors.mock.calls.map(([line]) => JSON.parse(line as string))).toContainEqual({
+        event: "media_orphan_sweep_aborted",
+        consecutiveFailures: 3,
+      });
+      await vi.advanceTimersByTimeAsync(HOUR);
+      expect(deleteBlob).toHaveBeenCalledTimes(6);
+      stop();
+    } finally {
+      vi.useRealTimers();
+      errors.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  it("starts the count again after a delete that works", async () => {
+    let calls = 0;
+    const { blobStore, getReferencedKeys } = memorySweep(9, async () => {
+      if (++calls % 3 !== 0) throw new Error("503");
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await reconcileOrphanMediaBlobs({ blobStore, getReferencedKeys })).toMatchObject({
+        scanned: 9,
+        orphansDeleted: 3,
+        errors: 6,
+      });
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
+describe("stray files and the early end of a pass (#134)", () => {
+  it("does not take stray files for failing storage", async () => {
+    const stray = ["a", "b", "c"].map((folder) => `cocktails/${folder}/.DS_Store`);
+    const healthy = photoKey();
+    // Like the real stores, a name that is not a media key is refused.
+    const remove = vi.fn(async (key: string) => assertValidMediaKey(key));
+    const blobStore = storeWith({
+      delete: remove,
+      async *listPrefix(prefix) {
+        if (prefix !== "cocktails/") return;
+        for (const key of [...stray, healthy]) yield { key, lastModified: new Date(0), sizeBytes: 1 };
+      },
+    });
+    const failedKeys = new Set<string>();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        reconcileOrphanMediaBlobs({ blobStore, failedKeys, getReferencedKeys: async () => new Set([photoKey()]) }),
+      ).resolves.toMatchObject({ orphansDeleted: 1, errors: 3 });
+      expect(remove.mock.calls).toEqual([[healthy]]);
+      expect(failedKeys.size).toBe(0);
+      expect(errors.mock.calls.map(([line]) => (JSON.parse(line as string) as { event: string }).event)).toEqual(
+        Array(3).fill("media_orphan_delete_failed"),
+      );
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("deletes nothing when stopped while a list request is pending", async () => {
+    const stopping = new AbortController();
+    const remove = vi.fn(async () => {});
+    const blobStore = storeWith({
+      delete: remove,
+      async *listPrefix() {
+        // The stop lands before the answer to the list request does.
+        stopping.abort();
+        yield { key: photoKey(), lastModified: new Date(0), sizeBytes: 1 };
+      },
+    });
+
+    await expect(
+      reconcileOrphanMediaBlobs({
+        blobStore,
+        signal: stopping.signal,
+        getReferencedKeys: async () => new Set([photoKey()]),
+      }),
+    ).resolves.toMatchObject({ scanned: 0, orphansDeleted: 0 });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("does not let an avatar found to be live restart the failure count", async () => {
+    const hash = randomBytes(8).toString("hex");
+    const live = avatarKey(await profile(hash), hash);
+    const photos = [photoKey(), photoKey()];
+    const avatars = [avatarKey(randomUUID()), avatarKey(randomUUID())];
+    const remove = vi.fn(async (_key: string) => Promise.reject(new Error("503")));
+    const blobStore = storeWith({
+      delete: remove,
+      async *listPrefix(prefix) {
+        const keys = prefix === "cocktails/" ? photos : prefix === "avatars/" ? [live, ...avatars] : [];
+        for (const key of keys) yield { key, lastModified: new Date(0), sizeBytes: 1 };
+      },
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // Read before the profile took the live avatar.
+      const getReferencedKeys = async () => new Set([photoKey(), avatarKey(randomUUID())]);
+      await expect(reconcileOrphanMediaBlobs({ blobStore, getReferencedKeys })).resolves.toMatchObject({
+        referenced: 1,
+        errors: 3,
+      });
+      expect(remove.mock.calls.map(([key]) => key)).toEqual([...photos, avatars[0]]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
+describe("keys that keep failing do not starve the rest (#134)", () => {
+  /** The sweeper on fake timers; each call to `pass` runs the next scheduled one. */
+  async function sweeping(
+    sweep: ReturnType<typeof memorySweep>,
+    work: (pass: () => Promise<{ attempted: string[] }>) => Promise<void>,
+  ) {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.useFakeTimers();
+    const stop = startOrphanMediaSweeper({ intervalMs: HOUR, ...sweep });
+    try {
+      let delayMs = MINUTE;
+      await work(async () => {
+        sweep.deleteBlob.mockClear();
+        await vi.advanceTimersByTimeAsync(delayMs);
+        delayMs = HOUR;
+        return { attempted: sweep.deleteBlob.mock.calls.map(([key]) => key) };
+      });
+    } finally {
+      stop();
+      vi.useRealTimers();
+      errors.mockRestore();
+      info.mockRestore();
+    }
+  }
+
+  /** Deletes fail for the keys in `bad` and remove every other orphan from the listing. */
+  function lasting(count: number) {
+    const bad = new Set<string>();
+    const sweep = memorySweep(count, async (key) => {
+      if (bad.has(key)) throw new Error("EACCES");
+      sweep.orphans.splice(sweep.orphans.indexOf(key), 1);
+    });
+    return { bad, sweep };
+  }
+
+  it("reaches a healthy orphan behind three lasting failures, and still tries those", async () => {
+    const { bad, sweep } = lasting(4);
+    const [a, b, c, healthy] = [...sweep.orphans] as [string, string, string, string];
+    for (const key of [a, b, c]) bad.add(key);
+    await sweeping(sweep, async (pass) => {
+      expect((await pass()).attempted).toEqual([a, b, c]);
+      expect((await pass()).attempted).toEqual([healthy, a, b, c]);
+      expect(sweep.orphans).toEqual([a, b, c]);
+      expect(vi.mocked(console.info).mock.calls.at(-1)![0]).toContain('"errors":3');
+    });
+  });
+
+  it("gets past two such groups", async () => {
+    const { bad, sweep } = lasting(7);
+    for (const key of sweep.orphans.slice(0, 6)) bad.add(key);
+    await sweeping(sweep, async (pass) => {
+      for (let i = 0; i < 3; i += 1) await pass();
+      expect(sweep.orphans).toHaveLength(6);
+    });
+  });
+
+  it("keeps ending early on every pass while storage is down for every key", async () => {
+    const { bad, sweep } = lasting(10);
+    for (const key of sweep.orphans) bad.add(key);
+    await sweeping(sweep, async (pass) => {
+      for (let i = 0; i < 8; i += 1) expect((await pass()).attempted).toHaveLength(3);
+      // And once it is back, everything remembered from the outage is deleted.
+      bad.clear();
+      await pass();
+      expect(sweep.orphans).toEqual([]);
+    });
+  });
+
+  it("takes turns, so keys remembered from an outage are not stuck behind lasting failures", async () => {
+    const { bad, sweep } = lasting(6);
+    const all = [...sweep.orphans];
+    for (const key of all) bad.add(key);
+    await sweeping(sweep, async (pass) => {
+      await pass();
+      await pass();
+      // Storage is back, except for the first three.
+      for (const key of all.slice(3)) bad.delete(key);
+      await pass();
+      await pass();
+      expect(sweep.orphans).toEqual(all.slice(0, 3));
+    });
+  });
+
+  it("asks for no further page after the last allowed failure", async () => {
+    const orphans = [photoKey(), photoKey(), photoKey()];
+    const blobStore = storeWith({
+      delete: async () => Promise.reject(new Error("503")),
+      async *listPrefix(prefix) {
+        if (prefix !== "cocktails/") return;
+        for (const key of orphans) yield { key, lastModified: new Date(0), sizeBytes: 1 };
+        throw new Error("next page failed");
+      },
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        reconcileOrphanMediaBlobs({ blobStore, getReferencedKeys: async () => new Set([photoKey()]) }),
+      ).resolves.toMatchObject({ errors: 3 });
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
+describe("stopping the orphan sweeper ends a running pass (#134)", () => {
+  it("deletes nothing after the item in hand", async () => {
+    let stop = () => {};
+    const { deleteBlob, blobStore, getReferencedKeys } = memorySweep(5, async () => stop());
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      stop = startOrphanMediaSweeper({ blobStore, getReferencedKeys });
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(deleteBlob).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      info.mockRestore();
+    }
+  });
+
+  it("does not go on to a second database read once stopped", async () => {
+    let stop = () => {};
+    const profiles = vi.fn(async () => []);
+    vi.resetModules();
+    vi.doMock("@/modules/catalog/projections", () => ({
+      getCatalogExportProjection: async () => {
+        stop();
+        return { cocktailPhotos: [] };
+      },
+    }));
+    vi.doMock("@/modules/access/projections", () => ({ getUserProfilesForExport: profiles }));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const fresh = await import("@/modules/media/outbox");
+      const listPrefix = vi.fn((prefix: string) => store.listPrefix(prefix));
+      stop = fresh.startOrphanMediaSweeper({ blobStore: storeWith({ listPrefix }) });
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(profiles).not.toHaveBeenCalled();
+      expect(listPrefix).not.toHaveBeenCalled();
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errors.mockRestore();
+      vi.doUnmock("@/modules/catalog/projections");
+      vi.doUnmock("@/modules/access/projections");
+    }
   });
 });
