@@ -1,9 +1,9 @@
 // Pool guards (#36, #39, #43): the in-transaction timeout, the client error listener, guardedTransaction.
 import { sql } from "drizzle-orm";
 import type pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { closeDb, getDb, guardedTransaction } from "@/db";
+import { checkDbReadiness, closeDb, getDb, guardedTransaction } from "@/db";
 import { resetEnvForTest } from "@/env";
 import { isTransientDbError } from "@/modules/access/access-service";
 import { testDatabaseUrl } from "./helpers/pg-fixtures";
@@ -129,4 +129,94 @@ describe("database pool", () => {
     },
     5_000,
   );
+});
+
+describe("readiness probe coalescing (#4)", () => {
+  type Deferred = { resolve: () => void; reject: (error: Error) => void };
+
+  // Holds every query on the current pool until the test settles it.
+  function holdQueries() {
+    const held: Deferred[] = [];
+    const query = vi.spyOn(pool(), "query").mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          held.push({ resolve: () => resolve({ rows: [] } as never), reject });
+        }) as never,
+    );
+    // The query is issued a few microtasks after the call.
+    const issued = async (times: number) => {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(query).toHaveBeenCalledTimes(times);
+    };
+    return { held, issued };
+  }
+
+  const oks = (results: { ok: boolean }[]) => results.map((result) => result.ok);
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await closeDb();
+  });
+
+  it("serves a burst from one query on one connection", async () => {
+    await closeDb();
+    const query = vi.spyOn(pool(), "query");
+    const results = await Promise.all(Array.from({ length: 30 }, () => checkDbReadiness()));
+    expect(oks(results)).toEqual(Array(30).fill(true));
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(pool().totalCount).toBe(1);
+  });
+
+  it("starts a fresh probe once the last one settles, so transitions show at once", async () => {
+    const { held, issued } = holdQueries();
+    for (const [round, healthy] of [true, false, true].entries()) {
+      const burst = Promise.all([checkDbReadiness(), checkDbReadiness(), checkDbReadiness()]);
+      await issued(round + 1);
+      if (healthy) held[round]!.resolve();
+      else held[round]!.reject(new Error("down"));
+      expect(oks(await burst)).toEqual(Array(3).fill(healthy));
+    }
+  });
+
+  it("keeps each caller's timeout, and opens no second query while the first is still running", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const { held, issued } = holdQueries();
+      const patient = checkDbReadiness(5_000);
+      expect((await checkDbReadiness(20)).ok).toBe(false);
+      expect((await checkDbReadiness(20)).ok).toBe(false);
+      await issued(1);
+      held[0]!.resolve();
+      expect((await patient).ok).toBe(true);
+
+      // Every caller has given up before the query fails.
+      expect((await checkDbReadiness(20)).ok).toBe(false);
+      await issued(2);
+      held[1]!.reject(new Error("late failure"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("forgets an in-flight probe on closeDb(), and its late result leaves the next one alone", async () => {
+    const old = holdQueries();
+    const abandoned = checkDbReadiness();
+    await old.issued(1);
+    // pool.end() does not wait for the mocked query.
+    await closeDb();
+
+    const fresh = holdQueries();
+    const current = checkDbReadiness();
+    await fresh.issued(1);
+    old.held[0]!.reject(new Error("closed"));
+    expect((await abandoned).ok).toBe(false);
+
+    const joined = checkDbReadiness();
+    await fresh.issued(1);
+    fresh.held[0]!.resolve();
+    expect(oks(await Promise.all([current, joined]))).toEqual([true, true]);
+  });
 });
