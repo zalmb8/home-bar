@@ -97,13 +97,15 @@ percent_decode() {
   done
   escaped="${1//\\/\\\\}"
   escaped="${escaped//\%/\\x}"
-  printf -v DECODED '%b' "$escaped"
+  # Bash 3.2 does not assign when the result is empty.
+  DECODED=""
+  [ -z "$escaped" ] || printf -v DECODED '%b' "$escaped"
 }
 
 # Splits DATABASE_URL the way libpq does, into DB_URL (no password) and DB_PASSWORD. Every other
 # part of the URI, query parameters included, is passed on unchanged.
 split_database_url() {
-  local url="$DATABASE_URL" scheme rest head userinfo="" query="" kept="" param
+  local url="$DATABASE_URL" scheme rest head userinfo="" query="" kept="" param hosts host
   case "$url" in
     postgresql://* | postgres://*) ;;
     *) die 2 "DATABASE_URL must be a postgresql:// URI" ;;
@@ -118,6 +120,7 @@ split_database_url() {
     @*)
       rest="${rest#"$head"@}"
       userinfo="${head%%:*}@"
+      case "$userinfo" in *\?*) die 2 "DATABASE_URL has an unencoded '?' in its user name" ;; esac
       if [ "$head" != "${head%%:*}" ]; then
         percent_decode "${head#*:}"
         DB_PASSWORD="$DECODED"
@@ -128,10 +131,21 @@ split_database_url() {
   head="${rest%%\?*}"
   case "$head" in *@*) die 2 "percent-encode any '@' or '/' in the DATABASE_URL password" ;; esac
   if [ "$head" != "$rest" ]; then query="${rest#*\?}"; fi
+  # A non-numeric port is most likely a password that was not recognized as one.
+  hosts="${head%%/*}"
+  while [ -n "$hosts" ]; do
+    host="${hosts%%,*}"
+    if [ "$host" = "$hosts" ]; then hosts=""; else hosts="${hosts#*,}"; fi
+    case "$host" in \[*) host="${host#*]}" ;; esac
+    case "$host" in
+      *:*) case "${host#*:}" in *[!0-9]*) die 2 "DATABASE_URL has a non-numeric port" ;; esac ;;
+    esac
+  done
 
   while [ -n "$query" ]; do
     param="${query%%&*}"
     if [ "$param" = "$query" ]; then query=""; else query="${query#*&}"; fi
+    case "$param" in *=*) ;; *) die 2 "DATABASE_URL has a query parameter without '='" ;; esac
     percent_decode "${param%%=*}"
     case "$DECODED" in
       password)
@@ -345,7 +359,7 @@ if [ "$SKIP_MEDIA" -eq 0 ]; then
     for prefix in cocktails avatars; do
       if [ -d "$LOCAL_MEDIA_DIR/$prefix" ]; then
         mkdir -p "$STAGING/media/$prefix"
-        cp -R "$LOCAL_MEDIA_DIR/$prefix/." "$STAGING/media/$prefix/" || die 1 "copying $prefix failed"
+        cp -RL "$LOCAL_MEDIA_DIR/$prefix/." "$STAGING/media/$prefix/" || die 1 "copying $prefix failed"
       fi
     done
   else

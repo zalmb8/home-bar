@@ -2,7 +2,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -550,6 +550,38 @@ describe("#10: the database password never reaches argv", () => {
     60_000,
   );
 
+  it.each([
+    ["an empty userinfo password", (url: string) => url.replace("@", ":@")],
+    ["an empty password parameter", (url: string) => `${url}&password=`],
+  ])("treats %s as no password and still writes a backup", async (name, withEmpty) => {
+    const { host, pathname } = new URL(database.url);
+    const outputDir = path.join(work, `empty-${name.replaceAll(" ", "-")}`);
+    const url = withEmpty(`postgresql://${role}@${host}${pathname}?sslmode=disable`);
+    const finished = await backup(url, ["--skip-media", "--output-dir", outputDir], { PGPASSWORD: password });
+    expect(finished.code, finished.output).toBe(0);
+    expect(await readdir(outputDir)).toHaveLength(1);
+  }, 60_000);
+
+  it.each([
+    ["an IPv6 host", "postgresql://u:s3cret@[::1]:5433/db", "postgresql://u@[::1]:5433/db"],
+    ["several hosts", "postgresql://u:s3cret@h1:5432,[::1],h2:/db", "postgresql://u@h1:5432,[::1],h2:/db"],
+    ["a socket host", "postgresql://u:s3cret@%2Fnonexistent:5432/db", "postgresql://u@%2Fnonexistent:5432/db"],
+    ["an @ in a parameter", "postgresql://u:s3cret@h/db?application_name=a@b", "postgresql://u@h/db?application_name=a@b"],
+    ["a trailing &", "postgresql://u:s3cret@h/db?sslmode=disable&", "postgresql://u@h/db?sslmode=disable"],
+  ])("passes a URL with %s on to psql", async (name, url, stripped) => {
+    const bin = path.join(work, `stub-${name.replace(/\W+/g, "-")}`);
+    await mkdir(bin);
+    await writeFile(path.join(bin, "psql"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$ARGV_LOG\"\nexit 2\n");
+    await chmod(path.join(bin, "psql"), 0o755);
+    const log = path.join(bin, "argv");
+    const finished = await backup(url, ["--skip-media", "--output-dir", path.join(bin, "out")], {
+      PATH: `${bin}:${process.env.PATH}`,
+      ARGV_LOG: log,
+    });
+    expect(finished.code, finished.output).toBe(1);
+    expect((await readFile(log, "utf8")).split("\n")[0]).toBe(stripped);
+  });
+
   it("fails with a wrong password, so the server does check it", async () => {
     const finished = await run(roleUrl("wrong-password", "userinfo"), "argv-wrong");
     expect(finished.code, finished.output).toBe(1);
@@ -563,11 +595,26 @@ describe("#10: the database password never reaches argv", () => {
     ["an unencoded / in the password", "postgresql://u:s3cret/value@127.0.0.1/db"],
     ["an sslpassword", "postgresql://u@127.0.0.1/db?sslpassword=s3cretvalue"],
     ["a bad percent-encoding", "postgresql://u:s3cretvalue%zz@127.0.0.1/db"],
+    ["a password with / and ?", "postgresql://u:s3cret/K?E@h/db"],
+    ["a password with @ and ?", "postgresql://u:s3cret@K?E@h/db"],
+    ["a password read as a port", "postgresql://u:s3cret/db"],
+    ["an @ in a password parameter", "postgresql://h?user=u&password=s3cret@KE"],
   ])("rejects %s before running any client", async (_, url) => {
     const outputDir = path.join(work, "rejected");
-    const finished = await backup(url, ["--skip-media", "--output-dir", outputDir], {});
+    const bin = path.join(work, "tripwire");
+    const invoked = path.join(bin, "invoked");
+    await mkdir(bin, { recursive: true });
+    for (const tool of ["psql", "pg_dump"]) {
+      // Records that a client was started.
+      await writeFile(path.join(bin, tool), `#!/bin/sh\n: >'${invoked}'\nexit 1\n`);
+      await chmod(path.join(bin, tool), 0o755);
+    }
+    const finished = await backup(url, ["--skip-media", "--output-dir", outputDir], {
+      PATH: `${bin}:${process.env.PATH}`,
+    });
     expect(finished.code, finished.output).toBe(2);
     expect(finished.output).not.toMatch(/s3cret/);
+    expect(existsSync(invoked)).toBe(false);
     expect(existsSync(outputDir)).toBe(false);
   });
 });
@@ -620,6 +667,26 @@ describe("#11: referenced media must be in the archive", () => {
     },
     60_000,
   );
+
+  it("archives the files behind symlinked directories and photos", async () => {
+    const original = path.join(work, "media");
+    const linked = path.join(work, "linked-media");
+    const [leaf, ...rest] = Object.keys(MEDIA);
+    await cp(original, linked, { recursive: true });
+    await rm(path.join(linked, "avatars", id.guest), { recursive: true });
+    await symlink(path.join(original, "avatars", id.guest), path.join(linked, "avatars", id.guest));
+    await rm(path.join(linked, leaf!));
+    await symlink(path.join(original, leaf!), path.join(linked, leaf!));
+
+    const outputDir = path.join(work, "linked-out");
+    const finished = await backup(source.url, ["--output-dir", outputDir], local(linked));
+    expect(finished.code, finished.output).toBe(0);
+    const unpacked = path.join(work, "linked-extracted");
+    await mkdir(unpacked);
+    await exec("tar", ["-xzf", path.join(outputDir, (await readdir(outputDir))[0]!), "-C", unpacked]);
+    // filesUnder lists regular files only, so a link in the archive would be absent.
+    expect(await filesUnder(path.join(unpacked, "media"))).toEqual([leaf, ...rest].sort());
+  }, 60_000);
 
   it("applies the same check to a bucket sync", async () => {
     const bin = path.join(work, "fake-aws");
