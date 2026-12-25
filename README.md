@@ -187,7 +187,7 @@ docker build -t home-bar-soak .
 
 # Published on loopback only: the signing secret above is public.
 # --memory-swap equal to --memory allows no swap, so outgrowing 512 MB kills the server.
-# Join the Compose network of postgres_test (postgres_test must be running), so the container reaches it by service name.
+# Attach to the postgres_test Compose network so the container reaches it by service name.
 soak_net="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$(docker compose ps -q postgres_test)")"
 docker run -d --name home-bar-soak --memory=512m --memory-swap=512m \
   --network "$soak_net" \
