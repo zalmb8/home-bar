@@ -26,6 +26,7 @@ import {
   setOidcDiscoveryUrlForTest,
   setOidcTokenTimeoutForTest,
 } from "@/modules/access/oidc";
+import { resetRateLimitStateForTest } from "@/modules/access/rate-limit";
 import { ingestGoogleAvatar } from "@/modules/media/avatar-ingest";
 import {
   drainMediaDeletionOutbox,
@@ -278,13 +279,13 @@ async function guestPass(epochOffset = 0): Promise<string> {
   return `hb_guest_pass=${token}`;
 }
 
-/** Makes every insert into `table` fail until the returned function runs. */
-async function failInserts(table: "user_profiles" | "user_sessions") {
+/** Makes every insert into (or update of) `table` fail until the returned function runs. */
+async function failInserts(table: "user_profiles" | "user_sessions", event: "INSERT" | "UPDATE" = "INSERT") {
   await withClient(database.url, (client) =>
     client.query(`
       CREATE OR REPLACE FUNCTION fail_insert() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'forced failure'; END $$;
-      CREATE TRIGGER fail_insert BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION fail_insert();
+      CREATE TRIGGER fail_insert BEFORE ${event} ON ${table} FOR EACH ROW EXECUTE FUNCTION fail_insert();
     `),
   );
   return () => withClient(database.url, (client) => client.query(`DROP TRIGGER fail_insert ON ${table}`));
@@ -351,6 +352,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   audit.captureConsole();
+  // Every request here comes from one peer, so each test starts with full sign-in quotas.
+  resetRateLimitStateForTest();
   provider.keys = [rsa, ec];
   provider.hits = { discovery: 0, jwks: 0, token: 0 };
   provider.discoveryStatus = [];
@@ -1029,5 +1032,155 @@ describe("T10: locked Bar Guests and zero raw token persistence", () => {
     for (const secret of [ACCESS_TOKEN, REFRESH_TOKEN, provider.idToken, CLIENT_SECRET, "test-auth-code", PICTURE]) {
       expect(exposed).not.toContain(secret);
     }
+  });
+});
+
+describe("#49: sign-in rate limits", () => {
+  function expectThrottled(response: Response) {
+    expect(response.status).toBe(429);
+    expectPrivacyHeaders(response.headers);
+    expect(response.headers.get("x-request-id")).toBeTruthy();
+    // The clock is frozen on an empty bucket, which refills one token every two seconds.
+    expect(response.headers.get("retry-after")).toBe("2");
+    expect(response.headers.get("x-ratelimit-limit")).toBe("30");
+    expect(response.headers.get("x-ratelimit-remaining")).toBe("0");
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.getSetCookie()).toEqual([]);
+  }
+
+  // A frozen clock, so a slow run cannot refill a token mid-burst.
+  const freezeClock = () => vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+
+  it("throttles a burst of starts before any discovery request, then recovers", async () => {
+    freezeClock();
+    resetOidcCachesForTest();
+    provider.discoveryStatus = Array<number>(60).fill(503);
+    for (let i = 0; i < 30; i++) expect((await run(start, request("/auth/google/start"))).status).toBe(303);
+    const before = provider.hits.discovery;
+    expectThrottled(await run(start, request("/auth/google/start")));
+    expect(provider.hits.discovery).toBe(before);
+
+    vi.advanceTimersByTime(60_000);
+    provider.discoveryStatus = [];
+    expect((await run(start, request("/auth/google/start"))).status).toBe(302);
+  });
+
+  it("throttles a burst of callbacks before any token exchange", async () => {
+    freezeClock();
+    const flow = await begin();
+    provider.tokenReply = { status: 400, body: { error: "invalid_grant" } };
+    const junk = () => run(callback, request(`/auth/google/callback?code=junk&state=${flow.state}`, [flow.tx]));
+    for (let i = 0; i < 30; i++) expect((await junk()).status).toBe(303);
+    expect(provider.hits.token).toBe(30);
+    expectThrottled(await junk());
+    expect(provider.hits.token).toBe(30);
+  });
+
+  it("keys each client address separately", async () => {
+    freezeClock();
+    vi.stubEnv("TRUSTED_PROXY_IP_HEADER", "x-forwarded-for");
+    resetEnvForTest();
+    try {
+      const from = (ip: string) =>
+        run(start, new Request(`${ORIGIN}/auth/google/start`, { headers: { "x-forwarded-for": ip } }));
+      for (let i = 0; i < 30; i++) expect((await from("203.0.113.1")).status).toBe(302);
+      expectThrottled(await from("203.0.113.1"));
+      expect((await from("203.0.113.2")).status).toBe(302);
+    } finally {
+      vi.stubEnv("TRUSTED_PROXY_IP_HEADER", "");
+      resetEnvForTest();
+    }
+  });
+
+  it("fails closed in production when the proxy sends no client address", async () => {
+    const flow = await begin();
+    resetOidcCachesForTest();
+    const before = { ...provider.hits };
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("TRUSTED_PROXY_IP_HEADER", "x-forwarded-for");
+    resetEnvForTest();
+    try {
+      const responses = [
+        await run(start, request("/auth/google/start")),
+        await run(callback, request(`/auth/google/callback?code=abc&state=${flow.state}`, [flow.tx])),
+      ];
+      for (const response of responses) {
+        expect(response.status).toBe(503);
+        expectPrivacyHeaders(response.headers);
+        expect(response.headers.get("location")).toBeNull();
+        expect(response.headers.getSetCookie()).toEqual([]);
+      }
+      expect(provider.hits.discovery).toBe(before.discovery);
+      expect(provider.hits.token).toBe(before.token);
+    } finally {
+      vi.stubEnv("NODE_ENV", "test");
+      vi.stubEnv("TRUSTED_PROXY_IP_HEADER", "");
+      resetEnvForTest();
+    }
+  });
+});
+
+describe("#49: re-sign-in revokes the session it replaces", () => {
+  const authenticate = (cookie: string) =>
+    authenticateRequest(request("/api/v1/access/house-code", [cookie]), policies.houseCodeView);
+  const sessionFor = async (cookie: string) => {
+    const hash = sha256Bytes(cookie.slice("hb_identity=".length));
+    return (await sessions()).find((row) => row.tokenHash.equals(hash))!;
+  };
+
+  it("revokes only the presented session, leaving the account's other device signed in", async () => {
+    const claims = person({ email: HOST_EMAIL });
+    const phone = pairOf((await signIn(claims)).identity!);
+    const laptop = pairOf((await signIn(claims)).identity!);
+    expect(await authenticate(phone)).toMatchObject({ ok: true });
+
+    const renewed = pairOf((await signIn(claims, { cookie: [phone] })).identity!);
+
+    expect((await sessionFor(phone)).revokedAt).not.toBeNull();
+    expect(await authenticate(phone)).toMatchObject({ ok: false });
+    expect(await authenticate(laptop)).toMatchObject({ ok: true });
+    expect(await authenticate(renewed)).toMatchObject({ ok: true });
+  });
+
+  it("revokes the previous account's session when another account signs in on that browser", async () => {
+    const first = pairOf((await signIn(person())).identity!);
+    await signIn(person(), { cookie: [first] });
+    expect((await sessionFor(first)).revokedAt).not.toBeNull();
+  });
+
+  it("keeps the old session when the new one cannot be committed", async () => {
+    const claims = person();
+    const old = pairOf((await signIn(claims)).identity!);
+    const restore = await failInserts("user_sessions");
+    try {
+      expect((await signIn(claims, { cookie: [old] })).identity).toBeUndefined();
+    } finally {
+      await restore();
+    }
+    expect((await sessionFor(old)).revokedAt).toBeNull();
+  });
+
+  it("issues no new session when the old one cannot be revoked", async () => {
+    const claims = person();
+    const old = pairOf((await signIn(claims)).identity!);
+    const restore = await failInserts("user_sessions", "UPDATE");
+    try {
+      const result = await signIn(claims, { cookie: [old] });
+      expect(result.location).toBe("/gate?authError=unavailable");
+      expect(result.identity).toBeUndefined();
+    } finally {
+      await restore();
+    }
+    expect(await sessions()).toHaveLength(1);
+    expect((await sessionFor(old)).revokedAt).toBeNull();
+  });
+
+  it.each(["", "junk", "%E0%A4%A", "a".repeat(4096)])("signs in over an unusable identity cookie (%#)", async (value) => {
+    const claims = person();
+    const other = pairOf((await signIn(claims)).identity!);
+    const result = await signIn(claims, { cookie: [`hb_identity=${value}`] });
+    expect(result.identity).toBeDefined();
+    expect((await sessionFor(other)).revokedAt).toBeNull();
+    expect(await sessions()).toHaveLength(2);
   });
 });

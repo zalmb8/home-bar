@@ -9,7 +9,7 @@ import { getDb } from "@/db";
 import { apiTokens, promotionDisplaySessions, rateLimitBuckets, userSessions } from "@/db/schema/access";
 import { getEnv } from "@/env";
 import { type AppError, loggableErrorCode, serviceUnavailable } from "@/lib/http/errors";
-import { applyRateLimitHeaders } from "@/lib/http/headers";
+import { applyRateLimitHeaders, buildEntryRedirectHeaders } from "@/lib/http/headers";
 
 export interface RateLimitDecision {
   allowed: boolean;
@@ -187,6 +187,9 @@ const QUOTAS = {
   promotion_checkin: { limit: 10, windowSeconds: 60, burst: 10 },
   pairing_claim: { limit: 30, windowSeconds: 60, burst: 30 },
   admin_export: { limit: 2, windowSeconds: 900, burst: 2 },
+  // Each sign-in takes one of each. The allowance covers a household signing in from one address.
+  oidc_start: { limit: 30, windowSeconds: 60, burst: 30 },
+  oidc_callback: { limit: 30, windowSeconds: 60, burst: 30 },
 } as const;
 
 export type LruBucket = keyof typeof QUOTAS;
@@ -236,6 +239,29 @@ export function rateLimitHeadersFor(decision: RateLimitDecision): Record<string,
   return Object.fromEntries(
     ["X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"].map((name) => [name, headers.get(name)!]),
   );
+}
+
+/**
+ * The per-address quota of an unauthenticated sign-in route, taken before any outbound provider call.
+ * Returns the refusal to send, or null to proceed. A plain response, because a redirect back into the
+ * sign-in routes could loop.
+ */
+export function refuseOidcRequest(
+  bucket: "oidc_start" | "oidc_callback",
+  request: Request,
+  requestId: string,
+): Response | null {
+  const headers = buildEntryRedirectHeaders(requestId);
+  let ip: string;
+  try {
+    ip = extractClientIp(request.headers, requestId);
+  } catch {
+    return new Response("Sign-in is unavailable. Please try again later.", { status: 503, headers });
+  }
+  const decision = consumeLruQuota(bucket, ip);
+  if (decision.allowed) return null;
+  applyRateLimitHeaders(headers, decision);
+  return new Response("Too many sign-in attempts. Please wait a moment and try again.", { status: 429, headers });
 }
 
 // Throttled timestamp writes. The SQL guard holds across restarts; the map only saves round-trips.
