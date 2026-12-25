@@ -650,6 +650,10 @@ describe("logSafeMediaKey (#190)", () => {
     expect(logSafeMediaKey(null)).toBeNull();
   });
 
+  it("redacts an undefined key instead of throwing", () => {
+    expect(logSafeMediaKey(undefined as never)).toBe("[redacted]");
+  });
+
   it("redacts the user ID from an avatar key", () => {
     expect(logSafeMediaKey(`avatars/${USER}/0123456789abcdef.webp`)).toBe("avatars/[redacted]/0123456789abcdef.webp");
   });

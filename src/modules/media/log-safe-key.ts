@@ -7,6 +7,7 @@ const AVATAR_KEY = new RegExp(`^avatars/${UUID}/([0-9a-f]{16}\\.webp)$`, "i");
  * so only the content hash survives. Anything unrecognised is redacted rather than passed through.
  */
 export function logSafeMediaKey(key: string | null): string | null {
+  if (key !== null && typeof key !== "string") return "[redacted]";
   if (key === null || COCKTAIL_PHOTO_KEY.test(key)) return key;
   if (!key.startsWith("avatars/")) return "[redacted]";
   const file = AVATAR_KEY.exec(key)?.[1];
