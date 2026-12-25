@@ -550,11 +550,21 @@ describe("T16 idempotency", () => {
     const key = randomUUID();
     const holder = new pg.Client({ connectionString: database.url });
     await holder.connect();
+    const timeout = process.env.DB_STATEMENT_TIMEOUT_MS;
     try {
       await holder.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [`api_token:t:${key}`]);
+      // The shortest value the env schema accepts. The new pool picks it up.
+      env("DB_STATEMENT_TIMEOUT_MS", "500");
+      await closeDb();
       await expect(run(base(key), {}).done).rejects.toMatchObject({ status: 503, code: "SERVICE_UNAVAILABLE" });
+      // PostgreSQL cancelled the wait, not the client's query_timeout.
+      expect(logs.join("\n")).toContain("57014");
+      expect(logs.join("\n")).not.toContain("@");
     } finally {
       await holder.end();
+      vi.stubEnv("DB_STATEMENT_TIMEOUT_MS", timeout);
+      resetEnvForTest();
+      await closeDb();
     }
   });
 
