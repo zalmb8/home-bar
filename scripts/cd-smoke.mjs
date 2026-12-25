@@ -1,8 +1,8 @@
 // Post-deploy smoke check for a live staging or production deployment (.github/workflows/cd.yml).
-// Reads APP_ORIGIN from the environment. It never prints response bodies or credentials: the
+// Reads STAGING_APP_ORIGIN or PRODUCTION_APP_ORIGIN, as SMOKE_ENVIRONMENT selects, else APP_ORIGIN.
+// It never prints response bodies or credentials: the
 // workflow log of this repository is not a safe place for anything a deployment returns.
-import { appendFileSync } from "node:fs";
-import path from "node:path";
+import { appendFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const DEFAULTS = { deadlineMs: 60_000, attempts: 12, intervalMs: 5_000, timeoutMs: 5_000 };
@@ -10,15 +10,16 @@ const DEFAULTS = { deadlineMs: 60_000, attempts: 12, intervalMs: 5_000, timeoutM
 /**
  * Returns the origin, or throws an error whose message never contains the value.
  * @param {string | undefined} value
+ * @param {string} [name] the variable the value came from, for the message
  */
-export function parseAppOrigin(value) {
+export function parseAppOrigin(value, name = "APP_ORIGIN") {
   if (!value) {
     throw new Error(
-      "APP_ORIGIN is not configured. Add an APP_ORIGIN variable to this GitHub Environment " +
-        "(Settings > Environments > staging or production > Environment variables).",
+      `${name} is not configured. Add it as a repository variable under ` +
+        "Settings → Secrets and variables → Actions → Variables.",
     );
   }
-  const problem = "APP_ORIGIN must be a bare https:// origin, such as https://bar.example.com: ";
+  const problem = `${name} must be a bare https:// origin, such as https://bar.example.com: `;
   if (!value.startsWith("https://")) throw new Error(`${problem}it must start with https://.`);
   if (value.endsWith("/")) throw new Error(`${problem}remove the trailing slash.`);
   let url;
@@ -140,14 +141,17 @@ export async function runSmoke(appOrigin, { fetchImpl = fetch, ...overrides } = 
  * @param {Parameters<typeof runSmoke>[1]} [options]
  */
 export async function main(env = process.env, options = {}) {
+  const environment = /^(staging|production)$/.test(env.SMOKE_ENVIRONMENT ?? "") ? env.SMOKE_ENVIRONMENT : null;
+  // No fallback between variables: a missing one must never test the other environment.
+  const variable = environment ? `${environment.toUpperCase()}_APP_ORIGIN` : "APP_ORIGIN";
+
   let result;
   try {
-    result = await runSmoke(env.APP_ORIGIN ?? "", options);
+    result = await runSmoke(parseAppOrigin(env[variable], variable), options);
   } catch (error) {
     result = { ok: false, checks: [{ name: "Configuration", ok: false, detail: error.message }] };
   }
 
-  const environment = /^(staging|production)$/.test(env.SMOKE_ENVIRONMENT ?? "") ? env.SMOKE_ENVIRONMENT : null;
   const lines = [
     `## CD smoke verification${environment ? `: ${environment}` : ""}`,
     "",
@@ -160,6 +164,7 @@ export async function main(env = process.env, options = {}) {
   return result.ok ? 0 : 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Real paths on both sides: run through a symlink, a plain comparison would exit 0 without checking.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   process.exitCode = await main();
 }

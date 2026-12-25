@@ -339,7 +339,7 @@ jobs:
           load: true
           tags: home-bar:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=max,ignore-error=true
       - name: Record build timing
         if: always() && steps.build.outcome != 'skipped'
         env:

@@ -1,7 +1,9 @@
 // The post-deploy smoke check run by .github/workflows/cd.yml, against a fake deployment.
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -126,7 +128,7 @@ describe("main", () => {
 
     try {
       const code = await main(
-        { APP_ORIGIN: ORIGIN, SMOKE_ENVIRONMENT: "staging", GITHUB_STEP_SUMMARY: summary },
+        { STAGING_APP_ORIGIN: ORIGIN, SMOKE_ENVIRONMENT: "staging", GITHUB_STEP_SUMMARY: summary },
         { fetchImpl, ...FAST },
       );
 
@@ -164,6 +166,41 @@ describe("main", () => {
     const output = log.mock.calls.join("\n");
     expect(output).toContain(message);
     expect(output).not.toContain("hunter2");
+  });
+
+  it.each([
+    ["staging", "STAGING_APP_ORIGIN", "PRODUCTION_APP_ORIGIN"],
+    ["production", "PRODUCTION_APP_ORIGIN", "STAGING_APP_ORIGIN"],
+  ])("reads only the %s variable, with no fallback", async (environment, own, other) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const fetchImpl = deployment();
+    const env = { SMOKE_ENVIRONMENT: environment, APP_ORIGIN: ORIGIN, [other]: ORIGIN };
+
+    await expect(main({ ...env, [own]: "" }, { fetchImpl })).resolves.toBe(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(log.mock.calls.join("\n")).toContain(`${own} is not configured`);
+
+    const target = "https://own.example.test";
+    await expect(main({ ...env, [own]: target }, { fetchImpl, ...FAST })).resolves.toBe(0);
+    expect(fetchImpl.mock.calls.every(([url]) => String(url).startsWith(`${target}/`))).toBe(true);
+  });
+
+  it("runs the checks when started through a symlink", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "homebar-cd-smoke-"));
+    const link = path.join(dir, "smoke-link.mjs");
+    try {
+      await symlink(fileURLToPath(new URL("../../scripts/cd-smoke.mjs", import.meta.url)), link);
+      // No origin configured, so it fails before any request; a skipped run would exit 0.
+      const run = spawnSync(process.execPath, [link], {
+        env: { ...process.env, APP_ORIGIN: "", SMOKE_ENVIRONMENT: "" },
+        encoding: "utf8",
+      });
+
+      expect(run.status).toBe(1);
+      expect(run.stdout).toContain("APP_ORIGIN is not configured");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("returns a valid origin unchanged", () => {

@@ -14,7 +14,6 @@ on:
 
 permissions:
   contents: read
-  deployments: read
 
 jobs:
   smoke:
@@ -28,10 +27,11 @@ jobs:
       endsWith(github.event.deployment.environment, ' / production')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: >-
-      ${{ github.event_name == 'workflow_dispatch' && inputs.environment ||
-      (github.event.deployment.environment == 'staging' || endsWith(github.event.deployment.environment, ' / staging'))
-      && 'staging' || 'production' }}
+    env:
+      SMOKE_ENVIRONMENT: >-
+        ${{ github.event_name == 'workflow_dispatch' && inputs.environment ||
+        (github.event.deployment.environment == 'staging' || endsWith(github.event.deployment.environment, ' / staging'))
+        && 'staging' || 'production' }}
     steps:
       # deployment_status checks out the deployed commit; nothing from the event's URLs is fetched.
       - uses: actions/checkout@v4
@@ -41,10 +41,9 @@ jobs:
         with:
           node-version: 22
       - name: Smoke check
+        # Repository variables, which private repositories on GitHub Free have (Environments they
+        # do not). The script reads the one SMOKE_ENVIRONMENT names, never the other.
         env:
-          APP_ORIGIN: ${{ vars.APP_ORIGIN }}
-          SMOKE_ENVIRONMENT: >-
-            ${{ github.event_name == 'workflow_dispatch' && inputs.environment ||
-            (github.event.deployment.environment == 'staging' || endsWith(github.event.deployment.environment, ' / staging'))
-            && 'staging' || 'production' }}
+          STAGING_APP_ORIGIN: ${{ vars.STAGING_APP_ORIGIN }}
+          PRODUCTION_APP_ORIGIN: ${{ vars.PRODUCTION_APP_ORIGIN }}
         run: node scripts/cd-smoke.mjs

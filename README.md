@@ -223,8 +223,8 @@ npm run db:migrate
 
 Railway builds and deploys `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or other deploy credential is stored in GitHub.
 
-1. **Branch protection on `main`:** require the `static`, `unit`, `integration`, `e2e`, `e2e-soak` and `docker` checks.
-2. **GitHub Environments:** create `staging` and `production`, and give each its own `APP_ORIGIN` environment variable: the deployment's bare `https://` origin, with no trailing slash, path or credentials. If you restrict an environment's deployment branches, allow `main`.
+1. **CI gate:** Railway's **Wait for CI** (step 3) holds each deployment until the CI checks (`static`, `unit`, `integration`, `e2e`, `e2e-soak`, `docker`) are green, including on GitHub Free. Branch protection and rulesets, which would also require those checks before a merge, need GitHub Pro or Team on a private repository (or a public repository).
+2. **Repository variables:** under *Settings → Secrets and variables → Actions → Variables*, set `STAGING_APP_ORIGIN` and `PRODUCTION_APP_ORIGIN`, each the deployment's bare `https://` origin with no trailing slash, path or credentials. These are repository variables, not GitHub Environment variables, so they work on a private repository on GitHub Free.
 3. **Railway:** create a `staging` and a `production` environment, each service watching `main` with **Wait for CI** enabled. Each needs its own PostgreSQL 16 database, its own R2 bucket and its own secrets; never share a database or bucket between them. Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
 4. **Service settings:** Railway stops reading `railway.toml` on 2027-01-01, and new services cannot opt in to it ([#181](../../issues/181)). Configure the `Dockerfile` build, `preDeployCommand` (`node dist/scripts/migrate.js`), `healthcheckPath` (`/api/health`) and `drainingSeconds = 15` in `.railway/railway.ts` or in each service's settings.
 
