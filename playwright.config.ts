@@ -47,9 +47,16 @@ if (!EXTERNAL_SERVER && !process.env.E2E_SERVER_LOG) {
 }
 if (process.env.E2E_SERVER_LOG) serverEnv.E2E_SERVER_LOG = process.env.E2E_SERVER_LOG;
 
-// Both streams go to the log, and each stays on its own stream so Playwright still prints stderr.
-const startServer =
-  ': > "$E2E_SERVER_LOG" && { node .next/standalone/server.js 2>&1 1>&3 | tee -a "$E2E_SERVER_LOG" >&2; } 3>&1 | tee -a "$E2E_SERVER_LOG"';
+// Specs that skip themselves at one viewport, so that project need not load them. A spec in neither
+// list runs in both projects.
+const MOBILE_ONLY = [
+  "**/access-ui.e2e.spec.ts",
+  "**/admin-promotion-ui.e2e.spec.ts",
+  "**/catalog-ui.e2e.spec.ts",
+  "**/export-ui.e2e.spec.ts",
+  "**/reviews-ui.e2e.spec.ts",
+];
+const DISPLAY_ONLY = ["**/display-client.e2e.spec.ts", "**/display-soak.e2e.spec.ts"];
 
 export default defineConfig({
   testDir: "./tests",
@@ -62,6 +69,7 @@ export default defineConfig({
   projects: [
     {
       name: "mobile-360",
+      testIgnore: DISPLAY_ONLY,
       use: {
         ...devices["Desktop Chrome"],
         viewport: { width: 360, height: 800 },
@@ -71,13 +79,15 @@ export default defineConfig({
     },
     {
       name: "display-1080p",
+      testIgnore: MOBILE_ONLY,
       use: { ...devices["Desktop Chrome"], viewport: { width: 1920, height: 1080 } },
     },
   ],
   webServer: EXTERNAL_SERVER
     ? undefined
     : {
-        command: `npm run db:migrate && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && ${startServer}`,
+        // Migrates, builds when the build is out of date, then serves and writes E2E_SERVER_LOG.
+        command: "node scripts/e2e-webserver.mjs",
         url: `${ORIGIN}/robots.txt`,
         reuseExistingServer: false,
         timeout: 240_000,

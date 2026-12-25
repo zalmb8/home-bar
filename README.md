@@ -136,7 +136,7 @@ DATABASE_URL="postgresql://homebar:homebar@127.0.0.1:5433/homebar_test" npm run 
 ```
 
 ### Playwright End-to-End Tests
-Playwright builds and starts the standalone server against a `_test`-suffixed PostgreSQL database (refusing non-`_test` databases as a safety guard):
+Playwright starts the standalone server, building it first if the build is out of date, against a `_test`-suffixed PostgreSQL database (refusing non-`_test` databases as a safety guard):
 ```bash
 docker compose up -d --wait postgres_test
 
@@ -157,6 +157,8 @@ These optional variables change which server the tests use:
 | Variable | Effect |
 | :--- | :--- |
 | `E2E_PORT` | Port of the server Playwright starts (default `3000`). To run worktrees at once, give each its own port, its own existing `_test` database in `TEST_DATABASE_URL` and its own `LOCAL_MEDIA_DIR`; runs that share a database delete each other's rows. |
+| `E2E_FORCE_BUILD` | Set to `1` to build even when the build looks current. A build is reused while no file in `src/`, `public/`, `scripts/`, `drizzle/` or the build's config files has changed since it was made. |
+| `E2E_SKIP_BUILD` | Set to `1` to serve the existing build without checking its age; the run fails if there is none. `E2E_FORCE_BUILD=1` wins over it. |
 | `E2E_BASE_URL` | Test a server that is already running at this address, and start none. |
 | `E2E_SERVER_LOG` | File holding the server's output, which the access UI leak scan reads. Set it for an `E2E_BASE_URL` server, or those tests fail. For a server Playwright starts, leave it unset to use a temporary file that is removed afterwards; a file you name is overwritten and kept. |
 
