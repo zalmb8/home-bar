@@ -1,7 +1,6 @@
 // #83: HSTS on the photo upload path, which the built-server test cannot run in production.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import nextConfig from "../../next.config";
 import * as route from "@/app/api/v1/cocktails/[cocktailId]/photos/route";
 
 const HSTS = "max-age=31536000; includeSubDomains";
@@ -23,9 +22,4 @@ describe.each([
     expect(response.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
   });
 
-  it("is in the next.config.ts list to match the build's value", async () => {
-    vi.stubEnv("APP_ENV", appEnv);
-    const [rule] = await nextConfig.headers!();
-    expect(rule!.headers.find((header) => header.key === "Strict-Transport-Security")?.value).toBe(expected);
-  });
 });

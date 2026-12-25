@@ -7,9 +7,12 @@ import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+
 const PHOTOS = "/api/v1/cocktails/0190a000-0000-7000-8000-000000000000/photos";
 const serverPath = path.resolve(".next/standalone/server.js");
 
+let database: EphemeralDb | undefined;
 let port: number;
 let server: ChildProcess | undefined;
 let output = "";
@@ -25,7 +28,8 @@ async function freePort(): Promise<number> {
 beforeAll(async () => {
   if (!existsSync(serverPath)) throw new Error("Run `npm run build` before this test.");
   port = await freePort();
-  // None of these requests gets as far as the database.
+  // No request here reads the database, but the server's startup does and exits if it is not migrated.
+  database = await createMigratedDb("homebar_w3_headers");
   server = spawn(process.execPath, [serverPath], {
     env: {
       ...process.env,
@@ -34,7 +38,7 @@ beforeAll(async () => {
       PORT: String(port),
       HOSTNAME: "127.0.0.1",
       APP_ORIGIN: "http://127.0.0.1",
-      DATABASE_URL: process.env.TEST_DATABASE_URL,
+      DATABASE_URL: database.url,
       APP_SIGNING_SECRET: "0123456789abcdef".repeat(4),
       COHOST_ALLOWLIST: "host@example.test",
       GOOGLE_CLIENT_ID: "test-client",
@@ -50,18 +54,20 @@ beforeAll(async () => {
   server.stderr!.on("data", (chunk) => (output += chunk));
   await vi.waitFor(
     () => {
-      if (server!.exitCode !== null) throw new Error(`server exited before readiness: ${output}`);
+      if (server!.exitCode !== null || server!.signalCode !== null) throw new Error(`server exited before readiness: ${output}`);
       if (!output.includes("Ready in")) throw new Error(`server is not ready: ${output}`);
     },
     { timeout: 30_000, interval: 200 },
   );
-}, 40_000);
+}, 60_000);
 
 afterAll(async () => {
-  if (!server || server.exitCode !== null || server.signalCode !== null) return;
-  const exited = new Promise((resolve) => server!.once("exit", resolve));
-  server.kill("SIGKILL");
-  await exited;
+  if (server && server.exitCode === null && server.signalCode === null) {
+    const exited = new Promise((resolve) => server!.once("exit", resolve));
+    server.kill("SIGKILL");
+    await exited;
+  }
+  await database?.drop();
 });
 
 /** Through node:http, whose `rawHeaders` shows a header sent twice. */
@@ -107,7 +113,7 @@ describe("photo upload path headers on the built server", () => {
   });
 
   // A known gap: Next 15.5 sends its own redirects with neither `headers()` values nor middleware.
-  it("redirects the trailing-slash form without running anything on it", async () => {
+  it("redirects the trailing-slash form with a 308", async () => {
     const response = await send("POST", `${PHOTOS}/`);
     expect([response.statusCode, response.headers.location]).toEqual([308, PHOTOS]);
   });
