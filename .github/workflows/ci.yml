@@ -21,7 +21,7 @@ defaults:
 
 env:
   # Shared by every job: `run <suite> <command...>` times a command and keeps its exit code,
-  # `report <job>` writes the job's timing file, `summary` builds the table for the whole run.
+  # `record` adds a timing measured by the caller, `report <job>` writes the job's timing file, `summary` builds the table for the whole run.
   CI_TIMING_JS: |
     const fs = require("node:fs");
     const { spawnSync } = require("node:child_process");
@@ -34,6 +34,7 @@ env:
       integration: ["build", "integration"],
       e2e: ["e2e"],
       "e2e-soak": ["e2e:soak"],
+      docker: ["docker:build", "docker:verify"],
     };
     const temp = process.env.RUNNER_TEMP;
     const records = `${temp}/ci-timing-steps.jsonl`;
@@ -48,6 +49,11 @@ env:
       if (result.error) console.error(result.error.message);
       fs.appendFileSync(records, `${JSON.stringify({ name, seconds, exitCode })}\n`);
       process.exitCode = exitCode;
+    } else if (mode === "record") {
+      // For a `uses` step: `record <suite> <start in epoch ms> <step outcome>`.
+      const seconds = (Date.now() - Number(command)) / 1000;
+      const exitCode = args[0] === "success" ? 0 : 1;
+      fs.appendFileSync(records, `${JSON.stringify({ name, seconds, exitCode })}\n`);
     } else if (mode === "report") {
       const lines = fs.existsSync(records) ? fs.readFileSync(records, "utf8").trim().split("\n") : [];
       const steps = lines.map((line) => JSON.parse(line));
@@ -310,8 +316,86 @@ jobs:
           retention-days: 1
           overwrite: true
 
+  # Builds the production image Railway will build, and checks what only that image has.
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: docker/setup-buildx-action@v3
+      # The build is a `uses` step, so it is timed from the steps around it rather than by `run`.
+      - name: Start build timer
+        run: echo "BUILD_STARTED=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Build production image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: home-bar:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,ignore-error=true
+      - name: Record build timing
+        if: always() && steps.build.outcome != 'skipped'
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: node -e "$CI_TIMING_JS" -- record docker:build "$BUILD_STARTED" "$BUILD_OUTCOME"
+      - name: Verify production image
+        run: |
+          cat > "$RUNNER_TEMP/verify-image.sh" <<'VERIFY'
+          set -euo pipefail
+          image=home-bar:ci
+
+          # The image runs as the unprivileged nextjs user.
+          test "$(docker run --rm "$image" id -un)" = nextjs
+          test "$(docker run --rm "$image" id -u)" = 1001
+
+          # PG 17 dumps do not restore cleanly into PG 16.
+          docker run --rm "$image" pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 16\.'
+
+          # The bundled scripts exist. migrate.js and homebar-cli.js are run by node, so they are
+          # checked for readability; the two commands that are run directly must be executable.
+          docker run --rm "$image" test -r /app/dist/scripts/migrate.js
+          docker run --rm "$image" test -r /app/dist/scripts/homebar-cli.js
+          docker run --rm "$image" test -x /usr/local/bin/homebar
+          docker run --rm "$image" test -x /app/scripts/backup-raw.sh
+
+          # sharp, built against the global libvips and libheif, decodes a real HEVC HEIC.
+          docker run --rm --volume "$PWD/tests/fixtures:/fixtures:ro" "$image" node -e '
+            require("sharp")("/fixtures/sample-3000x2000.heic")
+              .raw()
+              .toBuffer({ resolveWithObject: true })
+              .then(({ info }) => {
+                if (info.width !== 3000 || info.height !== 2000) throw new Error("unexpected size");
+                console.log("decoded HEIC", info.width, info.height);
+              })
+              .catch((error) => {
+                console.error(error.message);
+                process.exit(1);
+              });
+          '
+          VERIFY
+          node -e "$CI_TIMING_JS" -- run docker:verify bash "$RUNNER_TEMP/verify-image.sh"
+      - name: Record job timing
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: node -e "$CI_TIMING_JS" -- report docker
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-timing-docker
+          path: ${{ runner.temp }}/ci-timing-docker.json
+          retention-days: 1
+          overwrite: true
+
   timing-summary:
-    needs: [static, unit, integration, e2e, e2e-soak]
+    needs: [static, unit, integration, e2e, e2e-soak, docker]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
