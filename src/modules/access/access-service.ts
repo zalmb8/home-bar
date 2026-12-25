@@ -91,7 +91,7 @@ function appendCookies(headers: Headers, auth: AuthContext): Headers {
 const TRANSIENT_DB_CODE = /^(08[0-9A-Z]{3}|57P0[123]|53300|57014|40P01|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE)$/;
 // pg and pg-pool raise these without any code.
 const TRANSIENT_DB_MESSAGE =
-  /^(timeout exceeded when trying to connect|Connection terminated( unexpectedly| due to connection timeout)?|Query read timeout)$/;
+  /^(timeout exceeded when trying to connect|Connection terminated( unexpectedly| due to connection timeout)?|Query read timeout|Client has encountered a connection error and is not queryable)$/;
 
 /** Drizzle wraps the driver error, so the cause chain is searched. */
 export function isTransientDbError(error: unknown): boolean {
