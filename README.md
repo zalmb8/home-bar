@@ -207,6 +207,9 @@ docker rm -f home-bar-soak
 
 On Linux, `mktemp -d` makes a directory that the container's user (uid 1001) probably cannot read, so run `chmod 755 "$LOCAL_MEDIA_DIR"` first.
 
+### Continuous Integration
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request, every push to `main` and on manual dispatch. It runs the `static` (typecheck and lint), `unit`, `integration`, `e2e` and `e2e:soak` suites in parallel jobs, and publishes each run's per-suite timing table in the GitHub Actions job summary.
+
 ### Database Schema Migrations
 After modifying any Drizzle schema under `src/db/schema/`:
 ```bash
