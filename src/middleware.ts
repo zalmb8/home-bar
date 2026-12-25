@@ -17,6 +17,9 @@ export function middleware(request: NextRequest) {
   response.headers.set("X-Request-Id", requestId);
   response.headers.set("X-Robots-Tag", "noindex, nofollow");
   response.headers.set("X-Content-Type-Options", "nosniff");
+  // No page is meant to be framed (clickjacking). X-Frame-Options covers browsers without CSP 2.
+  response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Content-Security-Policy", "frame-ancestors 'none'");
   response.headers.set(
     "Referrer-Policy",
     carriesEntrySecret ? "no-referrer" : "strict-origin-when-cross-origin",

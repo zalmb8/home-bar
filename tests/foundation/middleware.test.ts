@@ -40,6 +40,22 @@ describe("middleware headers", () => {
     expect(run(pathname).headers.get("referrer-policy")).toBe(policy);
   });
 
+  it.each([
+    "/",
+    "/gate",
+    "/promotion",
+    "/admin/access",
+    "/admin/tokens",
+    "/api/v1/cocktails",
+    "/enter/qr",
+    "/enter/invite",
+    "/auth/google/callback",
+  ])("forbids framing %s", (pathname) => {
+    const { headers } = run(pathname);
+    expect(headers.get("x-frame-options")).toBe("DENY");
+    expect(headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+  });
+
   it("sends HSTS in production", () => {
     vi.stubEnv("APP_ENV", "production");
     expect(run().headers.get("strict-transport-security")).toBe(HSTS);
