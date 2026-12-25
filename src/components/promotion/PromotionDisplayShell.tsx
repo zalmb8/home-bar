@@ -164,8 +164,7 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
   // sans-serif fonts such as DejaVu Sans, the usual Linux fallback.
   const longName = slide.name.length > 40;
   const hugeName = slide.name.length > 80;
-  // More than 80 characters of badges take a second or third row. In landscape the description and comment
-  // make room for them whatever the name's length: even a short name can take two lines.
+  // More than 80 characters of badges is a rough sign of extra rows; shorter lists can wrap too.
   const manyBadges = slide.keyIngredients.slice(0, 6).join("").length > 80;
   // Past 30 characters such a name can itself take three lines there, so it steps down too.
   const crowdedName = !longName && manyBadges && slide.name.length > 30;
@@ -177,7 +176,7 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
   const commentClamp = longName
     ? `${manyBadges ? "landscape:line-clamp-1" : "landscape:line-clamp-2"} portrait:line-clamp-4`
     : manyBadges
-      ? "landscape:line-clamp-1 portrait:line-clamp-3"
+      ? "landscape:line-clamp-2 portrait:line-clamp-3"
       : "line-clamp-3";
 
   // In landscape every text size, the avatar and the fixed gaps follow the screen: `--u` is 1/1080 of a 16:9
