@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   OFFLINE_CUTOFF_MS,
   PROMO_MEDIA_CACHE_NAME,
+  WATCHDOG_INTERVAL_MS,
   createOfflineStore,
   evaluateColdBootCache,
   type PersistedPromoCacheRecord,
@@ -103,11 +104,23 @@ class FakeTime {
   async advance(ms: number): Promise<void> {
     const end = this.mono + ms;
     for (;;) {
-      const due = [...this.pending].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      // Earliest due timer; ties go to the one scheduled first (Map insertion order).
+      let handle: number | undefined;
+      let due: { at: number; delay: number; run: () => void } | undefined;
+      for (const [key, timer] of this.pending) {
+        if (timer.at <= end && (!due || timer.at < due.at)) [handle, due] = [key, timer];
+      }
       if (!due) break;
-      this.pending.delete(due[0]);
-      this.mono = Math.max(this.mono, due[1].at);
-      due[1].run();
+      this.pending.delete(handle!);
+      this.mono = Math.max(this.mono, due.at);
+      const scheduled = this.seq;
+      due.run();
+      // The watchdog arms its next tick only once its work (including any wipe) has settled,
+      // so an idle tick needs a few microtasks. Everything else gets a full flush.
+      if (due.delay === WATCHDOG_INTERVAL_MS) {
+        for (let i = 0; i < 10 && this.seq === scheduled; i += 1) await undefined;
+        if (this.seq !== scheduled) continue;
+      }
       await flush();
     }
     this.mono = end;
