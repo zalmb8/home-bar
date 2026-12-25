@@ -32,9 +32,9 @@ const BACKOFF_BASE_SECONDS = 30;
 const BACKOFF_CAP_SECONDS = 3_600;
 const MAX_ERROR_LENGTH = 500;
 /** How long an avatar delete may run while its profile row is locked. */
-const AVATAR_DELETE_TIMEOUT_MS = 5_000;
+export const AVATAR_DELETE_TIMEOUT_MS = 5_000;
 /** How long a sign-in may spend confirming its upload while the profile row is locked. */
-const AVATAR_CHECK_TIMEOUT_MS = 2_000;
+export const AVATAR_CHECK_TIMEOUT_MS = 2_000;
 /** A sign-in may have re-uploaded an avatar this recently and not yet committed it. */
 const AVATAR_SETTLE_WINDOW_MS = 10 * 60_000;
 
@@ -151,10 +151,10 @@ export type StoredAvatarCheck = "stored" | "missing" | "check_failed";
 export async function checkStoredAvatar(
   userId: string,
   hash: string,
-  opts: { requestId: string; blobStore?: MediaBlobStore },
+  opts: { requestId: string; blobStore?: MediaBlobStore; timeoutMs?: number },
 ): Promise<StoredAvatarCheck> {
   try {
-    const signal = AbortSignal.timeout(AVATAR_CHECK_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(opts.timeoutMs ?? AVATAR_CHECK_TIMEOUT_MS);
     const found = findLastModified(
       opts.blobStore ?? getMediaBlobStore(),
       `avatars/${userId}/`,
@@ -182,6 +182,7 @@ async function deleteAvatarUnlessLive(
   [key, userId, hash]: RegExpExecArray,
   now: Date,
   minAgeMs: number,
+  timeoutMs: number,
 ): Promise<AvatarDelete> {
   const [profile] = await tx
     .select({ avatarHash16: userProfiles.avatarHash16 })
@@ -191,7 +192,7 @@ async function deleteAvatarUnlessLive(
   if (profile?.avatarHash16 === hash) return "live";
 
   // One deadline for all store traffic, which bounds how long the lock is held.
-  const signal = AbortSignal.timeout(AVATAR_DELETE_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(timeoutMs);
   const lastModified = await withDeadline(findLastModified(blobStore, `avatars/${userId}/`, key, signal), signal);
   if (lastModified && now.getTime() - lastModified.getTime() < minAgeMs) return "recent";
 
@@ -212,9 +213,10 @@ function drainAvatarRow(
   row: DueRow,
   avatar: RegExpExecArray,
   now: Date,
+  timeoutMs: number,
 ): Promise<AvatarDelete> {
   return inTransaction(executor, async (tx) => {
-    const outcome = await deleteAvatarUnlessLive(tx, blobStore, avatar, now, AVATAR_SETTLE_WINDOW_MS);
+    const outcome = await deleteAvatarUnlessLive(tx, blobStore, avatar, now, AVATAR_SETTLE_WINDOW_MS, timeoutMs);
     if (outcome === "recent") {
       await tx
         .update(mediaDeletionOutbox)
@@ -233,8 +235,10 @@ export async function drainMediaDeletionOutbox(opts?: {
   now?: Date;
   blobStore?: MediaBlobStore;
   db?: DbExecutor;
+  avatarDeleteTimeoutMs?: number;
 }): Promise<OutboxDrainResult> {
   const executor = opts?.db ?? getDb();
+  const timeoutMs = opts?.avatarDeleteTimeoutMs ?? AVATAR_DELETE_TIMEOUT_MS;
   const clock = () => opts?.now ?? new Date();
 
   const rows = await executor
@@ -257,7 +261,7 @@ export async function drainMediaDeletionOutbox(opts?: {
     try {
       const avatar = AVATAR_KEY_PARTS.exec(row.objectKey);
       if (avatar) {
-        if ((await drainAvatarRow(executor, blobStore, row, avatar, clock())) === "deleted") result.deleted += 1;
+        if ((await drainAvatarRow(executor, blobStore, row, avatar, clock(), timeoutMs)) === "deleted") result.deleted += 1;
       } else {
         await blobStore.delete(row.objectKey);
         await removeRow(executor, row.id);
@@ -415,6 +419,7 @@ export async function reconcileOrphanMediaBlobs(opts?: {
   getReferencedKeys?: () => Promise<Set<string>>;
   signal?: AbortSignal;
   failedKeys?: Set<string>;
+  avatarDeleteTimeoutMs?: number;
 }): Promise<OrphanSweepResult> {
   const result: OrphanSweepResult = {
     scanned: 0,
@@ -435,6 +440,7 @@ export async function reconcileOrphanMediaBlobs(opts?: {
   const blobStore = opts?.blobStore ?? getMediaBlobStore();
   const graceWindowMs = opts?.graceWindowMs ?? ORPHAN_GRACE_WINDOW_MS;
   const now = (opts?.now ?? new Date()).getTime();
+  const avatarDeleteTimeoutMs = opts?.avatarDeleteTimeoutMs ?? AVATAR_DELETE_TIMEOUT_MS;
   const failedKeys = opts?.failedKeys ?? new Set<string>();
   const retries = new Set<string>();
   let consecutiveFailures = 0;
@@ -447,7 +453,7 @@ export async function reconcileOrphanMediaBlobs(opts?: {
       let outcome: AvatarDelete = "deleted";
       if (avatar) {
         outcome = await inTransaction(getDb(), (tx) =>
-          deleteAvatarUnlessLive(tx, blobStore, avatar, new Date(now), graceWindowMs),
+          deleteAvatarUnlessLive(tx, blobStore, avatar, new Date(now), graceWindowMs, avatarDeleteTimeoutMs),
         );
       } else {
         await blobStore.delete(key);

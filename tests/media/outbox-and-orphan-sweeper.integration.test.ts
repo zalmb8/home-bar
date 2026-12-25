@@ -22,6 +22,8 @@ import {
   type MediaBlobStore,
 } from "@/lib/media/blob-store";
 import {
+  AVATAR_CHECK_TIMEOUT_MS,
+  AVATAR_DELETE_TIMEOUT_MS,
   computeNextRetryAt,
   checkStoredAvatar,
   drainMediaDeletionOutbox,
@@ -37,6 +39,10 @@ const { cocktailPhotos, cocktails, mediaDeletionOutbox, userProfiles } = schema;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+/** Stands in for the production store deadlines, so the hung-storage tests do not wait them out. */
+const SHORT_TIMEOUT_MS = 200;
+/** Timers and the wall clock can disagree by a few milliseconds. */
+const TIMER_SLACK_MS = 20;
 
 let database: EphemeralDb;
 let pool: pg.Pool;
@@ -500,7 +506,10 @@ describe("sweep against a revived avatar (#42)", () => {
   it("deletes the avatar of a purged profile", async () => {
     await anotherGuest();
     const key = await blob(avatarKey(randomUUID()), 48 * HOUR);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
     expect(await reconcileOrphanMediaBlobs({ blobStore: store })).toMatchObject({ orphansDeleted: 1 });
+    expect(timeout).toHaveBeenCalledWith(AVATAR_DELETE_TIMEOUT_MS);
+    timeout.mockRestore();
     expect(await exists(key)).toBe(false);
   });
 
@@ -520,12 +529,16 @@ describe("sweep against a revived avatar (#42)", () => {
     });
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const sweep = reconcileOrphanMediaBlobs({ blobStore: hung });
+      expect(AVATAR_DELETE_TIMEOUT_MS).toBe(5_000);
+      const startedAt = Date.now();
+      const sweep = reconcileOrphanMediaBlobs({ blobStore: hung, avatarDeleteTimeoutMs: SHORT_TIMEOUT_MS });
       await deleting;
       await expect(
         pool.query("SELECT id FROM user_profiles WHERE id = $1 FOR UPDATE NOWAIT", [userId]),
       ).rejects.toMatchObject({ code: "55P03" });
       expect(await sweep).toMatchObject({ orphansDeleted: 0, errors: 1 });
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(SHORT_TIMEOUT_MS - TIMER_SLACK_MS);
+      expect(Date.now() - startedAt).toBeLessThan(AVATAR_DELETE_TIMEOUT_MS);
       expect(await exists(key)).toBe(true);
     } finally {
       errors.mockRestore();
@@ -588,7 +601,10 @@ describe("T27 pending keys and live avatars", () => {
   it("deletes the avatar of a purged profile", async () => {
     const key = await blob(avatarKey(randomUUID()), HOUR);
     await enqueue(key);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
     expect(await drainMediaDeletionOutbox({ db, blobStore: store })).toMatchObject({ deleted: 1 });
+    expect(timeout).toHaveBeenCalledWith(AVATAR_DELETE_TIMEOUT_MS);
+    timeout.mockRestore();
     expect(await exists(key)).toBe(false);
   });
 
@@ -610,8 +626,9 @@ describe("T27 pending keys and live avatars", () => {
         }),
     });
 
+    expect(AVATAR_DELETE_TIMEOUT_MS).toBe(5_000);
     const startedAt = Date.now();
-    const drain = drainMediaDeletionOutbox({ db, blobStore: hung });
+    const drain = drainMediaDeletionOutbox({ db, blobStore: hung, avatarDeleteTimeoutMs: SHORT_TIMEOUT_MS });
     await deleting;
     await expect(
       pool.query("SELECT id FROM user_profiles WHERE id = $1 FOR UPDATE NOWAIT", [userId]),
@@ -619,7 +636,8 @@ describe("T27 pending keys and live avatars", () => {
 
     expect(await drain).toMatchObject({ deleted: 0, failed: 1 });
     expect(aborted).toBe(true);
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(4_900);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(SHORT_TIMEOUT_MS - TIMER_SLACK_MS);
+    expect(Date.now() - startedAt).toBeLessThan(AVATAR_DELETE_TIMEOUT_MS);
     expect((await rows())[0]).toMatchObject({ attempts: 1 });
     await expect(setAvatar(userId, "0".repeat(16))).resolves.toBeDefined();
   });
@@ -762,9 +780,12 @@ describe("slow storage: list requests are cancelled at their deadline (#67)", ()
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const userId = randomUUID();
-      await expect(checkStoredAvatar(userId, "0".repeat(16), { requestId: "req-1", blobStore: hung })).resolves.toBe(
-        "check_failed",
-      );
+      expect(AVATAR_CHECK_TIMEOUT_MS).toBe(2_000);
+      const startedAt = Date.now();
+      const opts = { requestId: "req-1", blobStore: hung, timeoutMs: SHORT_TIMEOUT_MS };
+      await expect(checkStoredAvatar(userId, "0".repeat(16), opts)).resolves.toBe("check_failed");
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(SHORT_TIMEOUT_MS - TIMER_SLACK_MS);
+      expect(Date.now() - startedAt).toBeLessThan(AVATAR_CHECK_TIMEOUT_MS);
       expect(seen.signal?.aborted).toBe(true);
       expect(errors.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([
         expect.objectContaining({ event: "media_avatar_check_failed", requestId: "req-1" }),
@@ -778,7 +799,10 @@ describe("slow storage: list requests are cancelled at their deadline (#67)", ()
     const userId = randomUUID();
     const hash = "a".repeat(16);
     const opts = { requestId: "req-2", blobStore: store };
+    const timeout = vi.spyOn(AbortSignal, "timeout");
     await expect(checkStoredAvatar(userId, hash, opts)).resolves.toBe("missing");
+    expect(timeout).toHaveBeenCalledWith(AVATAR_CHECK_TIMEOUT_MS);
+    timeout.mockRestore();
     await blob(avatarKey(userId, hash));
     await expect(checkStoredAvatar(userId, hash, opts)).resolves.toBe("stored");
   });
@@ -787,8 +811,13 @@ describe("slow storage: list requests are cancelled at their deadline (#67)", ()
     const userId = await profile(null);
     await enqueue(avatarKey(userId));
     const { seen, store: hung } = hungList();
-    expect(await drainMediaDeletionOutbox({ db, blobStore: hung })).toMatchObject({ deleted: 0, failed: 1 });
+    expect(AVATAR_DELETE_TIMEOUT_MS).toBe(5_000);
+    const startedAt = Date.now();
+    const drain = drainMediaDeletionOutbox({ db, blobStore: hung, avatarDeleteTimeoutMs: SHORT_TIMEOUT_MS });
+    expect(await drain).toMatchObject({ deleted: 0, failed: 1 });
     expect(seen.signal?.aborted).toBe(true);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(SHORT_TIMEOUT_MS - TIMER_SLACK_MS);
+    expect(Date.now() - startedAt).toBeLessThan(AVATAR_DELETE_TIMEOUT_MS);
   }, 15_000);
 });
 
