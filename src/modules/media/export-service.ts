@@ -14,6 +14,8 @@ import { getCatalogExportProjection } from "@/modules/catalog/projections";
 import { getPromotionExportProjection } from "@/modules/promotion/projections";
 import { getReviewsExportProjection } from "@/modules/reviews/projections";
 
+import { logSafeMediaKey } from "./log-safe-key";
+
 export const EXPORT_SCHEMA_VERSION = "home-bar-export/v1";
 
 const VARIANTS = ["thumb", "detail", "display"] as const;
@@ -384,7 +386,7 @@ export async function createPortableBackupExportStream(options: ExportStreamOpti
   );
 
   const watchdog = setTimeout(() => {
-    console.error(JSON.stringify({ level: "warn", event: "export_stalled", requestId, key: currentKey }));
+    console.error(JSON.stringify({ level: "warn", event: "export_stalled", requestId, key: logSafeMediaKey(currentKey) }));
     settle(new Error("export stalled"));
   }, options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS);
   // A signal that aborted before the listener or controller existed.
@@ -401,7 +403,7 @@ export async function createPortableBackupExportStream(options: ExportStreamOpti
         level: "error",
         event: "export_stream_failed",
         requestId,
-        key: currentKey,
+        key: logSafeMediaKey(currentKey),
         error: failure.name,
         code: typeof code === "string" ? code : null,
       }),

@@ -15,6 +15,7 @@ import {
   isBlockedIpAddress,
   validateGoogleAvatarUrl,
 } from "@/modules/media/avatar-ingest";
+import { logSafeMediaKey } from "@/modules/media/log-safe-key";
 import { getActiveSharpSlotCount, QUEUE_TIMEOUT_MS, withSharpSlot } from "@/modules/media/semaphore";
 import { progressiveJpeg, withDecoys, withScans } from "./jpeg-fixtures";
 
@@ -264,7 +265,8 @@ describe("URL rejections (T10)", () => {
       },
     });
     await ingestGoogleAvatar(USER, `${URL_OK}?token=hunter2`, opts);
-    expect(logged()).toBe(`[media] avatar ingest failed requestId=req_1 userId=${USER} reason=fetch_failed`);
+    expect(logged()).toBe("[media] avatar ingest failed requestId=req_1 reason=fetch_failed");
+    expect(logged()).not.toContain(USER);
   });
 });
 
@@ -637,5 +639,33 @@ describe("default HTTPS transport", () => {
     await vi.advanceTimersByTimeAsync(2000);
     await expect(result).resolves.toEqual(NONE);
     expect(logged()).toContain("reason=total_timeout");
+  });
+});
+
+const PHOTO = `cocktails/${USER}/${USER}/thumb.webp`;
+
+describe("logSafeMediaKey (#190)", () => {
+  it("keeps cocktail photo keys and null", () => {
+    expect(logSafeMediaKey(PHOTO)).toBe(PHOTO);
+    expect(logSafeMediaKey(null)).toBeNull();
+  });
+
+  it("redacts an undefined key instead of throwing", () => {
+    expect(logSafeMediaKey(undefined as never)).toBe("[redacted]");
+  });
+
+  it("redacts the user ID from an avatar key", () => {
+    expect(logSafeMediaKey(`avatars/${USER}/0123456789abcdef.webp`)).toBe("avatars/[redacted]/0123456789abcdef.webp");
+  });
+
+  it.each([`avatars/${USER}`, `avatars/${USER}.webp`, `avatars/x/${USER}.webp`, `avatars/${USER}/${USER}`])(
+    "drops everything after the prefix of a malformed avatar key %j",
+    (key) => {
+      expect(logSafeMediaKey(key)).toBe("avatars/[redacted]");
+    },
+  );
+
+  it.each([USER, `other/${USER}`, `cocktails/${USER}`])("redacts an unrecognised key %j entirely", (key) => {
+    expect(logSafeMediaKey(key)).toBe("[redacted]");
   });
 });

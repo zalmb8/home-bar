@@ -396,7 +396,7 @@ export async function ingestGoogleAvatar(
             ? "image_processing_timeout"
             : `${stage}_failed`;
     console.warn(
-      `[media] avatar ingest failed requestId=${logSafe(opts.requestId)} userId=${logSafe(userId)} reason=${reason}`,
+      `[media] avatar ingest failed requestId=${logSafe(opts.requestId)} reason=${reason}`,
     );
     return { avatarHash16: null };
   }
