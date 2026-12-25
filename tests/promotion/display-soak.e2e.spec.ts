@@ -1,10 +1,12 @@
 // VER-006 T22 (STR-033): the 8-hour-equivalent display soak and the opt-in real-time soak.
 import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 
-import { expect, test, type Page, type Route } from "../support/e2e-test";
+import { expect, test as base, type Page, type Route } from "../support/e2e-test";
 import sharp from "sharp";
 import { v7 as uuidv7 } from "uuid";
 
+import { EXTERNAL_SERVER } from "../support/server";
 import { closeSeedDb, ORIGIN } from "../support/sessions";
 import {
   coHost,
@@ -20,9 +22,58 @@ import {
   storedData,
 } from "./support/display-helpers";
 
-test.skip(({ viewport }) => viewport?.width !== 1920, "1080p suite: runs under display-soak");
-
 const HEAP_LIMIT = 25 * 1024 * 1024;
+const HEALTH_POLL_MS = 5_000;
+
+/** Why the server is not healthy right now, or null if it is. */
+async function healthFailure(): Promise<string | null> {
+  try {
+    const response = await fetch(`${ORIGIN}/api/health`, { signal: AbortSignal.timeout(10_000) });
+    const text = await response.text();
+    if (response.status === 200) return null;
+    // A server Playwright starts may run on a machine with no HEIC decoder (SKIP_STARTUP_CHECKS), and
+    // then reports 503 for that alone. A server started separately has to answer 200.
+    if (!EXTERNAL_SERVER && response.status === 503) {
+      const { checks } = JSON.parse(text) as { checks: { postgres: string } };
+      if (checks.postgres === "ok") return null;
+    }
+    return `answered ${response.status}: ${text}`;
+  } catch (error) {
+    const cause = error instanceof Error && error.cause ? ` (${String(error.cause)})` : "";
+    return `failed: ${String(error)}${cause}`;
+  }
+}
+
+/**
+ * Polls the server from before a test until after it. Promotion Mode keeps showing cached slides while
+ * the server is down or restarting, so nothing the browser shows can prove that it stayed up.
+ */
+const test = base.extend<{ serverHealth: { assertHealthy: () => void } }>({
+  serverHealth: async ({}, provide) => {
+    const failures: string[] = [];
+    const check = async () => {
+      const failure = await healthFailure();
+      if (failure) failures.push(`${new Date().toISOString()} GET /api/health ${failure}`);
+    };
+    const assertHealthy = () => expect(failures, "the server did not stay healthy").toEqual([]);
+    await check();
+    assertHealthy();
+    const stop = new AbortController();
+    const polling = (async () => {
+      while (!stop.signal.aborted) {
+        await sleep(HEALTH_POLL_MS, undefined, { signal: stop.signal }).then(check, () => {});
+      }
+    })();
+    // Runs even when the test has already failed, so an outage is reported beside that failure.
+    await provide({ assertHealthy });
+    stop.abort();
+    await polling;
+    await check();
+    assertHealthy();
+  },
+});
+
+test.skip(({ viewport }) => viewport?.width !== 1920, "1080p suite: runs under display-soak");
 
 test.beforeEach(resetPromotionState);
 test.afterAll(async () => {
@@ -132,6 +183,7 @@ test.describe("T22", () => {
     browser,
     context,
     page,
+    serverHealth,
   }) => {
     test.setTimeout(45 * 60_000);
     const library = await buildLibrary();
@@ -281,6 +333,7 @@ test.describe("T22", () => {
       );
       previous = (await sample()).name;
       transitions += 1;
+      serverHealth.assertHealthy();
     }
 
     const heapDelta = (await readHeap()) - baselineHeap;
@@ -342,7 +395,7 @@ test.describe("T22", () => {
 const realtimeMinutes = Number(process.env.SOAK_REALTIME_MINUTES ?? 0);
 
 if (realtimeMinutes > 0) {
-  test("real-time soak against the real routes", async ({ browser, context, page }) => {
+  test("real-time soak against the real routes", async ({ browser, context, page, serverHealth }) => {
     test.setTimeout((realtimeMinutes + 5) * 60_000);
     for (const [index, name] of ["Alpha Fizz", "Bravo Smash", "Charlie Flip"].entries()) {
       const cocktail = await seedCocktail(name, { hue: index * 110 });
@@ -374,6 +427,8 @@ if (realtimeMinutes > 0) {
     let expiredQrs = 0;
     let heapDelta = 0;
     while (Date.now() < end) {
+      // First, so an outage is reported as one rather than as whatever it breaks on screen.
+      serverHealth.assertHealthy();
       await expect(slideName(page)).not.toHaveText(previous!, { timeout: 25_000 });
       previous = await slideName(page).textContent();
       await page.waitForTimeout(1_000);
