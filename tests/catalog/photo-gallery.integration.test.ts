@@ -28,7 +28,9 @@ import { resetRateLimitStateForTest } from "@/modules/access/rate-limit";
 import {
   getInFlightUploadCount,
   handleUploadPhoto,
+  getInFlightUploadActorCount,
   MAX_IN_FLIGHT_UPLOADS,
+  MAX_IN_FLIGHT_UPLOADS_PER_ACTOR,
   MAX_UPLOAD_BODY_BYTES,
   type PhotoServiceDeps,
   UPLOAD_IDLE_TIMEOUT_MS,
@@ -517,28 +519,94 @@ describe("upload input, idempotency and backpressure", () => {
     }
   });
 
-  it("refuses uploads past the in-flight cap with 503", async () => {
-    const id = await addCocktail();
+  /** Holds every upload that reaches the pipeline until `release` is called. */
+  function heldUploads() {
     const release = gate();
-    let entered = 0;
+    const state = { entered: 0 };
     const deps: Partial<PhotoServiceDeps> = {
       processAndUploadCocktailPhoto: async (...args) => {
-        entered += 1;
+        state.entered += 1;
         await release.opened;
         return processAndUploadCocktailPhoto(...args);
       },
     };
-    const held = Array.from({ length: MAX_IN_FLIGHT_UPLOADS }, () => upload(id, {}, { deps }));
-    await vi.waitFor(() => expect(entered).toBe(MAX_IN_FLIGHT_UPLOADS));
-    const res = await upload(id);
-    expect([res.status, res.headers.get("retry-after"), res.body.error.details.reason]).toEqual([
-      503,
-      "5",
-      "photo_upload_busy",
-    ]);
-    release.open();
-    await Promise.all(held);
-    expect(getInFlightUploadCount()).toBe(0);
+    return { state, deps, release: release.open };
+  }
+
+  /** An upload whose body records whether anything read it. */
+  async function unreadUpload(cocktailId: string, caller: Caller) {
+    const headers = headersFor(caller);
+    headers.set("content-type", "multipart/form-data; boundary=x");
+    let pulled = false;
+    const body = new ReadableStream<Uint8Array>(
+      { pull: (controller) => ((pulled = true), controller.close()) },
+      { highWaterMark: 0 },
+    );
+    const init = { method: "POST", headers, body, duplex: "half" };
+    const request = new Request(photosUrl(cocktailId), init as RequestInit);
+    const res = await reply(await handleUploadPhoto(request, { cocktailId }));
+    return { res, pulled };
+  }
+
+  const busy = (res: Awaited<ReturnType<typeof reply>>) => [
+    res.status,
+    res.headers.get("retry-after"),
+    res.body.error?.details.reason,
+  ];
+  const BUSY = [503, "5", "photo_upload_busy"];
+
+  it("caps one actor's uploads without blocking another actor, then caps everyone", async () => {
+    expect([MAX_IN_FLIGHT_UPLOADS_PER_ACTOR, MAX_IN_FLIGHT_UPLOADS]).toEqual([2, 4]);
+    const id = await addCocktail();
+    const first = { authorization: await bearer("write") };
+    const second = {};
+    const third = { authorization: await bearer("write") };
+    const { state, deps, release } = heldUploads();
+    const held: ReturnType<typeof upload>[] = [];
+    const hold = async (caller: Caller) => {
+      held.push(upload(id, {}, { ...caller, deps }));
+      await vi.waitFor(() => expect(state.entered).toBe(held.length));
+    };
+    try {
+      await hold(first);
+      await hold(first);
+      const refused = await unreadUpload(id, first);
+      expect(busy(refused.res)).toEqual(BUSY);
+      expect(refused.pulled).toBe(false);
+
+      await hold(second);
+      await hold(second);
+      // The fifth comes from an actor holding nothing, so only the global cap can refuse it.
+      const full = await unreadUpload(id, third);
+      expect(busy(full.res)).toEqual(BUSY);
+      expect(full.pulled).toBe(false);
+      expect([getInFlightUploadCount(), getInFlightUploadActorCount()]).toEqual([4, 2]);
+    } finally {
+      release();
+      await Promise.all(held);
+    }
+    expect((await Promise.all(held)).map((res) => res.status)).toEqual([201, 201, 201, 201]);
+    expect([getInFlightUploadCount(), getInFlightUploadActorCount()]).toEqual([0, 0]);
+  });
+
+  it("frees an actor's slots after success and failure", async () => {
+    const id = await addCocktail();
+    const failing: Partial<PhotoServiceDeps> = {
+      processAndUploadCocktailPhoto: async () => {
+        throw new Error("pipeline down");
+      },
+    };
+    const invalidFile = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // Each round is more uploads than one actor may hold, so a leaked slot would answer 503.
+    for (let round = 0; round <= MAX_IN_FLIGHT_UPLOADS_PER_ACTOR; round += 1) {
+      resetRateLimitStateForTest();
+      expect((await upload(id, {}, { deps: failing })).status).toBe(500);
+      expect((await upload(id, {}, { file: invalidFile })).status).toBe(415);
+      expect((await upload(id, { isHero: "yes" })).status).toBe(422);
+      expect((await upload(id)).status).toBe(201);
+    }
+    expect([getInFlightUploadCount(), getInFlightUploadActorCount()]).toEqual([0, 0]);
   });
 
   it("replays by Idempotency-Key and rejects a changed payload", async () => {
@@ -657,7 +725,9 @@ describe("T23 gallery cap", () => {
         return processAndUploadCocktailPhoto(...args);
       },
     };
-    const results = await Promise.all([1, 2, 3].map(() => upload(id, {}, { deps })));
+    // One actor may hold only two upload slots, so the third comes from another.
+    const callers = [{}, {}, { authorization: await bearer("write") }];
+    const results = await Promise.all(callers.map((caller) => upload(id, {}, { ...caller, deps })));
     expect(results.map((res) => res.status).sort()).toEqual([201, 422, 422]);
     expect(await rows(id)).toHaveLength(20);
     expect(await blobKeys()).toHaveLength(60);
