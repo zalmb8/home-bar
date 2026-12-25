@@ -30,17 +30,18 @@ src/
 │   ├── media/                       # Export backup client
 │   ├── promotion/                   # Display pairing screen & slideshow shell, promotion settings
 │   └── reviews/                     # Cocktail review section & form, moderation dashboard
-├── db/schema/                       # Drizzle schemas for all modules
+├── db/                              # DB pool (index.ts) and Drizzle schemas (schema/)
 ├── modules/
 │   ├── access/                      # HKDF crypto, OIDC, auth middleware, rate limits,
 │   │                                # idempotency, pairing, API tokens, guest purge, OpenAPI
-│   ├── media/                       # Blob store adapters (local/R2), Sharp+libheif photo pipeline,
+│   ├── media/                       # Sharp+libheif photo pipeline,
 │   │                                # SSRF-safe Google avatar ingest, transactional deletion outbox
 │   ├── catalog/                     # Catalog & inventory services, makeable & brand search projections
 │   ├── reviews/                     # Review & retained moderation hide services and projections
 │   └── promotion/                   # Promotion deck service & projections, display offline store
 │                                    # and polling client, OpenAPI
-├── lib/                             # Env validation, DB pool, error envelopes, headers, OpenAPI manifest
+├── lib/                             # Env validation, error envelopes, headers, OpenAPI manifest,
+│                                    # blob store adapters (local/R2)
 └── instrumentation.ts               # Fail-fast startup checks, bootstrap, background sweepers
 drizzle/                             # Sequential SQL migrations managed by drizzle-kit
 scripts/                             # Emergency revocation CLI, migration runner, raw backup script
