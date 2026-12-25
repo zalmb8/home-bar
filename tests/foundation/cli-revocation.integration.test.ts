@@ -11,7 +11,7 @@ const T0 = "2026-01-02T03:04:05.000Z";
 const hash = (value: string) => createHash("sha256").update(value).digest();
 
 let database: EphemeralDb;
-let client: pg.Client;
+let client: pg.Pool;
 const userId = randomUUID();
 
 /** Only PATH, HOME and DATABASE_URL: an emergency revocation must not need the app's other secrets. */
@@ -21,8 +21,9 @@ function homebar(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     execFile(
-      "node_modules/.bin/tsx",
-      ["scripts/homebar-cli.ts", ...args],
+      // Node's own type stripping: the current source, without tsx's startup cost.
+      process.execPath,
+      ["--experimental-strip-types", "--disable-warning=ExperimentalWarning", "scripts/homebar-cli.ts", ...args],
       {
         env: { PATH: process.env.PATH, HOME: process.env.HOME, DATABASE_URL: databaseUrl } as unknown as NodeJS.ProcessEnv,
         timeout: 20_000,
@@ -36,8 +37,8 @@ function homebar(
 
 beforeAll(async () => {
   database = await createMigratedDb("ver001_cli");
-  client = new pg.Client({ connectionString: database.url });
-  await client.connect();
+  // A pool, because the concurrent cases below query at the same time.
+  client = new pg.Pool({ connectionString: database.url });
   await client.query(
     "INSERT INTO user_profiles (id, google_sub, display_name, verified_email) VALUES ($1, 'sub-1', 'Co-Host', 'cohost@example.com')",
     [userId],
@@ -120,14 +121,17 @@ describe("T15: auth revoke-all-api-tokens", () => {
     expect((kept.rows[0].revoked_at as Date).toISOString()).toBe(T0);
   });
 
-  it("exits 1 without echoing the connection string when the database is unreachable", async () => {
+  // The cases below write nothing, so they run together. They stay after the revocation test
+  // above: its inserts would change the token counts they compare.
+  it.concurrent("exits 1 without echoing the connection string when the database is unreachable", async () => {
     const run = await homebar(["auth", "revoke-all-api-tokens", "--json"], "postgresql://u:cli-pw-sentinel@127.0.0.1:1/x");
     expect(run.code).toBe(1);
+    expect(run.stderr).toContain("database operation failed");
     expect(run.stdout + run.stderr).not.toContain("cli-pw-sentinel");
     expect(run.stdout + run.stderr).not.toMatch(/postgres(ql)?:\/\//);
   });
 
-  it.each(["create-token", "mint-token", "bootstrap-token"])("exits 2 for %s without minting", async (subcommand) => {
+  it.concurrent.each(["create-token", "mint-token", "bootstrap-token"])("exits 2 for %s without minting", async (subcommand) => {
     const count = () => client.query("SELECT count(*)::int AS n FROM api_tokens");
     const before = (await count()).rows[0].n;
     const run = await homebar(["auth", subcommand]);
