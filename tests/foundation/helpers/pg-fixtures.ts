@@ -69,8 +69,13 @@ export async function createMigratedDb(prefix: string): Promise<EphemeralDb> {
     return db;
   }
 
+  return cloneDatabase(template, `${prefix}_${randomBytes(6).toString("hex")}`);
+}
+
+/** A new database `name` copied from `template`, which must have no open connections. */
+export async function cloneDatabase(template: string, name: string): Promise<EphemeralDb> {
   assertDatabaseName(template);
-  const name = assertDatabaseName(`${prefix}_${randomBytes(6).toString("hex")}`);
+  assertDatabaseName(name);
   const client = adminClient();
   await client.connect();
   try {

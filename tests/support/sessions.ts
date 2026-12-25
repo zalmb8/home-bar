@@ -16,7 +16,7 @@ import { ORIGIN } from "./server";
 
 export { ORIGIN };
 
-// The same fixed values playwright.config.ts gives the server, for the variables it does not require.
+// The same fixed values server-env.ts gives the server, for the variables it does not require.
 Object.assign(process.env, {
   APP_ENV: "test",
   APP_ORIGIN: ORIGIN,
@@ -31,7 +31,7 @@ const DAY_MS = 86_400_000;
 let pool: pg.Pool | undefined;
 
 /** These helpers delete and overwrite rows, so they refuse any database not named as a test database. */
-function disposableDatabaseUrl(): string {
+export function disposableDatabaseUrl(): string {
   const url = process.env.TEST_DATABASE_URL ?? "";
   if (!URL.canParse(url) || !new URL(url).pathname.endsWith("_test")) {
     throw new Error("TEST_DATABASE_URL must name a disposable database ending in _test");

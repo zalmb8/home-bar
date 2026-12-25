@@ -1,5 +1,5 @@
 // VER-001 T6: robots.txt and the 360px root shell.
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../support/e2e-test";
 import { v7 as uuidv7 } from "uuid";
 
 import { closeSeedDb, ORIGIN, query } from "../support/sessions";

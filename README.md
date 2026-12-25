@@ -136,14 +136,14 @@ DATABASE_URL="postgresql://homebar:homebar@127.0.0.1:5433/homebar_test" npm run 
 ```
 
 ### Playwright End-to-End Tests
-Playwright starts the standalone server, building it first if the build is out of date, against a `_test`-suffixed PostgreSQL database (refusing non-`_test` databases as a safety guard):
+Playwright builds the standalone server if the build is out of date, then runs test files in parallel. Each worker gets its own server, media directory, server log and database, cloned from a template migrated once per run and dropped afterwards. `TEST_DATABASE_URL` must name a `_test`-suffixed PostgreSQL database (non-`_test` databases are refused as a safety guard), on a server where that user can create databases:
 ```bash
 docker compose up -d --wait postgres_test
 
 export TEST_DATABASE_URL="postgresql://homebar:homebar@127.0.0.1:5433/homebar_test"
 export APP_SIGNING_SECRET="0000000000000000000000000000000000000000000000000000000000000001"
 export COHOST_ALLOWLIST="cohost@example.com"
-export LOCAL_MEDIA_DIR="$(mktemp -d)"
+export LOCAL_MEDIA_DIR="$(mktemp -d)"  # used with E2E_BASE_URL; otherwise each worker makes its own
 
 # Mobile 360x800 access UI suite
 npx playwright test tests/access/access-ui.e2e.spec.ts --project=mobile-360
@@ -163,11 +163,12 @@ These optional variables change which server the tests use:
 
 | Variable | Effect |
 | :--- | :--- |
-| `E2E_PORT` | Port of the server Playwright starts (default `3000`). To run worktrees at once, give each its own port, its own existing `_test` database in `TEST_DATABASE_URL` and its own `LOCAL_MEDIA_DIR`; runs that share a database delete each other's rows. |
+| `E2E_WORKERS` | Number of parallel workers, each with its own server and database (default `3`, or `2` when `CI` is set). Always `1` with `E2E_BASE_URL`. |
+| `E2E_PORT` | Port of the first server Playwright starts (default `3000`); workers use `E2E_PORT` to `E2E_PORT + E2E_WORKERS - 1`, which must all be free. To run worktrees at once, give each its own range. |
 | `E2E_FORCE_BUILD` | Set to `1` to build even when the build looks current. A build is reused until a file in `src/`, `public/`, `scripts/`, `drizzle/`, a build config file or a `.env` file (`.env`, `.env.local`, `.env.production`, `.env.production.local`) is changed, added or removed, or a `NEXT_PUBLIC_*` variable differs. |
 | `E2E_SKIP_BUILD` | Set to `1` to serve the existing build without checking its age; the run fails if there is none. `E2E_FORCE_BUILD=1` wins over it. |
 | `E2E_BASE_URL` | Test a server that is already running at this address, and start none. |
-| `E2E_SERVER_LOG` | File holding the server's output, which the access UI leak scan reads. Set it for an `E2E_BASE_URL` server, or those tests fail. For a server Playwright starts, leave it unset to use a temporary file that is removed afterwards; a file you name is overwritten and kept. |
+| `E2E_SERVER_LOG` | File holding the server's output, which the access UI leak scan reads. Set it for an `E2E_BASE_URL` server, or those tests fail. For servers Playwright starts, leave it unset to use temporary files that are removed afterwards. A file you name is overwritten and kept; with more than one worker, each writes its own file, named with `.w0`, `.w1` and so on appended. |
 
 ```bash
 E2E_PORT=3100 npm run test:e2e

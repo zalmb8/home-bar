@@ -1,7 +1,7 @@
 // VER-002 T25-T26: the gate and the Co-Host admin screens at 360x800.
 import { readFileSync } from "node:fs";
 
-import { expect, test as base, type APIResponse, type Page, type Request, type Response } from "@playwright/test";
+import { expect, test as base, type APIResponse, type Page, type Request, type Response } from "../support/e2e-test";
 import { v7 as uuidv7 } from "uuid";
 
 import {

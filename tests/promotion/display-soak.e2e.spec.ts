@@ -1,7 +1,7 @@
 // VER-006 T22 (STR-033): the 8-hour-equivalent display soak and the opt-in real-time soak.
 import { randomBytes } from "node:crypto";
 
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page, type Route } from "../support/e2e-test";
 import sharp from "sharp";
 import { v7 as uuidv7 } from "uuid";
 

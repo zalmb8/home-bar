@@ -1,5 +1,5 @@
 // VER-005 T22-T24 at 360x800: the Cocktail Review section and the Co-Host Moderation Dashboard (STR-029).
-import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type Browser, type BrowserContext, type Page } from "../support/e2e-test";
 import { v7 as uuidv7 } from "uuid";
 
 import {
