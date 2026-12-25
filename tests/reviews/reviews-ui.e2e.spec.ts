@@ -175,6 +175,7 @@ test("T22 anonymous Guest Pass sees ratings, escaped cards, initials and the sig
 });
 
 test("T22 sorts and loads more from the rows already shown", async ({ context, page }) => {
+  const problems = watch(page);
   const cocktailId = await seedCocktail("Negroni");
   for (let index = 0; index < 52; index++) {
     const author = await seedProfile(`Guest ${index}`, `g${index}@example.com`);
@@ -195,6 +196,8 @@ test("T22 sorts and loads more from the rows already shown", async ({ context, p
   await sorted;
   await expect(cards).toHaveCount(50);
   await expect(cards.first()).toContainText("1.0 ★");
+  await assertNoLeaks(page);
+  expect(problems).toEqual([]);
 });
 
 test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", async ({ context, page }) => {
@@ -256,6 +259,8 @@ test("T23 form failures keep input, then fall back to sign-in, unavailable or th
   context,
   page,
 }) => {
+  // Provoked in turn: the stubbed validation error, the deleted Cocktail, then the ended sessions.
+  const problems = watch(page, [422, 404, 401]);
   const cocktailId = await seedCocktail("Negroni");
   await unlockedGuest(context);
   await page.goto(`/cocktails/${cocktailId}`);
@@ -291,6 +296,7 @@ test("T23 form failures keep input, then fall back to sign-in, unavailable or th
   await expect(page.getByText("Still readable")).toBeVisible();
   await expect(page.getByRole("link", { name: "Sign in with Google to rate & review" })).toBeVisible();
   await assertLayout(page);
+  await assertNoLeaks(page);
 
   await context.clearCookies();
   await unlockedGuest(context);
@@ -299,9 +305,12 @@ test("T23 form failures keep input, then fall back to sign-in, unavailable or th
   await context.clearCookies();
   await page.getByRole("button", { name: "Submit Review" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/gate`);
+  await assertNoLeaks(page);
+  expect(problems).toEqual([]);
 });
 
 test("T24 non-Co-Hosts see no moderation data", async ({ context, page }) => {
+  const problems = watch(page);
   const cocktailId = await seedCocktail("Negroni");
   const author = await seedProfile("Alex Rivera", EMAIL);
   await seedReview(cocktailId, author, 8, "Private queue text");
@@ -316,6 +325,7 @@ test("T24 non-Co-Hosts see no moderation data", async ({ context, page }) => {
   await refused("/gate");
   await page.goto("/admin/moderation");
   await expect(page).toHaveURL(`${ORIGIN}/gate`);
+  await assertNoLeaks(page);
 
   await unlockedGuest(context);
   await refused("/");
@@ -323,6 +333,8 @@ test("T24 non-Co-Hosts see no moderation data", async ({ context, page }) => {
   expect(await response!.text()).not.toContain("Private queue text");
   await expect(page).toHaveURL(`${ORIGIN}/`);
   await expect(page.getByRole("navigation", { name: "Co-Host" })).toHaveCount(0);
+  await assertNoLeaks(page);
+  expect(problems).toEqual([]);
 });
 
 test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes guest data", async ({
