@@ -166,12 +166,14 @@ const ERRORS = {
   415: "UNSUPPORTED_MEDIA_TYPE: the body is not JSON.",
   422: "VALIDATION_ERROR, with the offending fields in details.fields.",
   429: "RATE_LIMITED: more than the API Token mutation quota. Includes Retry-After.",
+  500: "INTERNAL_ERROR: an unexpected server failure.",
   503: "SERVICE_UNAVAILABLE: a dependency is temporarily unavailable. Retryable.",
+  504: "GATEWAY_TIMEOUT. Retryable.",
 } as const;
 
 type Status = keyof typeof ERRORS;
 
-const COMMON: Status[] = [400, 401, 403, 422, 429, 503];
+const COMMON: Status[] = [400, 401, 403, 422, 429, 500, 503, 504];
 const WITH_BODY: Status[] = [...COMMON, 413, 415];
 
 interface WriteRoute {

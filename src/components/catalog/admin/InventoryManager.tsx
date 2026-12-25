@@ -494,7 +494,7 @@ function IngredientCard(props: CardProps) {
             apply((current) =>
               withBottles(
                 current,
-                [...(current.bottles ?? []), bottle].sort((a, b) => a.brandName.localeCompare(b.brandName)),
+                [...(current.bottles ?? []), bottle].sort((a, b) => a.brandName.localeCompare(b.brandName, "en") || a.id.localeCompare(b.id)),
               ),
             );
             toast(affected(affectedMakeableCocktailCount));

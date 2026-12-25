@@ -24,7 +24,8 @@ const titos = bottle("b-titos", "vodka", "Tito's", false);
 const london = bottle("b-london", "gin", "Beefeater London Dry", true);
 const beef24 = bottle("b-24", "gin", "Beefeater 24", false);
 const empress = bottle("b-empress", "gin", "Empress 1908", true);
-const shelf = [titos, beef24, empress, goose, london];
+// In the order the read service selects them: inStock DESC, brandName ASC.
+const shelf = [london, empress, goose, beef24, titos];
 
 const item = (ingredientId: string, pinnedBottleId: string | null = null) => ({ ingredientId, pinnedBottleId });
 
@@ -39,14 +40,29 @@ const RECIPES = {
 type Name = keyof typeof RECIPES;
 const UNMAKEABLE = new Set<Name>(["Tito's Mule"]);
 
-type Query = { brand?: string; bottleId?: string; q?: string };
+type Query = { brand?: string | null; bottleId?: string; q?: string | null };
+
+/** Stands in for PostgreSQL's ILIKE, which the integration suite covers. */
+function matchedBottles(
+  items: ReturnType<typeof item>[],
+  bottles: typeof shelf,
+  query: Query & { makeableOnly: boolean },
+) {
+  const has = (name: string, term: string) => name.toLowerCase().includes(term.toLowerCase());
+  const candidates = bottles.map((entry) => ({
+    ...entry,
+    brandMatches: query.brand ? has(entry.brandName, query.brand) : true,
+    textMatches: query.q ? has(entry.brandName, query.q) : false,
+  }));
+  return computeMatchedBottles(items, candidates, query);
+}
 
 /** The list view as a caller composes it, for bottle-only queries. */
 function search(query: Query, makeableOnly: boolean): Record<string, string[]> {
   const result: Record<string, string[]> = {};
   for (const name of Object.keys(RECIPES) as Name[]) {
     if (makeableOnly && UNMAKEABLE.has(name)) continue;
-    const matched = computeMatchedBottles(RECIPES[name], shelf, { ...query, makeableOnly });
+    const matched = matchedBottles(RECIPES[name], shelf, { ...query, makeableOnly });
     if (matched.length > 0) result[name] = matched.map((entry) => entry.brandName);
   }
   return result;
@@ -163,30 +179,17 @@ describe("T7: multi-bottle substring and per-item exclusion", () => {
   });
 
   it("flags only the pinned bottle as isPinned", () => {
-    const matched = computeMatchedBottles(RECIPES["Split Gin Fizz"], shelf, { q: "e", makeableOnly: true });
+    const matched = matchedBottles(RECIPES["Split Gin Fizz"], shelf, { q: "e", makeableOnly: true });
     expect(matched.map((entry) => [entry.brandName, entry.isPinned])).toEqual([
       ["Beefeater London Dry", false],
       ["Empress 1908", true],
     ]);
   });
 
-  it("sorts by inStock, then brandName, then id", () => {
-    const tied = [
-      bottle("z", "gin", "Alpha", false),
-      bottle("y", "gin", "Zulu", true),
-      bottle("b", "gin", "Mike", true),
-      bottle("a", "gin", "Mike", true),
-    ];
-    const matched = computeMatchedBottles([item("gin")], tied, { brand: "i", makeableOnly: false });
-    expect(matched.map((entry) => entry.id)).toEqual(["a", "b"]);
-    const all = computeMatchedBottles([item("gin")], [...tied, ...tied], { brand: "a", makeableOnly: false });
-    expect(all.map((entry) => entry.id)).toEqual(["z"]);
-    const ordered = computeMatchedBottles(
-      [item("gin")],
-      [tied[0]!, tied[1]!, tied[2]!, tied[3]!].map((entry) => ({ ...entry, brandName: `x ${entry.brandName}` })),
-      { brand: "x", makeableOnly: false },
-    );
-    expect(ordered.map((entry) => entry.id)).toEqual(["a", "b", "y", "z"]);
+  it("keeps the order the bottles arrived in, listing each once", () => {
+    const tied = [bottle("b", "gin", "Mike", true), bottle("a", "gin", "Mike", true), bottle("z", "gin", "Alpha", false)];
+    const matched = matchedBottles([item("gin")], [...tied, ...tied], { brand: "i", makeableOnly: false });
+    expect(matched.map((entry) => entry.id)).toEqual(["b", "a"]);
   });
 });
 
@@ -198,15 +201,15 @@ describe("T8: q with brand, wildcards and blanks", () => {
 
   it("unions q bottle matches into the brand set", () => {
     const query = { q: "Tito's", brand: "Grey Goose", makeableOnly: false };
-    const matched = computeMatchedBottles(RECIPES["Vodka Martini"], shelf, query);
+    const matched = matchedBottles(RECIPES["Vodka Martini"], shelf, query);
     expect(matched.map((entry) => entry.brandName)).toEqual(["Grey Goose", "Tito's"]);
-    const makeable = computeMatchedBottles(RECIPES["Vodka Martini"], shelf, { ...query, makeableOnly: true });
+    const makeable = matchedBottles(RECIPES["Vodka Martini"], shelf, { ...query, makeableOnly: true });
     expect(makeable.map((entry) => entry.brandName)).toEqual(["Grey Goose"]);
   });
 
   it("returns nothing when no bottle query applies", () => {
     for (const query of [{}, { q: "stirred" }, { brand: "", q: null }]) {
-      expect(computeMatchedBottles(RECIPES.Negroni, shelf, { ...query, makeableOnly: false })).toEqual([]);
+      expect(matchedBottles(RECIPES.Negroni, shelf, { ...query, makeableOnly: false })).toEqual([]);
     }
   });
 
@@ -221,7 +224,7 @@ describe("T8: q with brand, wildcards and blanks", () => {
 
 describe("T9: bottleId", () => {
   const pinned = (name: Name, bottleId: string, makeableOnly: boolean) =>
-    computeMatchedBottles(RECIPES[name], shelf, { bottleId, makeableOnly }).map((entry) => entry.isPinned);
+    matchedBottles(RECIPES[name], shelf, { bottleId, makeableOnly }).map((entry) => entry.isPinned);
 
   it("applies the same per-item and stock rules as brand", () => {
     for (const makeableOnly of [true, false]) {

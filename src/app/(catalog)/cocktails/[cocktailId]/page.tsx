@@ -70,7 +70,7 @@ export default async function CocktailDetailPage({
   const { cocktailId } = await params;
   // A malformed id is null too, so a stale QR code never dead-ends.
   const cocktail = await readCatalog(auth.requestId, () =>
-    getCocktailDetail(cocktailId, { includeTotalReviewCount: false }),
+    getCocktailDetail(cocktailId, { includeTotalReviewCount: false, requestId: auth.requestId }),
   );
   if (!cocktail) redirect("/?notice=cocktail_unavailable");
   const reviewsPage = await readCatalog(auth.requestId, () =>
