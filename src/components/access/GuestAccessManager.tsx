@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 
+import { HOUSE_CODE_LENGTH } from "@/modules/access/house-code";
 import { describeFailure, mayHaveApplied } from "./api";
 import {
   buttonPrimary,
@@ -17,7 +18,7 @@ import {
   useHydrated,
 } from "./ui";
 
-const CODE_HINT = "Leave blank to auto-generate, or enter 6–64 characters";
+const CODE_HINT = `Leave blank to auto-generate, or enter ${HOUSE_CODE_LENGTH.min}–${HOUSE_CODE_LENGTH.max} characters`;
 const TTL_PRESETS = [
   ["1h", 3600],
   ["6h", 21_600],
@@ -51,7 +52,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
   const [rotated, setRotated] = useState(false);
   // Counted as the server counts it: trimmed, normalized and upper-cased code points.
   const length = Array.from(custom.trim().normalize("NFC").toUpperCase()).length;
-  const customInvalid = custom !== "" && (length < 6 || length > 64);
+  const customInvalid = custom !== "" && (length < HOUSE_CODE_LENGTH.min || length > HOUSE_CODE_LENGTH.max);
 
   const [preset, setPreset] = useState<number | "custom">(86_400);
   const [hours, setHours] = useState("48");
@@ -162,6 +163,9 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
           />
         </label>
         <p className={customInvalid ? errorClass : "text-sm text-neutral-400"}>{CODE_HINT}</p>
+        <p className="text-sm text-neutral-400">
+          Avoid codes that are easy to guess, such as a cocktail name and a year.
+        </p>
         <button
           type="button"
           className={buttonPrimary}

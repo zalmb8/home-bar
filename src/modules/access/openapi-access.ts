@@ -4,6 +4,7 @@
 import { z } from "zod";
 
 import { ApiErrorEnvelopeSchema, createPaginatedSchema, openApiRegistry } from "@/lib/openapi/registry";
+import { HOUSE_CODE_LENGTH } from "./house-code";
 import type { ApiTokenScope, RoutePolicy } from "./types";
 
 export const BROWSER_AUTH_POLICY = {
@@ -167,7 +168,10 @@ const ROUTES: Route[] = [
     path: "/api/v1/access/house-code",
     summary: "Rotate the House Code. Co-Host or admin scope. houseCode is null on idempotent replay.",
     security: ADMIN,
-    body: z.object({ houseCode: z.string().min(6).max(64).nullable().optional(), confirmEpochRotation: z.literal(true) }),
+    body: z.object({
+      houseCode: z.string().min(HOUSE_CODE_LENGTH.min).max(HOUSE_CODE_LENGTH.max).nullable().optional(),
+      confirmEpochRotation: z.literal(true),
+    }),
     bodyRequired: true,
     response: rotatedCode,
     idempotent: true,
