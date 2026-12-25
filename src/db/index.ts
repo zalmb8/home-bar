@@ -107,7 +107,7 @@ export async function guardedTransaction<T>(
  * The `SELECT 1` now in flight, or a new one. /api/health is unauthenticated, so a burst against a
  * slow database must not fill the pool. The probe is dropped when its query settles, never cached,
  * and not when a caller stops waiting: a query still running still holds its connection.
- * query_timeout bounds it.
+ * connectionTimeoutMillis, then query_timeout, bound it.
  */
 function readinessProbe(): Promise<boolean> {
   if (globalCache.__homeBarDbProbe) return globalCache.__homeBarDbProbe;
