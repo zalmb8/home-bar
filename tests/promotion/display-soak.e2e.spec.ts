@@ -236,14 +236,12 @@ test.describe("T22", () => {
         };
         const sizes = Object.values(state.__probe.live);
         if (state.__deck.pending !== 0 || sizes.filter((size) => size >= 2_000).length !== 2) return false;
-        const active = document.querySelector('[data-testid^="slot-"][data-active="true"]');
         return {
-          name: active?.querySelector("h2")?.textContent ?? "",
           nodes: document.querySelectorAll("*").length,
           now: Date.now(),
           qrs: [...document.querySelectorAll("[data-qr-value]")].map((el) => el.getAttribute("data-qr-value")!),
         };
-      });
+      }, undefined, { timeout: 20_000 });
       const sample = await handle.jsonValue();
       await handle.dispose();
       // The predicate never resolves with `false`.
@@ -259,6 +257,7 @@ test.describe("T22", () => {
     let peakAvatarCache = 0;
     let expiredQrs = 0;
     let codesRead = 0;
+    let previous = (await slideName(page).textContent())!;
 
     while (transitions < 2_000 || checkIns < 960 || buckets.size < 23) {
       // Past the crossfade: the retired slot is gone and the next hero is loading.
@@ -286,15 +285,20 @@ test.describe("T22", () => {
       await advance(7_200);
       await runFor(7_200);
       // A slide that never changes here is a frozen timer and fails the run.
-      await page.waitForFunction(
+      // Compared with the name from before the 600ms step: a check-in in that step can drop the slide
+      // on screen and advance at once, and the next change then falls after the clock stops.
+      const changed = await page.waitForFunction(
         (before) => {
           if ((window as unknown as { __deck: { pending: number } }).__deck.pending !== 0) return false;
           const now = document.querySelector('[data-testid^="slot-"][data-active="true"] h2')?.textContent;
-          return Boolean(now) && now !== before;
+          return now && now !== before ? now : false;
         },
-        steady.name,
+        previous,
         { timeout: 20_000 },
       );
+      // The predicate never resolves with `false`.
+      previous = (await changed.jsonValue()) as string;
+      await changed.dispose();
       transitions += 1;
     }
 
