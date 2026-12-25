@@ -23,3 +23,15 @@ Whenever you build or modify UI routes or components (`src/app/**/page.tsx`, `sr
    - **Promotion Mode slideshow (`/promotion`):** `orca viewport --page <id> --width 1920 --height 1080 --json`
 5. Inspect the saved PNGs with your file reader tool and check `orca console --page <id> --limit 50 --json`. Fix any visual blemishes before committing.
 6. Close the tab (`orca tab close --index ...` or via `orca tab list --json`) and stop your local server before reporting completion.
+
+## Local API Access (Dev Server)
+
+A `write`-scoped API Token for the local dev server (`http://localhost:3000`, dev database on port `5432`) is stored in the macOS Keychain on the maintainer's machine as `homebar-local-api-token`. Read it inline and never print, log or commit it:
+
+```bash
+curl -H "Authorization: Bearer $(security find-generic-password -s homebar-local-api-token -w)" http://localhost:3000/api/v1/ingredients
+```
+
+- Mutations are limited to 30 per minute (burst 10); honor `Retry-After` on `429`.
+- A `401` means the token has expired, been revoked, or the dev database was reset. Ask the user to create a new one at `/admin/tokens` and save it to the same Keychain item.
+- Use it only against the local dev server. Automated tests seed their own credentials in the `_test` database.
