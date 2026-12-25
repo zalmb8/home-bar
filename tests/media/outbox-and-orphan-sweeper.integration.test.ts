@@ -277,7 +277,7 @@ describe("T15 retry with backoff", () => {
     const [row] = await rows();
     expect(row!.attempts).toBe(1);
     expect(row!.nextRetryAt.getTime()).toBe(now.getTime() + 30_000);
-    expect(row!.lastError).toBe("storage operation failed");
+    expect(row!.lastError).toBe("media operation failed");
 
     const early = new Date(now.getTime() + 10_000);
     expect(await drainMediaDeletionOutbox({ db, blobStore: store, now: early })).toMatchObject({ processed: 0 });
@@ -336,21 +336,22 @@ describe("T15 retry with backoff", () => {
   const storageError = (fields: object) => Object.assign(new Error(leakyMessage), fields);
 
   it.each<[string, unknown, string]>([
-    ["an unclassified error", new Error(leakyMessage), "storage operation failed"],
-    ["a thrown string", leakyMessage, "storage operation failed"],
-    ["nothing", undefined, "storage operation failed"],
+    ["an unclassified error", new Error(leakyMessage), "media operation failed"],
+    ["a thrown string", leakyMessage, "media operation failed"],
+    ["nothing", undefined, "media operation failed"],
     [
       "a Node error",
       storageError({ code: "EACCES", path: `/var/lib/homebar/media/${leakyAvatar}`, hostname: leakyHost }),
-      "storage operation failed (EACCES)",
+      "media operation failed (EACCES)",
     ],
     [
       "an S3 error",
       storageError({ name: "SlowDown", Code: "SlowDown", $metadata: { httpStatusCode: 503 } }),
-      "storage operation failed (SlowDown, HTTP 503)",
+      "media operation failed (SlowDown, HTTP 503)",
     ],
-    ["a timeout", new DOMException(leakyMessage, "TimeoutError"), "storage operation failed (TimeoutError)"],
-    ["an abort", new DOMException(leakyMessage, "AbortError"), "storage operation failed (AbortError)"],
+    ["a wrapped PostgreSQL error", storageError({ cause: { code: "57P01" } }), "media operation failed (57P01)"],
+    ["a timeout", new DOMException(leakyMessage, "TimeoutError"), "media operation failed (TimeoutError)"],
+    ["an abort", new DOMException(leakyMessage, "AbortError"), "media operation failed (AbortError)"],
     [
       "unsafe metadata",
       storageError({
@@ -359,12 +360,12 @@ describe("T15 retry with backoff", () => {
         Code: leakyUser,
         $metadata: { httpStatusCode: leakyHost },
       }),
-      "storage operation failed",
+      "media operation failed",
     ],
     [
       "identifier-shaped metadata",
-      storageError({ name: "abc123", code: "a".repeat(49), Code: "f0123456789abcdef", $metadata: { httpStatusCode: 7 } }),
-      "storage operation failed (abc123)",
+      storageError({ name: "abc123", code: "z".repeat(49), Code: "f0123456789abcdef", $metadata: { httpStatusCode: 7 } }),
+      "media operation failed (abc123)",
     ],
   ])("keeps only safe codes from %s in last_error and stderr (#147)", async (_label, failure, expected) => {
     await enqueue(await blob(photoKey()));

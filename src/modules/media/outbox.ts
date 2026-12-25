@@ -61,6 +61,8 @@ const DB_ERROR_CODE = /^[0-9A-Z_]{2,32}$/;
 const STORAGE_ERROR_CODE = /^[A-Za-z][A-Za-z0-9_]{1,47}$/;
 // An avatar hash, an unhyphenated UUID or an R2 account id would pass the pattern above.
 const LONG_HEX = /[0-9a-f]{16}/i;
+// Most SQLSTATEs start with a digit; a raw pg error, such as a failed pool connection, carries one.
+const SQLSTATE = /^[0-9A-Z]{5}$/;
 
 /**
  * What may be logged or stored about a failure: a fixed classification and validated codes. The
@@ -83,17 +85,16 @@ function sanitizeError(error: unknown): string {
       : "database query failed";
   }
   const details = new Set<string>();
-  for (const value of [failure.code, failure.Code, failure.name]) {
+  for (const value of [failure.code, failure.cause?.code, failure.Code, failure.name]) {
     // "Error" is every plain error's name and says nothing.
-    if (typeof value === "string" && value !== "Error" && STORAGE_ERROR_CODE.test(value) && !LONG_HEX.test(value)) {
-      details.add(value);
-    }
+    if (typeof value !== "string" || value === "Error" || LONG_HEX.test(value)) continue;
+    if (STORAGE_ERROR_CODE.test(value) || SQLSTATE.test(value)) details.add(value);
   }
   const status = failure.$metadata?.httpStatusCode;
   if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) {
     details.add(`HTTP ${status}`);
   }
-  return details.size > 0 ? `storage operation failed (${[...details].join(", ")})` : "storage operation failed";
+  return details.size > 0 ? `media operation failed (${[...details].join(", ")})` : "media operation failed";
 }
 
 function logFailure(event: string, error: unknown, requestId?: string): void {
