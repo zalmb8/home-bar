@@ -821,3 +821,69 @@ describe("#38 SEC-N2 runtime guard", () => {
     }
   });
 });
+
+describe("#39 RES-N5 fail-closed cause codes", () => {
+  const REQUEST_ID = "req_failclosed";
+
+  /** The 503 body is unchanged and exactly one fixed cause code is logged. */
+  async function expectCause(code: string, options: Options) {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const req = request({ ...options, headers: { "x-request-id": REQUEST_ID, ...options.headers } });
+      if (code === "TRUSTED_PROXY_IP_MISSING") req.headers.delete("x-forwarded-for");
+      const res = await handle(policies.catalogRead, req);
+      await audit.capture(req, res.response);
+      expect(res.response.status).toBe(503);
+      expect(await res.response.json()).toEqual({
+        error: {
+          code: "SERVICE_UNAVAILABLE",
+          message: "The service is temporarily unavailable.",
+          retryable: true,
+          requestId: REQUEST_ID,
+          details: null,
+        },
+      });
+      expect(warn.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([
+        { level: "warn", event: "request_failed_closed", requestId: REQUEST_ID, error: "FailClosed", code },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  it("names a missing guest_access_policy row", async () => {
+    const [row] = await getDb().select().from(schema.guestAccessPolicy);
+    await getDb().delete(schema.guestAccessPolicy);
+    try {
+      await expectCause("GUEST_ACCESS_POLICY_MISSING", { cookie: [guestPass()] });
+    } finally {
+      await getDb().insert(schema.guestAccessPolicy).values(row!);
+    }
+  });
+
+  it("names an invalid stored API Token scope", async () => {
+    const [{ definition, name }] = (
+      await getDb().execute<{ name: string; definition: string }>(
+        sql`SELECT conname AS name, pg_get_constraintdef(oid) AS definition FROM pg_constraint
+            WHERE conrelid = 'api_tokens'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%scope%'`,
+      )
+    ).rows as [{ name: string; definition: string }];
+    await getDb().execute(sql.raw(`ALTER TABLE api_tokens DROP CONSTRAINT "${name}"`));
+    try {
+      const token = await apiToken("root" as "read");
+      await expectCause("API_TOKEN_SCOPE_INVALID", { headers: token.headers });
+    } finally {
+      await getDb().delete(schema.apiTokens);
+      await getDb().execute(sql.raw(`ALTER TABLE api_tokens ADD CONSTRAINT "${name}" ${definition}`));
+    }
+  });
+
+  it("names a missing production proxy IP header", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      await expectCause("TRUSTED_PROXY_IP_MISSING", { headers: { authorization: "Bearer hb_tok_bad" } });
+    } finally {
+      vi.stubEnv("NODE_ENV", "test");
+    }
+  });
+});
