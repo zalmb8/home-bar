@@ -9,4 +9,10 @@ describe("isTransientDbError", () => {
     expect(isTransientDbError(deadlock())).toBe(true);
     expect(isTransientDbError(new Error("Failed query", { cause: deadlock() }))).toBe(true);
   });
+
+  it("treats pg's unusable-connection error as transient, bare or wrapped by Drizzle", () => {
+    const unusable = () => new Error("Client has encountered a connection error and is not queryable");
+    expect(isTransientDbError(unusable())).toBe(true);
+    expect(isTransientDbError(new Error("Failed query: rollback", { cause: unusable() }))).toBe(true);
+  });
 });

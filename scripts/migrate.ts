@@ -3,6 +3,8 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 
+import { loggableErrorCode } from "../src/lib/http/errors";
+
 // Resolved from the working directory: the repo root locally, /app in the image.
 const MIGRATIONS_DIR = "./drizzle";
 
@@ -25,9 +27,9 @@ async function main(): Promise<number> {
     console.log("migrate: migrations applied");
     return 0;
   } catch (error) {
-    // Only the error code: messages can echo connection details.
-    const code = (error as { code?: unknown }).code;
-    console.error(`migrate: failed${typeof code === "string" ? ` (${code})` : ""}`);
+    // Only the error code: messages can echo connection details. Drizzle puts it on `cause`.
+    const code = loggableErrorCode(error);
+    console.error(`migrate: failed${code ? ` (${code})` : ""}`);
     return 1;
   } finally {
     await pool?.end().catch(() => {});
