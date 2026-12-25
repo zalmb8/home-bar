@@ -7,7 +7,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 import sharp from "sharp";
 import { v7 as uuidv7 } from "uuid";
 
-import { closeSeedDb } from "../support/sessions";
+import { closeSeedDb, ORIGIN } from "../support/sessions";
 import {
   activeSlide,
   auditPromotion,
@@ -102,7 +102,7 @@ function syntheticDeck(library: Library, version: number, nowMs: number) {
   const nowS = Math.floor(nowMs / 1000);
   const bucket = Math.floor(nowS / BUCKET_S);
   const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
-  const qr = (name: string) => `http://127.0.0.1:3000/enter/qr?t=${bucket}.${name}`;
+  const qr = (name: string) => `${ORIGIN}/enter/qr?t=${bucket}.${name}`;
   const slides = Array.from({ length: DECK_SLIDES }, (_, position) => {
     const i = (version + position) % DISTINCT;
     const cocktailId = `cocktail-${i}`;

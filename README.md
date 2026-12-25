@@ -143,6 +143,26 @@ npx playwright test tests/access/access-ui.e2e.spec.ts --project=mobile-360
 npm run test:e2e
 ```
 
+These optional variables change which server the tests use:
+
+| Variable | Effect |
+| :--- | :--- |
+| `E2E_PORT` | Port of the server Playwright starts (default `3000`). Give each worktree its own to run them at once. |
+| `E2E_BASE_URL` | Test a server that is already running at this address, and start none. |
+| `E2E_SERVER_LOG` | File holding the server's output, which the access UI leak scan reads. Set it for an `E2E_BASE_URL` server, or those tests fail. For a server Playwright starts, a temporary file is used and removed. |
+
+```bash
+E2E_PORT=3100 npm run test:e2e
+```
+
+A server named by `E2E_BASE_URL` must already be migrated, use the database, `APP_SIGNING_SECRET`, `COHOST_ALLOWLIST` and `LOCAL_MEDIA_DIR` exported above (for a container, a mounted directory), and run with `APP_ENV=test`, `APP_ORIGIN` equal to `E2E_BASE_URL`, `MEDIA_STORE_MODE=local` and `TRUSTED_PROXY_IP_HEADER=x-forwarded-for`. For example, to run the real-time soak against a container published on port 3100:
+
+```bash
+docker logs -f <container> > /tmp/home-bar-server.log 2>&1 &
+E2E_BASE_URL=http://127.0.0.1:3100 E2E_SERVER_LOG=/tmp/home-bar-server.log SOAK_REALTIME_MINUTES=480 \
+  npx playwright test tests/promotion/display-soak.e2e.spec.ts --project=display-1080p -g "real-time soak"
+```
+
 ### Database Schema Migrations
 After modifying any Drizzle schema under `src/modules/*/schema.ts`:
 ```bash

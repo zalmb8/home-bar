@@ -108,7 +108,12 @@ function leakScan() {
         found.push(`${method} ${pathname} ${status}: ${label}`);
       }
     }
-    const log = readFileSync(process.env.E2E_SERVER_LOG!, "utf8");
+    const logFile = process.env.E2E_SERVER_LOG;
+    if (!logFile) {
+      found.push("E2E_SERVER_LOG is not set, so the server log was not scanned: name the file the server writes to");
+      return found;
+    }
+    const log = readFileSync(logFile, "utf8");
     if (!log) found.push("the server log is empty, so it was not captured");
     for (const label of leaksIn(log, { houseCodes })) found.push(`server log: ${label}`);
     return found;
@@ -306,7 +311,7 @@ test.describe("T25: locked gate", () => {
 
     for (let attempt = 0; attempt < 9; attempt++) {
       const refused = await page.request.post("/api/v1/auth/house-code", {
-        headers: { origin: "http://127.0.0.1:3000" },
+        headers: { origin: ORIGIN },
         data: { houseCode: "WRONG-CODE" },
       });
       await scan.fetched("POST", refused);
@@ -323,22 +328,22 @@ test.describe("T25: locked gate", () => {
     await page.reload();
     await input.fill(await houseCode());
     await unlock.click();
-    await expect(page).toHaveURL("http://127.0.0.1:3000/");
+    await expect(page).toHaveURL(`${ORIGIN}/`);
     expect((await context.cookies()).map((cookie) => cookie.name)).toContain("hb_guest_pass");
 
     // With access, the gate has nothing to offer.
     await page.goto("/gate");
-    await expect(page).toHaveURL("http://127.0.0.1:3000/");
+    await expect(page).toHaveURL(`${ORIGIN}/`);
   });
 
   test("Guest Pass holders and Co-Hosts are redirected away", async ({ page, context }) => {
     await addGuestPass(context);
     await page.goto("/gate");
-    await expect(page).toHaveURL("http://127.0.0.1:3000/");
+    await expect(page).toHaveURL(`${ORIGIN}/`);
     await context.clearCookies();
     await signInCoHost(context);
     await page.goto("/gate");
-    await expect(page).toHaveURL("http://127.0.0.1:3000/");
+    await expect(page).toHaveURL(`${ORIGIN}/`);
   });
 
   test("a sole paired display sees the unpair notice; a revoked one sees the gate", async ({ page, context }) => {
@@ -675,7 +680,7 @@ test.describe("T26: Co-Host administration", () => {
           }
         }
         await page.goto(path);
-        await expect(page).toHaveURL(`http://127.0.0.1:3000${landing}`);
+        await expect(page).toHaveURL(`${ORIGIN}${landing}`);
         await expect(page.getByRole("navigation", { name: "Co-Host" })).toHaveCount(0);
       }
     }
