@@ -895,3 +895,43 @@ describe("OpenAPI registrations", () => {
     }
   });
 });
+
+// Last in the file: it replaces the policy row, as a Layer-2 restore does.
+describe("restore bootstrap", () => {
+  const view = (cookie: string) => send(getSession, "/api/v1/auth/session", { cookie: [cookie] });
+  const rebootstrap = async (at: Date) => {
+    await getDb().delete(schema.guestAccessPolicy);
+    return bootstrapGuestAccessPolicy(getDb(), at);
+  };
+
+  it("rejects Guest Passes and invite links minted before the restore, under the same signing secret", async () => {
+    const seededAt = new Date();
+    expect(await rebootstrap(seededAt)).toEqual({ bootstrapped: true, accessEpoch: seededAt.getTime() });
+
+    const host = await session(hostId);
+    const rotated = await post(rotate, "/api/v1/access/house-code", {
+      cookie: [host.cookie],
+      headers: { "idempotency-key": "rotate-before-restore" },
+      body: { houseCode: null, confirmEpochRotation: true },
+    });
+    expect(rotated.body.accessEpoch).toBe(seededAt.getTime() + 1);
+    const oldPass = await pass();
+    const oldInvite = await inv();
+    // What a bar still on the old fixed seed would have issued.
+    const epochOnePass = `hb_guest_pass=${signGuestPassToken({ v: 1, ep: 1, iat: now(), exp: now() + 3600, src: "code" })}`;
+    const epochOneInvite = signInviteLinkToken({ v: 1, ep: 1, iat: now(), exp: now() + 3600 });
+    expect((await view(oldPass)).body).toMatchObject({ principalType: "GUEST_PASS" });
+    expect((await enter("invite", oldInvite)).headers.get("location")).toBe("/");
+
+    const restored = await rebootstrap(new Date(seededAt.getTime() + 1000));
+    expect(restored.accessEpoch).toBeGreaterThan(rotated.body.accessEpoch);
+
+    for (const stale of [oldPass, epochOnePass]) {
+      expect((await view(stale)).body).toMatchObject({ principalType: "ANONYMOUS", hasGuestAccess: false });
+    }
+    for (const stale of [oldInvite, epochOneInvite]) {
+      expect((await enter("invite", stale)).headers.get("location")).toBe("/gate?error=entry_invalid");
+    }
+    expect((await view(await pass())).body).toMatchObject({ principalType: "GUEST_PASS" });
+  });
+});

@@ -99,7 +99,8 @@ describe("T6: rolling QR minting", () => {
     const expected = { status: 503, code: "SERVICE_UNAVAILABLE", retryable: true };
     await expect(projections.mintRollingQrToken(db, display, c1)).rejects.toMatchObject(expected);
     await expect(projections.mintRollingQrTokensForDeck(db, display, [c1])).rejects.toMatchObject(expected);
-    await bootstrapGuestAccessPolicy(db);
+    // A seed time of 1 ms keeps the epoch at 1 for the assertions below.
+    await bootstrapGuestAccessPolicy(db, new Date(1));
   });
 
   it("is byte-identical within a bucket and rotates in the next", async () => {

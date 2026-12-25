@@ -466,7 +466,9 @@ describe("T17: fresh-database restore", () => {
       const read = async () => (await pool.query("SELECT * FROM guest_access_policy")).rows;
       expect(await read()).toEqual([]);
 
-      expect(await bootstrapGuestAccessPolicy(db)).toEqual({ bootstrapped: true, accessEpoch: 1 });
+      const now = new Date();
+      const accessEpoch = now.getTime();
+      expect(await bootstrapGuestAccessPolicy(db, now)).toEqual({ bootstrapped: true, accessEpoch });
       const seeded = await read();
       expect(seeded).toHaveLength(1);
       expect(seeded[0]).toMatchObject({ id: 1, rotated_by_actor_type: "bootstrap" });
@@ -474,7 +476,7 @@ describe("T17: fresh-database restore", () => {
       expect(code).toMatch(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/);
       expect(await verifyHouseCode(code, seeded[0].house_code_hash)).toBe(true);
 
-      expect(await bootstrapGuestAccessPolicy(db)).toEqual({ bootstrapped: false, accessEpoch: 1 });
+      expect(await bootstrapGuestAccessPolicy(db)).toEqual({ bootstrapped: false, accessEpoch });
       expect(await read()).toEqual(seeded);
     } finally {
       await pool.end();

@@ -499,7 +499,8 @@ describe("T31 session view", () => {
 
   it("gives a Guest Pass holder an expiry and no user", async () => {
     const res = await view([await guestPass()]);
-    expect(res.body).toMatchObject({ principalType: "GUEST_PASS", user: null, accessEpoch: 1 });
+    const [policy] = await getDb().select().from(schema.guestAccessPolicy);
+    expect(res.body).toMatchObject({ principalType: "GUEST_PASS", user: null, accessEpoch: policy!.accessEpoch });
     expect(res.body.guestPassExpiresAt).toMatch(/Z$/);
   });
 });
