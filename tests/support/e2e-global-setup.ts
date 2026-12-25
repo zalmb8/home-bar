@@ -15,7 +15,11 @@ import { disposableDatabaseUrl } from "./sessions";
 
 export default async function setup(config: FullConfig): Promise<void> {
   // On an early SIGINT the teardown can run before Playwright has even called this.
-  if (runState.tearingDown) return;
+  if (runState.tearingDown) {
+    // That teardown's signal is now honored; a later run in this process (--ui) starts clean.
+    runState.tearingDown = false;
+    return;
+  }
   runState.preparing = run(config);
   await runState.preparing;
 }
