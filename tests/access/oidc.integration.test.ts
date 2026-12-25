@@ -279,13 +279,13 @@ async function guestPass(epochOffset = 0): Promise<string> {
   return `hb_guest_pass=${token}`;
 }
 
-/** Makes every insert into `table` fail until the returned function runs. */
-async function failInserts(table: "user_profiles" | "user_sessions") {
+/** Makes every insert into (or update of) `table` fail until the returned function runs. */
+async function failInserts(table: "user_profiles" | "user_sessions", event: "INSERT" | "UPDATE" = "INSERT") {
   await withClient(database.url, (client) =>
     client.query(`
       CREATE OR REPLACE FUNCTION fail_insert() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'forced failure'; END $$;
-      CREATE TRIGGER fail_insert BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION fail_insert();
+      CREATE TRIGGER fail_insert BEFORE ${event} ON ${table} FOR EACH ROW EXECUTE FUNCTION fail_insert();
     `),
   );
   return () => withClient(database.url, (client) => client.query(`DROP TRIGGER fail_insert ON ${table}`));
@@ -1040,7 +1040,8 @@ describe("#49: sign-in rate limits", () => {
     expect(response.status).toBe(429);
     expectPrivacyHeaders(response.headers);
     expect(response.headers.get("x-request-id")).toBeTruthy();
-    expect(Number(response.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    // The clock is frozen on an empty bucket, which refills one token every two seconds.
+    expect(response.headers.get("retry-after")).toBe("2");
     expect(response.headers.get("x-ratelimit-limit")).toBe("30");
     expect(response.headers.get("x-ratelimit-remaining")).toBe("0");
     expect(response.headers.get("location")).toBeNull();
@@ -1090,6 +1091,33 @@ describe("#49: sign-in rate limits", () => {
       resetEnvForTest();
     }
   });
+
+  it("fails closed in production when the proxy sends no client address", async () => {
+    const flow = await begin();
+    resetOidcCachesForTest();
+    const before = { ...provider.hits };
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("TRUSTED_PROXY_IP_HEADER", "x-forwarded-for");
+    resetEnvForTest();
+    try {
+      const responses = [
+        await run(start, request("/auth/google/start")),
+        await run(callback, request(`/auth/google/callback?code=abc&state=${flow.state}`, [flow.tx])),
+      ];
+      for (const response of responses) {
+        expect(response.status).toBe(503);
+        expectPrivacyHeaders(response.headers);
+        expect(response.headers.get("location")).toBeNull();
+        expect(response.headers.getSetCookie()).toEqual([]);
+      }
+      expect(provider.hits.discovery).toBe(before.discovery);
+      expect(provider.hits.token).toBe(before.token);
+    } finally {
+      vi.stubEnv("NODE_ENV", "test");
+      vi.stubEnv("TRUSTED_PROXY_IP_HEADER", "");
+      resetEnvForTest();
+    }
+  });
 });
 
 describe("#49: re-sign-in revokes the session it replaces", () => {
@@ -1129,6 +1157,21 @@ describe("#49: re-sign-in revokes the session it replaces", () => {
     } finally {
       await restore();
     }
+    expect((await sessionFor(old)).revokedAt).toBeNull();
+  });
+
+  it("issues no new session when the old one cannot be revoked", async () => {
+    const claims = person();
+    const old = pairOf((await signIn(claims)).identity!);
+    const restore = await failInserts("user_sessions", "UPDATE");
+    try {
+      const result = await signIn(claims, { cookie: [old] });
+      expect(result.location).toBe("/gate?authError=unavailable");
+      expect(result.identity).toBeUndefined();
+    } finally {
+      await restore();
+    }
+    expect(await sessions()).toHaveLength(1);
     expect((await sessionFor(old)).revokedAt).toBeNull();
   });
 
