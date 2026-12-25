@@ -23,11 +23,12 @@ import {
   cocktailIsMakeableSql,
   cocktailMatchesBottleFilterSql,
   cocktailMatchesFreeTextSql,
+  byName,
   computeCocktailMakeableState,
   computeEffectiveInStock,
   computeItemSatisfied,
   computeMatchedBottles,
-  escapeLikePattern,
+  contains,
   ingredientEffectiveInStockSql,
   isUuid,
   type MatchedBottleItem,
@@ -355,8 +356,6 @@ function onSnapshot<T>(txOrDb: DbExecutor, read: (tx: DbExecutor) => Promise<T>)
 
 const uuidArray = (ids: string[]) => sql`${sql.param(ids)}::uuid[]`;
 const textArray = (values: string[]) => sql`${sql.param(values)}::text[]`;
-const containsPattern = (term: string) => `%${escapeLikePattern(term)}%`;
-const ilike = (column: SQL, term: string) => sql`${column} ILIKE ${containsPattern(term)} ESCAPE '\\'`;
 
 const timestamps = (row: { createdAt: Date; updatedAt: Date }) => ({
   createdAt: formatUtcIso(row.createdAt),
@@ -382,8 +381,31 @@ async function bottlesByIngredient(ingredientIds: string[], tx: DbExecutor) {
           .select()
           .from(stockedBottles)
           .where(inArray(stockedBottles.ingredientId, ingredientIds))
-          .orderBy(asc(stockedBottles.brandName), asc(stockedBottles.id));
+          .orderBy(asc(byName(stockedBottles.brandName)), asc(stockedBottles.id));
   return groupBy(rows, (row) => row.ingredientId);
+}
+
+/** The bottles a `brand`, `bottleId` or `q` search can report, matched and ordered by PostgreSQL. */
+async function bottleCandidates(
+  ingredientIds: string[],
+  { brand, bottleId, q }: CocktailListQuery,
+  tx: DbExecutor,
+) {
+  if (ingredientIds.length === 0 || !(brand || bottleId || q)) return [];
+  const brandName = sql`${stockedBottles.brandName}`;
+  return tx
+    .select({
+      id: stockedBottles.id,
+      ingredientId: stockedBottles.ingredientId,
+      brandName: stockedBottles.brandName,
+      inStock: stockedBottles.inStock,
+      note: stockedBottles.note,
+      brandMatches: brand ? sql<boolean>`${contains(brandName, brand)}` : sql<boolean>`true`,
+      textMatches: q ? sql<boolean>`${contains(brandName, q)}` : sql<boolean>`false`,
+    })
+    .from(stockedBottles)
+    .where(inArray(stockedBottles.ingredientId, ingredientIds))
+    .orderBy(desc(stockedBottles.inStock), asc(byName(stockedBottles.brandName)), asc(stockedBottles.id));
 }
 
 /** Recipe items with their satisfaction state, per cocktail, plus the bottles behind them. */
@@ -470,8 +492,8 @@ function cocktailFilters(query: CocktailListQuery): SQL | undefined {
 }
 
 const COCKTAIL_ORDER: Record<Exclude<CocktailSort, "rating" | "-rating">, SQL> = {
-  name: asc(cocktails.name),
-  "-name": desc(cocktails.name),
+  name: asc(byName(cocktails.name)),
+  "-name": desc(byName(cocktails.name)),
   createdAt: asc(cocktails.createdAt),
   "-createdAt": desc(cocktails.createdAt),
   updatedAt: asc(cocktails.updatedAt),
@@ -496,7 +518,12 @@ async function pageOfCocktails(query: CocktailListQuery, tx: DbExecutor) {
   }
 
   // Ratings belong to CMP-003, so they are ordered here rather than joined in SQL (< 500 cocktails).
-  const matching = await tx.select({ id: cocktails.id, name: cocktails.name }).from(cocktails).where(where);
+  // They arrive in name order, which the stable sort keeps among equal ratings.
+  const matching = await tx
+    .select({ id: cocktails.id })
+    .from(cocktails)
+    .where(where)
+    .orderBy(COCKTAIL_ORDER.name, asc(cocktails.id));
   const ratingOf = await ratingsFor(matching.map((row) => row.id), tx);
   const direction = sort === "rating" ? 1 : -1;
   matching.sort((a, b) => {
@@ -505,9 +532,7 @@ async function pageOfCocktails(query: CocktailListQuery, tx: DbExecutor) {
     return (
       Number(left.averageRating === null) - Number(right.averageRating === null) ||
       direction * ((left.averageRating ?? 0) - (right.averageRating ?? 0)) ||
-      right.reviewCount - left.reviewCount ||
-      a.name.localeCompare(b.name, "en") ||
-      (a.id < b.id ? -1 : 1)
+      right.reviewCount - left.reviewCount
     );
   });
   const ids = matching.slice(offset, offset + limit).map((row) => row.id);
@@ -522,13 +547,13 @@ export async function listCocktails(query: CocktailListQuery, txOrDb: DbExecutor
     const ids = rows.map((row) => row.id);
     const recipes = await loadRecipes(ids, tx);
     const photos = await photosByCocktail(ids, tx);
+    const usedIngredients = [...recipes.values()].flat().map((item) => item.ingredientId);
+    const candidates = await bottleCandidates([...new Set(usedIngredients)], query, tx);
 
     const items = rows.map((row): CocktailCard => {
       const recipe = recipes.get(row.id) ?? [];
       const gallery = photos.get(row.id) ?? [];
       const hero = gallery.find((photo) => photo.isHero);
-      // Each bottle once, though several items can share an ingredient.
-      const bottles = [...new Map(recipe.flatMap((item) => item.siblings).map((b) => [b.id, b])).values()];
       return {
         id: row.id,
         name: row.name,
@@ -540,7 +565,7 @@ export async function listCocktails(query: CocktailListQuery, txOrDb: DbExecutor
         photoCount: gallery.length,
         heroPhoto: hero ? { id: hero.id, altText: hero.altText, variants: variantsOf(hero) } : null,
         aggregateRating: ratingOf(row.id),
-        matchedBottles: computeMatchedBottles(recipe, bottles, query),
+        matchedBottles: computeMatchedBottles(recipe, candidates, query),
         ...timestamps(row),
       };
     });
@@ -691,8 +716,8 @@ async function hydrateIngredients(
 }
 
 const INGREDIENT_ORDER: Record<IngredientSort, SQL> = {
-  name: asc(canonicalIngredients.name),
-  "-name": desc(canonicalIngredients.name),
+  name: asc(byName(canonicalIngredients.name)),
+  "-name": desc(byName(canonicalIngredients.name)),
   category: asc(canonicalIngredients.category),
   "-updatedAt": desc(canonicalIngredients.updatedAt),
 };
@@ -703,9 +728,9 @@ export async function listIngredients(query: IngredientListQuery, txOrDb: DbExec
   const where = and(
     q
       ? or(
-          ilike(sql`canonical_ingredients.name`, q),
+          contains(sql`canonical_ingredients.name`, q),
           sql`EXISTS (SELECT 1 FROM stocked_bottles b WHERE b.ingredient_id = canonical_ingredients.id
-            AND ${ilike(sql`b.brand_name`, q)})`,
+            AND ${contains(sql`b.brand_name`, q)})`,
         )
       : undefined,
     categories.length > 0 ? inArray(canonicalIngredients.category, categories) : undefined,
@@ -738,15 +763,15 @@ export async function getIngredientDetail(
 }
 
 const BOTTLE_ORDER: Record<BottleSort, SQL> = {
-  brandName: asc(stockedBottles.brandName),
-  "-brandName": desc(stockedBottles.brandName),
+  brandName: asc(byName(stockedBottles.brandName)),
+  "-brandName": desc(byName(stockedBottles.brandName)),
   "-updatedAt": desc(stockedBottles.updatedAt),
 };
 
 export async function listBottles(query: BottleListQuery, txOrDb: DbExecutor = db) {
   const { q, ingredientId, inStock, sort, limit, offset } = query;
   const where = and(
-    q ? or(ilike(sql`${stockedBottles.brandName}`, q), ilike(sql`${stockedBottles.note}`, q)) : undefined,
+    q ? or(contains(sql`${stockedBottles.brandName}`, q), contains(sql`${stockedBottles.note}`, q)) : undefined,
     ingredientId === null ? undefined : eq(stockedBottles.ingredientId, ingredientId),
     inStock === null ? undefined : eq(stockedBottles.inStock, inStock),
   );

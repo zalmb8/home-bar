@@ -96,26 +96,32 @@ export function matchesBottle(
   );
 }
 
+/**
+ * A bottle with PostgreSQL's verdict on the search terms. Matching is not repeated in JavaScript,
+ * which folds case differently (`İ`), so a brand SQL matched is always reported.
+ */
+export interface BottleCandidate extends Omit<MatchedBottleItem, "isPinned"> {
+  /** Matches `brand`; true when there is no brand term. */
+  brandMatches: boolean;
+  /** Matches `q`; false when there is no `q`. */
+  textMatches: boolean;
+}
+
+/** Keeps the order of `bottles`, which the caller reads as `inStock DESC, brandName ASC, id ASC`. */
 export function computeMatchedBottles(
   recipeItems: ReadonlyArray<{ ingredientId: string; pinnedBottleId: string | null }>,
-  bottles: ReadonlyArray<Omit<MatchedBottleItem, "isPinned">>,
-  query: { brand?: string | null; bottleId?: string | null; q?: string | null; makeableOnly: boolean },
+  bottles: ReadonlyArray<BottleCandidate>,
+  query: { brand?: string | null; bottleId?: string | null; makeableOnly: boolean },
 ): MatchedBottleItem[] {
-  const brand = query.brand?.toLowerCase() || null;
   const bottleId = query.bottleId?.toLowerCase() || null;
-  const q = query.q?.toLowerCase() || null;
-  const hasBottleFilter = brand !== null || bottleId !== null;
+  const hasBottleFilter = Boolean(query.brand) || bottleId !== null;
 
   const matched = new Map<string, MatchedBottleItem>();
   for (const bottle of bottles) {
-    const brandName = bottle.brandName.toLowerCase();
     // brand and bottleId intersect; q brand-name hits are added on top of that set.
     const byFilter =
-      hasBottleFilter &&
-      (bottleId === null || bottle.id.toLowerCase() === bottleId) &&
-      (brand === null || brandName.includes(brand));
-    const byText = q !== null && brandName.includes(q);
-    if (!byFilter && !byText) continue;
+      hasBottleFilter && (bottleId === null || bottle.id.toLowerCase() === bottleId) && bottle.brandMatches;
+    if (!byFilter && !bottle.textMatches) continue;
     if (query.makeableOnly && !bottle.inStock) continue;
     if (!matchesBottle(recipeItems, bottle)) continue;
     matched.set(bottle.id, {
@@ -127,12 +133,15 @@ export function computeMatchedBottles(
       isPinned: recipeItems.some((item) => item.pinnedBottleId === bottle.id),
     });
   }
-  return [...matched.values()].sort(
-    (a, b) =>
-      Number(b.inStock) - Number(a.inStock) ||
-      a.brandName.localeCompare(b.brandName, "en") ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-  );
+  return [...matched.values()];
+}
+
+/**
+ * The order of names and brands: ICU English, whatever the database's default collation is (musl
+ * gives byte order). Every `ORDER BY` of a name goes through here, with `id` as the last key.
+ */
+export function byName(expression: AnyColumn | SQL): SQL {
+  return sql`${expression} COLLATE "en-x-icu"`;
 }
 
 /** Makes `\`, `%` and `_` literal in a `LIKE ... ESCAPE '\'` pattern. */
@@ -148,7 +157,8 @@ function outer(expression: AnyColumn | SQL): SQL {
     : sql`${expression}`;
 }
 
-function contains(expression: SQL, term: string): SQL {
+/** The one case-insensitive substring match, used both to filter and to report what matched. */
+export function contains(expression: SQL, term: string): SQL {
   return sql`${expression} ILIKE ${`%${escapeLikePattern(term)}%`} ESCAPE '\\'`;
 }
 

@@ -12,7 +12,7 @@ import {
   type IngredientCategory,
 } from "@/db/schema/catalog";
 import { formatUtcIso } from "@/lib/http/headers";
-import { cocktailIsMakeableSql, isUuid } from "./makeable";
+import { cocktailIsMakeableSql, isUuid, byName } from "./makeable";
 
 const KEY_INGREDIENT_LIMIT = 6;
 
@@ -250,7 +250,7 @@ export async function listMakeableCocktailsWithHeroAndKeyIngredients(
         ? or(eligible, sql`${cocktails.id} = ANY(${sql.param(includeIds)}::uuid[])`)
         : eligible,
     )
-    .orderBy(asc(cocktails.name), asc(cocktails.id));
+    .orderBy(asc(byName(cocktails.name)), asc(cocktails.id));
 
   return rows.map(({ photoId, width, height, requiredNames, ...row }) => ({
     ...row,

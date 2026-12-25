@@ -30,7 +30,7 @@ import { logDbWarning } from "@/modules/access/rate-limit";
 import { enqueueMediaDeletions, triggerOutboxDrain } from "@/modules/media/outbox";
 import { buildCocktailPhotoKeys } from "@/modules/media/photo-pipeline";
 import { getCocktailTotalReviewCount } from "@/modules/reviews/projections";
-import { cocktailIsMakeableSql, computeEffectiveInStock, isUuid } from "./makeable";
+import { cocktailIsMakeableSql, computeEffectiveInStock, isUuid, byName } from "./makeable";
 import type {
   BottleInput,
   BottlePatchInput,
@@ -465,11 +465,13 @@ const referencingCocktails = (
   id: string,
 ) =>
   tx
-    .selectDistinct({ id: cocktails.id, name: cocktails.name })
+    .select({ id: cocktails.id, name: cocktails.name })
     .from(recipeItems)
     .innerJoin(cocktails, eq(cocktails.id, recipeItems.cocktailId))
     .where(eq(column, id))
-    .orderBy(asc(cocktails.name), asc(cocktails.id));
+    // One row per cocktail. DISTINCT would not allow ordering by a collated name.
+    .groupBy(cocktails.id)
+    .orderBy(asc(byName(cocktails.name)), asc(cocktails.id));
 
 export function deleteIngredient(id: string) {
   return write(async (tx) => {
