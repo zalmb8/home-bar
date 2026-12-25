@@ -526,15 +526,23 @@ describe("T23 guest purge", () => {
     const host = await cookie();
     const client = new pg.Client({ connectionString: database.url });
     await client.connect();
+    const timeout = process.env.DB_STATEMENT_TIMEOUT_MS;
     try {
       await client.query("BEGIN");
       await client.query("SELECT 1 FROM user_profiles WHERE id = $1 FOR UPDATE", [guest]);
+      // The shortest value the env schema accepts. The new pool picks it up.
+      setEnv("DB_STATEMENT_TIMEOUT_MS", "500");
+      await closeDb();
       const res = await purgeUser(guest, { cookie: host });
       expect([res.status, res.code]).toEqual([503, "SERVICE_UNAVAILABLE"]);
       expect(logs.join("\n")).toContain("57014");
       expect(logs.join("\n")).not.toContain("@");
     } finally {
       await client.end();
+      await limits.flushThrottledWritesForTest();
+      vi.stubEnv("DB_STATEMENT_TIMEOUT_MS", timeout);
+      resetEnvForTest();
+      await closeDb();
     }
     expect(await exists(guest)).toBe(true);
   });
