@@ -1,0 +1,12 @@
+{
+  "Negroni": { "glass": "rocks", "liquid": ["#e8432a", "#a81420"], "background": ["#3a1a1c", "#120a0c"], "ice": "cubes", "garnishes": ["orange-peel"] },
+  "Daiquiri": { "glass": "coupe", "liquid": ["#f3f3cf", "#d5dd9d"], "background": ["#1d4a45", "#0a1c1c"], "garnishes": ["lime-wheel"] },
+  "Margarita": { "glass": "rocks", "liquid": ["#e9efac", "#bccf62"], "background": ["#155a63", "#08212a"], "ice": "cubes", "rim": "salt", "garnishes": ["lime-wheel"] },
+  "Old Fashioned": { "glass": "rocks", "liquid": ["#e39a35", "#9a4a12"], "background": ["#3b2716", "#130b06"], "ice": "large", "garnishes": ["orange-peel"] },
+  "Manhattan": { "glass": "coupe", "liquid": ["#b5442a", "#5f1512"], "background": ["#2a2140", "#0d0a18"], "garnishes": ["cherry"] },
+  "Last Word": { "glass": "coupe", "liquid": ["#dcebaa", "#a3c765"], "background": ["#23402a", "#0b170f"], "garnishes": ["cherry"] },
+  "Dry Martini": { "glass": "martini", "liquid": ["#f6f3dc", "#dcd9b4"], "background": ["#28384c", "#0c131d"], "garnishes": ["orange-peel"] },
+  "Mojito": { "glass": "highball", "liquid": ["#e6f2cf", "#b9d99a"], "background": ["#1c5140", "#08201a"], "ice": "cubes", "bubbles": true, "garnishes": ["mint"] },
+  "Whiskey Sour": { "glass": "rocks", "liquid": ["#f4c04a", "#d98f22"], "background": ["#4a3413", "#171006"], "ice": "cubes", "foam": true, "garnishes": ["lemon-wheel"] },
+  "Gin, Lime and Soda Highball": { "glass": "highball", "liquid": ["#eef6f2", "#c9e2d6"], "background": ["#23425e", "#0a1522"], "ice": "cubes", "bubbles": true, "garnishes": ["lime-wheel"] }
+}
