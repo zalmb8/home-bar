@@ -70,6 +70,8 @@ const HC_LIMIT = 10;
 const PAIR_APPROVE_LIMIT = 10;
 const PAIR_CREATE_LIMIT = 10;
 const MAX_BODY_BYTES = 4096;
+// One under Node's default UV_THREADPOOL_SIZE of 4, which DNS lookups share with scrypt.
+const SCRYPT_CONCURRENCY_LIMIT = 3;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -87,8 +89,9 @@ function appendCookies(headers: Headers, auth: AuthContext): Headers {
   return headers;
 }
 
-// Connection exceptions, server shutdown or startup, too many connections, statement timeout and deadlock.
-const TRANSIENT_DB_CODE = /^(08[0-9A-Z]{3}|57P0[123]|53300|57014|40P01|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE)$/;
+// Connection exceptions, server shutdown or startup, too many connections, statement timeout, deadlock, and
+// network or DNS failures.
+const TRANSIENT_DB_CODE = /^(08[0-9A-Z]{3}|57P0[123]|53300|57014|40P01|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)$/;
 // pg and pg-pool raise these without any code.
 const TRANSIENT_DB_MESSAGE =
   /^(timeout exceeded when trying to connect|Connection terminated( unexpectedly| due to connection timeout)?|Query read timeout|Client has encountered a connection error and is not queryable)$/;
@@ -282,6 +285,19 @@ async function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
+let activeScrypts = 0;
+
+/** Caps scrypt across all clients. A full cap is refused, not queued, and counts as no guess. */
+async function withScryptSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (activeScrypts >= SCRYPT_CONCURRENCY_LIMIT) throw serviceUnavailable(1);
+  activeScrypts++;
+  try {
+    return await work();
+  } finally {
+    activeScrypts--;
+  }
+}
+
 /** Rate limit, then validation, then scrypt. Never touches the ciphertext. */
 export async function verifyHouseCodeAttempt(
   headers: Headers,
@@ -294,7 +310,8 @@ export async function verifyHouseCodeAttempt(
   return serialized(key, async () => {
     await assertDbBucket(key, HC_LIMIT);
     const policy = await readPolicy();
-    if (!(await verifyHouseCode(canonicalizeHouseCode(houseCode), policy.houseCodeHash))) {
+    const canonical = canonicalizeHouseCode(houseCode);
+    if (!(await withScryptSlot(() => verifyHouseCode(canonical, policy.houseCodeHash)))) {
       await recordDbBucketFailure(key, HC_LIMIT, WINDOW_SECONDS);
       throw unauthorized("HOUSE_CODE_INVALID", "The House Code is not valid.");
     }

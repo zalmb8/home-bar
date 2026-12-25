@@ -15,4 +15,10 @@ describe("isTransientDbError", () => {
     expect(isTransientDbError(unusable())).toBe(true);
     expect(isTransientDbError(new Error("Failed query: rollback", { cause: unusable() }))).toBe(true);
   });
+
+  it.each(["EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"])("treats %s as transient, bare or wrapped by Drizzle", (code) => {
+    const failed = () => Object.assign(new Error(`connect ${code}`), { code });
+    expect(isTransientDbError(failed())).toBe(true);
+    expect(isTransientDbError(new Error("Failed query", { cause: failed() }))).toBe(true);
+  });
 });
