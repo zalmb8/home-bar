@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -30,10 +31,11 @@ import {
   MAX_IN_FLIGHT_UPLOADS,
   MAX_UPLOAD_BODY_BYTES,
   type PhotoServiceDeps,
+  UPLOAD_IDLE_TIMEOUT_MS,
 } from "@/modules/catalog/photo-service";
 import { drainMediaDeletionOutbox } from "@/modules/media/outbox";
 import { processAndUploadCocktailPhoto } from "@/modules/media/photo-pipeline";
-import { withSharpSlot } from "@/modules/media/semaphore";
+import { QUEUE_TIMEOUT_MS, withSharpSlot } from "@/modules/media/semaphore";
 import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
@@ -91,6 +93,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   await getDb().execute(sql`TRUNCATE cocktails, media_deletion_outbox, idempotency_keys CASCADE`);
   await rm(path.join(mediaDir, "cocktails"), { recursive: true, force: true });
 });
@@ -304,9 +307,40 @@ describe("T22 upload", () => {
     const id = await addCocktail();
     const release = gate();
     const held = withSharpSlot(() => release.opened, { exclusive: true });
-    const res = await upload(id);
-    release.open();
-    await held;
+    const queued = gate();
+    const delays: unknown[] = [];
+    let unwrapSetTimeout = () => {};
+    // Faked only from the pipeline on: the earlier queries keep their real pg timers.
+    const deps: Partial<PhotoServiceDeps> = {
+      processAndUploadCocktailPhoto: (...args) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const fakeSetTimeout = globalThis.setTimeout;
+        unwrapSetTimeout = () => void (globalThis.setTimeout = fakeSetTimeout);
+        // Assigned, not spied: restoreAllMocks would put a spied fake back after useRealTimers.
+        globalThis.setTimeout = ((handler: () => void, ms?: number) => {
+          const timer = fakeSetTimeout(handler, ms);
+          delays.push(ms);
+          queued.open();
+          return timer;
+        }) as typeof setTimeout;
+        return processAndUploadCocktailPhoto(...args);
+      },
+    };
+    let res: Awaited<ReturnType<typeof upload>>;
+    try {
+      const pending = upload(id, {}, { deps });
+      await queued.opened;
+      expect(delays).toEqual([QUEUE_TIMEOUT_MS]);
+      expect(QUEUE_TIMEOUT_MS).toBe(3_000);
+      await vi.advanceTimersByTimeAsync(QUEUE_TIMEOUT_MS);
+      res = await pending;
+    } finally {
+      // The fake goes back first: useRealTimers deletes a setTimeout it does not recognize.
+      unwrapSetTimeout();
+      vi.useRealTimers();
+      release.open();
+      await held;
+    }
     expect([res.status, res.code, res.headers.get("retry-after")]).toEqual([503, "SERVICE_UNAVAILABLE", "5"]);
     expect(res.body.error.retryable).toBe(true);
     expect(await rows(id)).toEqual([]);
@@ -835,16 +869,26 @@ async function jpegOfSize(bytes: number): Promise<Buffer> {
   return Buffer.concat([base.subarray(0, 2), ...segments, base.subarray(2)]);
 }
 
+/** A port that was free a moment ago, so parallel worktrees do not reach each other's server. */
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve, reject) => probe.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
 // Needs `npm run build` first: only the real server runs Next's middleware and body handling.
 describe("RES-1: photo upload on the built standalone server", () => {
-  const port = 3122;
-  const origin = `http://127.0.0.1:${port}`;
+  let origin: string;
   const serverPath = path.resolve(".next/standalone/server.js");
   let server: ChildProcess | undefined;
   let output = "";
 
   beforeAll(async () => {
     if (!existsSync(serverPath)) throw new Error("Run `npm run build` before this test.");
+    const port = await freePort();
+    origin = `http://127.0.0.1:${port}`;
     server = spawn(process.execPath, [serverPath], {
       env: {
         ...process.env,
@@ -854,6 +898,7 @@ describe("RES-1: photo upload on the built standalone server", () => {
         APP_ORIGIN: origin,
         // The host's prebuilt sharp cannot decode HEIC.
         SKIP_STARTUP_CHECKS: "true",
+        TEST_PHOTO_UPLOAD_IDLE_TIMEOUT_MS: "500",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -861,8 +906,16 @@ describe("RES-1: photo upload on the built standalone server", () => {
     server.stderr!.on("data", (chunk) => (output += chunk));
     await vi.waitFor(
       async () => {
-        if (server!.exitCode !== null) throw new Error(`server exited: ${output}`);
+        const assertAlive = () => {
+          if (server!.exitCode !== null || server!.signalCode !== null) {
+            throw new Error(`server on port ${port} exited before readiness: ${output}`);
+          }
+        };
+        assertAlive();
         await fetch(`${origin}/api/health`);
+        // An answer may come from another process that took the port while ours was still failing.
+        if (!output.includes("Ready in")) throw new Error(`server on port ${port} is not ready: ${output}`);
+        assertAlive();
       },
       { timeout: 30_000, interval: 200 },
     );
@@ -950,7 +1003,10 @@ describe("RES-1: photo upload on the built standalone server", () => {
   it("times out a stalled authenticated upload after the idle limit", async () => {
     const res = await stall(await addCocktail(), { cookie: hostCookie, origin });
     expect([res.status, res.code, res.reason]).toEqual([400, "BAD_REQUEST", "upload_timeout"]);
-    expect(res.ms).toBeGreaterThanOrEqual(14_000);
+    // The server runs with a 500 ms idle limit; the production default stays pinned here.
+    expect(UPLOAD_IDLE_TIMEOUT_MS).toBe(15_000);
+    expect(res.ms).toBeGreaterThanOrEqual(400);
+    expect(res.ms).toBeLessThan(5_000);
   });
 
   it("keeps the middleware on every other path", async () => {
