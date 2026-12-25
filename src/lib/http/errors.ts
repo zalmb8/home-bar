@@ -264,12 +264,25 @@ export function fromZodError(zodError: z.core.$ZodError): ValidationError {
 /** SQLSTATE or errno-style codes only, so free text can never reach the log through `code`. */
 const LOGGABLE_ERROR_CODE = /^[0-9A-Z_]{2,32}$/;
 
-function loggableCode(err: unknown): string | undefined {
+/** pg and pg-pool raise these client-side with no `code`. Exact matches only; the label is logged. */
+const UNCODED_PG_LABELS = new Map([
+  ["Query read timeout", "PG_QUERY_READ_TIMEOUT"],
+  ["timeout exceeded when trying to connect", "PG_POOL_CONNECT_TIMEOUT"],
+  ["Connection terminated due to connection timeout", "PG_CONNECT_TIMEOUT"],
+  ["Connection terminated unexpectedly", "PG_CONNECTION_TERMINATED"],
+  ["Connection terminated", "PG_CONNECTION_TERMINATED"],
+  ["Client has encountered a connection error and is not queryable", "PG_NOT_QUERYABLE"],
+]);
+
+/** The only thing about an error that may be logged besides its type: a validated code or a fixed label. */
+export function loggableErrorCode(err: unknown): string | undefined {
   try {
-    const error = err as { code?: unknown; cause?: { code?: unknown } | null } | null | undefined;
-    return [error?.code, error?.cause?.code].find(
-      (code): code is string => typeof code === "string" && LOGGABLE_ERROR_CODE.test(code),
-    );
+    const error = err as { code?: unknown; message?: unknown; cause?: { code?: unknown; message?: unknown } | null };
+    const chain = [error, error?.cause];
+    const code = chain
+      .map((link) => link?.code)
+      .find((value): value is string => typeof value === "string" && LOGGABLE_ERROR_CODE.test(value));
+    return code ?? chain.map((link) => UNCODED_PG_LABELS.get(link?.message as string)).find(Boolean);
   } catch {
     // A throwing getter must not stop the sanitized 500.
     return undefined;
@@ -290,7 +303,7 @@ function logUnexpected(err: unknown, requestId: string): void {
       .filter((line) => /^\s+at /.test(line));
     summary = [err.name, ...frames].join("\n");
   }
-  const code = loggableCode(err);
+  const code = loggableErrorCode(err);
   const codeField = code === undefined ? "" : ` code=${code}`;
   console.error(`[http] unhandled error requestId=${requestId}${codeField} ${summary}`);
 }

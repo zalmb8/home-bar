@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { closeDb, getDb, guardedTransaction } from "@/db";
 import { resetEnvForTest } from "@/env";
+import { isTransientDbError } from "@/modules/access/access-service";
 import { testDatabaseUrl } from "./helpers/pg-fixtures";
 
 const pool = () => (getDb() as unknown as { $client: pg.Pool }).$client;
@@ -89,4 +90,43 @@ describe("database pool", () => {
       error.mockRestore();
     }
   });
+
+  it.each(["resolves", "rejects"])(
+    "frees the slot of a hung callback once the server ends the session, and survives one that late %s",
+    async (ending) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      let finish!: () => void;
+      const hung = new Promise<void>((resolve) => (finish = resolve));
+      let lateQuery: Promise<unknown> | undefined;
+      const before = pool().totalCount - pool().idleCount;
+      try {
+        const failure = await guardedTransaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL idle_in_transaction_session_timeout = 50`);
+          await hung;
+          lateQuery = tx.execute(sql`SELECT 1`);
+          await lateQuery.catch(() => {});
+          if (ending === "rejects") throw new Error("late failure");
+        }).catch((error: unknown) => error);
+
+        expect(isTransientDbError(failure)).toBe(true);
+        expect((failure as { cause?: { code?: string } }).cause?.code).toBe("25P03");
+        expect(pool().totalCount - pool().idleCount).toBe(before);
+
+        finish();
+        await vi.waitFor(() => expect(lateQuery).toBeDefined());
+        await expect(lateQuery).rejects.toThrow();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(unhandled).not.toHaveBeenCalled();
+        expect(await guardedTransaction(async () => 1)).toBe(1);
+        expect(pool().totalCount - pool().idleCount).toBe(before);
+      } finally {
+        finish();
+        process.off("unhandledRejection", unhandled);
+        vi.restoreAllMocks();
+      }
+    },
+    5_000,
+  );
 });

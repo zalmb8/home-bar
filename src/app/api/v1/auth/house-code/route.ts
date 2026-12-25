@@ -13,6 +13,7 @@ export const POST = (request: Request): Promise<Response> =>
     const { accessEpoch } = await verifyHouseCodeAttempt(
       request.headers,
       async () => parseBody(await readBodyText(request), unlockBody).houseCode,
+      auth.requestId,
     );
     const preservedCoHostSession = auth.principalType === "COHOST_BROWSER";
     let guestPassExpiresAt: string | null = null;

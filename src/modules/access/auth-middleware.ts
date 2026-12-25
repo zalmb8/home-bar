@@ -29,6 +29,7 @@ import {
   checkDbBucket,
   consumeLruQuota,
   extractClientIp,
+  failClosed,
   logDbWarning,
   peekLruQuota,
   rateLimitHeadersFor,
@@ -106,7 +107,7 @@ function browserQuota(attempt: Attempt, auth: AuthContext): AuthContext {
   } else if (bucket === "promotion_checkin" && auth.principalType === "DISPLAY_SESSION") {
     auth.rateLimitHeaders = enforceQuota(bucket, [auth.displaySessionId!]);
   } else if (bucket === "pairing_claim") {
-    const keys = [`ip:${extractClientIp(attempt.request.headers)}`];
+    const keys = [`ip:${extractClientIp(attempt.request.headers, attempt.requestId)}`];
     const pollSecret = attempt.cookies.get(COOKIE_PAIR_POLL);
     if (pollSecret) keys.push(`poll:${sha256Bytes(pollSecret).toString("hex").slice(0, 16)}`);
     auth.rateLimitHeaders = enforceQuota(bucket, keys);
@@ -116,7 +117,7 @@ function browserQuota(attempt: Attempt, auth: AuthContext): AuthContext {
 
 async function authenticateApiToken(attempt: Attempt, authorization: string, smuggled: boolean): Promise<AuthContext> {
   const { request, policy, now, requestId } = attempt;
-  const bucketKey = `tok401:${extractClientIp(request.headers)}`;
+  const bucketKey = `tok401:${extractClientIp(request.headers, requestId)}`;
   const lockout = await checkDbBucket(bucketKey, TOK401_LIMIT, TOK401_WINDOW_SECONDS, now);
   if (!lockout.allowed) throw limited(lockout);
 
@@ -140,7 +141,7 @@ async function authenticateApiToken(attempt: Attempt, authorization: string, smu
     });
   }
   const scope = scopeSchema.safeParse(token.scope);
-  if (!scope.success) throw serviceUnavailable();
+  if (!scope.success) throw failClosed("API_TOKEN_SCOPE_INVALID", requestId);
   // The type requires it; a policy built around the type must not admit a `read` token by omission.
   const required = policy.requiredApiTokenScope;
   if (!required || !Object.hasOwn(SCOPE_RANK, required)) {
@@ -257,7 +258,7 @@ async function readGuestPass(attempt: Attempt, raw: string) {
     .select({ accessEpoch: guestAccessPolicy.accessEpoch })
     .from(guestAccessPolicy)
     .where(eq(guestAccessPolicy.id, 1));
-  if (!policy) throw serviceUnavailable();
+  if (!policy) throw failClosed("GUEST_ACCESS_POLICY_MISSING", attempt.requestId);
   return verifyGuestPassToken(raw, policy.accessEpoch, Math.floor(attempt.now.getTime() / 1000));
 }
 
