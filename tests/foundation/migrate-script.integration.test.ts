@@ -115,6 +115,28 @@ describe("scripts/migrate.ts", () => {
     });
   });
 
+  it("keeps lock_timeout bounded when DATABASE_URL asks for none", async () => {
+    const database = await track(createEphemeralDb(PREFIX));
+    await withClient(database.url, async (client) => {
+      await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
+      const url = new URL(database.url);
+      url.searchParams.set("lock_timeout", "0");
+      await expect(runMigrate(url.toString(), { MIGRATE_LOCK_TIMEOUT_MS: "500" })).rejects.toMatchObject({
+        code: 1,
+        stderr: "migrate: failed (55P03)\n",
+      });
+    });
+  });
+
+  it("names a rejected connection timeout override without echoing its value", async () => {
+    const database = await track(createEphemeralDb(PREFIX));
+    await expect(
+      runMigrate(database.url, { MIGRATE_CONNECTION_TIMEOUT_MS: "hunter2" }),
+    ).resolves.toMatchObject({
+      stderr: "migrate: ignoring invalid MIGRATE_CONNECTION_TIMEOUT_MS; using 10000\n",
+    });
+  });
+
   it("gives up on a server that accepts the connection and never answers", async () => {
     const sockets: Socket[] = [];
     const server = createServer((socket) => sockets.push(socket));
@@ -152,14 +174,17 @@ describe("scripts/migrate.ts", () => {
     expect(rows).toEqual([{ journal: null, first_table: null }]);
   });
 
+  const rejected = "migrate: ignoring invalid MIGRATE_LOCK_TIMEOUT_MS; using 15000\n";
+
   it.each([
-    ["unset", undefined, "15s"],
-    ["zero", "0", "15s"],
-    ["negative", "-1", "15s"],
-    ["not a number", "500ms", "15s"],
-    ["above the ceiling", "3600000", "15s"],
-    ["valid", "2000", "2s"],
-  ])("runs DDL under a bounded lock_timeout when the override is %s", async (_case, override, expected) => {
+    ["unset", undefined, "15s", ""],
+    ["empty", "", "15s", ""],
+    ["zero", "0", "15s", rejected],
+    ["negative", "-1", "15s", rejected],
+    ["not a number", "500ms", "15s", rejected],
+    ["above the ceiling", "3600000", "15s", rejected],
+    ["valid", "2000", "2s", ""],
+  ])("runs DDL under a bounded lock_timeout when the override is %s", async (_case, override, expected, warning) => {
     const database = await track(createEphemeralDb(PREFIX));
     // Records the setting the migrator's own session has while it creates objects.
     await withClient(database.url, (client) =>
@@ -171,10 +196,11 @@ describe("scripts/migrate.ts", () => {
       `),
     );
 
-    await runMigrate(
+    const { stderr } = await runMigrate(
       database.url,
       override === undefined ? {} : { MIGRATE_LOCK_TIMEOUT_MS: override },
     );
+    expect(stderr).toBe(warning);
 
     const { rows } = await withClient(database.url, (client) =>
       client.query("SELECT DISTINCT value FROM seen_lock_timeout"),

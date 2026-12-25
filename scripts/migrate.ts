@@ -21,7 +21,10 @@ const MIGRATION_LOCK_KEY = "7526676540175443826";
 function timeoutMs(name: string, fallback: number): number {
   const raw = process.env[name] ?? "";
   const value = Number(raw);
-  return /^\d+$/.test(raw) && value >= 1 && value <= MAX_TIMEOUT_MS ? value : fallback;
+  if (/^\d+$/.test(raw) && value >= 1 && value <= MAX_TIMEOUT_MS) return value;
+  // The name only: a mistyped value could be a secret.
+  if (raw) console.error(`migrate: ignoring invalid ${name}; using ${fallback}`);
+  return fallback;
 }
 
 /** #144: catalog and promotion queries sort with `en-x-icu`, which a PostgreSQL built without ICU lacks. */
@@ -50,17 +53,22 @@ async function main(): Promise<number> {
   let pool: pg.Pool | undefined;
   let client: pg.PoolClient | undefined;
   let locked = false;
+  const lockTimeoutMs = timeoutMs("MIGRATE_LOCK_TIMEOUT_MS", DEFAULT_LOCK_TIMEOUT_MS);
   try {
     pool = new pg.Pool({
       connectionString: url,
       max: 1,
       connectionTimeoutMillis: timeoutMs("MIGRATE_CONNECTION_TIMEOUT_MS", DEFAULT_CONNECTION_TIMEOUT_MS),
-      lock_timeout: timeoutMs("MIGRATE_LOCK_TIMEOUT_MS", DEFAULT_LOCK_TIMEOUT_MS),
+      lock_timeout: lockTimeoutMs,
     });
+    // Without a listener, a connection dropped while idle crashes and prints the raw driver error.
+    pool.on("error", () => {});
     // The lock belongs to a session, so everything from here runs on this one client.
     client = await pool.connect();
     // A checked-out client has no error listener; an unhandled one would print the raw driver message.
     client.on("error", () => {});
+    // Set again in SQL: pg lets a `lock_timeout` in DATABASE_URL override the pool option.
+    await client.query("SELECT set_config('lock_timeout', $1, false)", [String(lockTimeoutMs)]);
     if (!(await hasRequiredCollation(client))) {
       console.error("migrate: PostgreSQL lacks required en-x-icu collation (42704)");
       return 1;
