@@ -10,11 +10,17 @@ import { closeDb, getDb } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
+import {
+  approvePairing,
+  countPairingCreate,
+  handleEntry,
+  verifyHouseCodeAttempt,
+} from "@/modules/access/access-service";
 import { guardedTransaction, lookupIdempotencyKey, withIdempotencyKey } from "@/modules/access/idempotency";
 import { authenticateRequest } from "@/modules/access/auth-middleware";
 import { authenticatePage } from "@/modules/access/page-auth";
 import * as limits from "@/modules/access/rate-limit";
-import type { RoutePolicy } from "@/modules/access/types";
+import type { AuthContext, RoutePolicy } from "@/modules/access/types";
 import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 import { handle, policies } from "./support/test-routes";
@@ -818,6 +824,95 @@ describe("#38 SEC-N2 runtime guard", () => {
       expect(logged).not.toContain(token.raw);
     } finally {
       warn.mockRestore();
+    }
+  });
+});
+
+describe("#39 RES-N5 fail-closed cause codes", () => {
+  const REQUEST_ID = "req_failclosed";
+
+  /** The 503 body is unchanged and exactly one fixed cause code is logged. */
+  async function expectCause(code: string, options: Options) {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const req = request({ ...options, headers: { "x-request-id": REQUEST_ID, ...options.headers } });
+      if (code === "TRUSTED_PROXY_IP_MISSING") req.headers.delete("x-forwarded-for");
+      const res = await handle(policies.catalogRead, req);
+      await audit.capture(req, res.response);
+      expect(res.response.status).toBe(503);
+      expect(await res.response.json()).toEqual({
+        error: {
+          code: "SERVICE_UNAVAILABLE",
+          message: "The service is temporarily unavailable.",
+          retryable: true,
+          requestId: REQUEST_ID,
+          details: null,
+        },
+      });
+      expect(warn.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([
+        { level: "warn", event: "request_failed_closed", requestId: REQUEST_ID, error: "FailClosed", code },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  it("names a missing guest_access_policy row", async () => {
+    const [row] = await getDb().select().from(schema.guestAccessPolicy);
+    await getDb().delete(schema.guestAccessPolicy);
+    try {
+      await expectCause("GUEST_ACCESS_POLICY_MISSING", { cookie: [guestPass()] });
+    } finally {
+      await getDb().insert(schema.guestAccessPolicy).values(row!);
+    }
+  });
+
+  it("names an invalid stored API Token scope", async () => {
+    const [{ definition, name }] = (
+      await getDb().execute<{ name: string; definition: string }>(
+        sql`SELECT conname AS name, pg_get_constraintdef(oid) AS definition FROM pg_constraint
+            WHERE conrelid = 'api_tokens'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%scope%'`,
+      )
+    ).rows as [{ name: string; definition: string }];
+    await getDb().execute(sql.raw(`ALTER TABLE api_tokens DROP CONSTRAINT "${name}"`));
+    try {
+      const token = await apiToken("root" as "read");
+      await expectCause("API_TOKEN_SCOPE_INVALID", { headers: token.headers });
+    } finally {
+      await getDb().delete(schema.apiTokens);
+      await getDb().execute(sql.raw(`ALTER TABLE api_tokens ADD CONSTRAINT "${name}" ${definition}`));
+    }
+  });
+
+  it("names a missing production proxy IP header", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      await expectCause("TRUSTED_PROXY_IP_MISSING", { headers: { authorization: "Bearer hb_tok_bad" } });
+
+      // The callers outside the middleware correlate the log with their request too.
+      const headers = new Headers({ "x-request-id": REQUEST_ID });
+      const auth = { principalType: "COHOST_BROWSER", userProfileId: hostId, requestId: REQUEST_ID } as AuthContext;
+      const callers = {
+        entry: () => handleEntry(new Request(`${ORIGIN}/enter/qr?t=x`, { headers }), "qr"),
+        approve: () =>
+          approvePairing({ auth, headers, idempotencyKey: null, path: "/approve", readInput: vi.fn() }),
+        houseCode: () => verifyHouseCodeAttempt(headers, vi.fn(), REQUEST_ID),
+        pairingCreate: () => countPairingCreate(headers, REQUEST_ID),
+      };
+      for (const [caller, run] of Object.entries(callers)) {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        await run().catch(() => {});
+        const causes = warn.mock.calls
+          .map(([line]) => JSON.parse(line as string))
+          .filter((entry) => entry.event === "request_failed_closed");
+        warn.mockRestore();
+        expect([caller, causes.map((entry) => [entry.code, entry.requestId])]).toEqual([
+          caller,
+          [["TRUSTED_PROXY_IP_MISSING", REQUEST_ID]],
+        ]);
+      }
+    } finally {
+      vi.stubEnv("NODE_ENV", "test");
     }
   });
 });

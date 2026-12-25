@@ -6,15 +6,17 @@ import { parseCocktailListQuery, listCocktails } from "@/modules/catalog/read-se
 import { createCocktail, parseInput } from "@/modules/catalog/write-service";
 
 export const GET = (request: Request): Promise<Response> =>
-  accessRoute(request, CATALOG_READ_POLICY, async () => ({
-    body: await listCocktails(parseCocktailListQuery(new URL(request.url).searchParams)),
-  }));
+  accessRoute(request, CATALOG_READ_POLICY, async (auth) => {
+    const query = parseCocktailListQuery(new URL(request.url).searchParams);
+    return { body: await listCocktails(query, undefined, auth.requestId) };
+  });
 
 export const POST = (request: Request): Promise<Response> =>
   accessRoute(request, CATALOG_WRITE_POLICY, async (auth) => {
     const { body, rawBytes } = await readJsonBodyWithRaw(request);
     const viewer = {
       includeTotalReviewCount: auth.principalType === "COHOST_BROWSER" || auth.apiTokenScope === "admin",
+      requestId: auth.requestId,
     };
     return createCocktail(parseInput(cocktailBody, body), viewer, {
       actorKey: actorOf(auth).key,

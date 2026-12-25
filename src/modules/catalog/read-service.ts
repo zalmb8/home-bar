@@ -2,6 +2,7 @@
 // Callers authenticate first. Each read runs on one snapshot, so filters and hydrated fields agree.
 import { and, asc, count, desc, eq, inArray, is, or, sql, type SQL } from "drizzle-orm";
 import { PgTransaction } from "drizzle-orm/pg-core";
+import type { z } from "zod";
 
 import { db, guardedTransaction, type DbExecutor } from "@/db";
 import {
@@ -13,9 +14,10 @@ import {
   stockedBottles,
   type IngredientCategory,
 } from "@/db/schema/catalog";
-import { serviceUnavailable, validationError, ValidationError, type ValidationFieldIssue } from "@/lib/http/errors";
+import { AppError, serviceUnavailable, validationError, ValidationError, type ValidationFieldIssue } from "@/lib/http/errors";
 import { formatUtcIso } from "@/lib/http/headers";
 import { buildPaginatedResponse, parsePaginationParams, parseSearchQuery, parseSortParam } from "@/lib/http/pagination";
+import { isTransientDbError } from "@/modules/access/access-service";
 import { logDbWarning } from "@/modules/access/rate-limit";
 import * as reviews from "@/modules/reviews/projections";
 import type { AggregateRating } from "@/modules/reviews/projections";
@@ -23,32 +25,32 @@ import {
   cocktailIsMakeableSql,
   cocktailMatchesBottleFilterSql,
   cocktailMatchesFreeTextSql,
+  byName,
   computeCocktailMakeableState,
   computeEffectiveInStock,
   computeItemSatisfied,
   computeMatchedBottles,
-  escapeLikePattern,
+  contains,
   ingredientEffectiveInStockSql,
   isUuid,
-  type MatchedBottleItem,
-  type MissingRequiredItem,
-  type StockMode,
 } from "./makeable";
+import {
+  BOTTLE_SORTS,
+  COCKTAIL_SORTS,
+  INGREDIENT_SORTS,
+  type bottleListItem,
+  type bottleSummary as bottleSummarySchema,
+  type cocktailCard,
+  type cocktailDetail,
+  type ingredientListItem,
+  type recipeBottle as recipeBottleSchema,
+  type variant,
+  type variants,
+} from "./openapi-catalog-read";
 
 const MAX_BRAND_LENGTH = 120;
 
-export const COCKTAIL_SORTS = [
-  "name",
-  "-name",
-  "rating",
-  "-rating",
-  "createdAt",
-  "-createdAt",
-  "updatedAt",
-  "-updatedAt",
-] as const;
-export const INGREDIENT_SORTS = ["name", "-name", "category", "-updatedAt"] as const;
-export const BOTTLE_SORTS = ["brandName", "-brandName", "-updatedAt"] as const;
+export { BOTTLE_SORTS, COCKTAIL_SORTS, INGREDIENT_SORTS };
 
 export type CocktailSort = (typeof COCKTAIL_SORTS)[number];
 export type IngredientSort = (typeof INGREDIENT_SORTS)[number];
@@ -86,116 +88,21 @@ export interface BottleListQuery extends Page {
   sort: BottleSort;
 }
 
-export interface PhotoVariant {
-  url: string;
-  width: number;
-  height: number;
-  byteSize: number;
-  mimeType: "image/webp";
-}
+// Derived from the published schemas, so a response and its OpenAPI description cannot drift.
+export type PhotoVariant = z.infer<typeof variant>;
+export type PhotoVariants = z.infer<typeof variants>;
+export type CocktailCard = z.infer<typeof cocktailCard>;
+export type RecipeBottle = z.infer<typeof recipeBottleSchema>;
+export type CocktailDetail = z.infer<typeof cocktailDetail>;
+export type CocktailDetailRecipeItem = CocktailDetail["recipeItems"][number];
+export type StockedBottleSummary = z.infer<typeof bottleSummarySchema>;
+export type IngredientResource = z.infer<typeof ingredientListItem>;
+export type BottleListItem = z.infer<typeof bottleListItem>;
 
-export interface PhotoVariants {
-  thumb: PhotoVariant;
-  detail: PhotoVariant;
-  display: PhotoVariant;
-}
-
-export interface CocktailCard {
-  id: string;
-  name: string;
-  description: string | null;
-  baseSpirit: string | null;
-  flavorProfiles: string[];
-  tags: string[];
-  isMakeable: boolean;
-  missingRequiredItems: MissingRequiredItem[];
-  photoCount: number;
-  heroPhoto: { id: string; altText: string | null; variants: PhotoVariants } | null;
-  aggregateRating: AggregateRating;
-  matchedBottles: MatchedBottleItem[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface RecipeBottle {
-  id: string;
-  brandName: string;
-  inStock: boolean;
-  note: string | null;
-}
-
-export interface CocktailDetailRecipeItem {
-  id: string;
-  displayOrder: number;
-  quantity: number | null;
-  unit: string;
-  preparationNote: string | null;
-  isRequired: boolean;
-  isSatisfied: boolean;
-  ingredient: {
-    id: string;
-    name: string;
-    category: IngredientCategory;
-    stockMode: StockMode;
-    inStock: boolean;
-  };
-  pinnedBottle: RecipeBottle | null;
-  availableBottles: RecipeBottle[];
-}
-
-export interface CocktailDetail {
-  id: string;
-  name: string;
-  description: string | null;
-  preparationSteps: string[];
-  preparationNotes: string | null;
-  attribution: string | null;
-  baseSpirit: string | null;
-  flavorProfiles: string[];
-  tags: string[];
-  isMakeable: boolean;
-  missingRequiredItems: MissingRequiredItem[];
-  recipeItems: CocktailDetailRecipeItem[];
-  photos: Array<{
-    id: string;
-    isHero: boolean;
-    displayOrder: number;
-    altText: string | null;
-    variants: PhotoVariants;
-    createdAt: string;
-  }>;
-  aggregateRating: AggregateRating;
-  /** Visible plus hidden. Present only when the caller asked for it (Co-Host or `admin` token). */
-  totalReviewCount?: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface StockedBottleSummary extends RecipeBottle {
-  pinnedCocktailCount: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface IngredientResource {
-  id: string;
-  name: string;
-  category: IngredientCategory;
-  stockMode: StockMode;
-  directInStock: boolean;
-  inStock: boolean;
-  bottleCount: number;
-  inStockBottleCount: number;
-  referencingCocktailCount: number;
-  bottles: StockedBottleSummary[] | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface BottleListItem extends StockedBottleSummary {
-  ingredientId: string;
-  ingredientName: string;
-  ingredientCategory: IngredientCategory;
+export interface DetailOptions {
+  includeTotalReviewCount?: boolean;
+  /** Ties a failed review read to its response in the log. */
+  requestId?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -211,18 +118,44 @@ export function setReviewProjectionsForTest(overrides: Partial<ReviewProjections
   reviewOverrides = overrides;
 }
 
-/** Fails closed: a review read that did not succeed is a 503, never a null or partial rating. */
-async function fromReviews<T>(read: (projections: ReviewProjections) => Promise<T>): Promise<T> {
+// SQLSTATE: five characters, at least one of them a digit, so that errno names such as EPERM do not count.
+const SQLSTATE = /^(?=.*[0-9])[0-9A-Z]{5}$/;
+
+/** A transient failure or any PostgreSQL error. Drizzle wraps the driver error, so the causes are searched. */
+function isDatabaseFailure(error: unknown): boolean {
+  if (isTransientDbError(error)) return true;
+  let current = error;
+  for (let depth = 0; current instanceof Error && depth < 4; depth++) {
+    const { code } = current as { code?: unknown };
+    if (typeof code === "string" && SQLSTATE.test(code)) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+/**
+ * Fails closed: a review read the database did not complete is a 503, never a null or partial rating
+ * (CTR-003). Anything else is a defect and stays a 500.
+ */
+async function fromReviews<T>(
+  requestId: string | undefined,
+  read: (projections: ReviewProjections) => Promise<T>,
+): Promise<T> {
   try {
     return await read({ ...reviews, ...reviewOverrides });
   } catch (error) {
-    logDbWarning("review_projection_unavailable", error);
+    if (error instanceof AppError || !isDatabaseFailure(error)) throw error;
+    logDbWarning("review_projection_unavailable", error, requestId);
     throw serviceUnavailable();
   }
 }
 
-async function ratingsFor(cocktailIds: string[], tx: DbExecutor): Promise<(id: string) => AggregateRating> {
-  const ratings = await fromReviews((projections) => projections.getAggregateRatings(cocktailIds, tx));
+async function ratingsFor(
+  cocktailIds: string[],
+  tx: DbExecutor,
+  requestId: string | undefined,
+): Promise<(id: string) => AggregateRating> {
+  const ratings = await fromReviews(requestId, (projections) => projections.getAggregateRatings(cocktailIds, tx));
   return (id) => ratings.get(id) ?? { averageRating: null, reviewCount: 0 };
 }
 
@@ -355,8 +288,6 @@ function onSnapshot<T>(txOrDb: DbExecutor, read: (tx: DbExecutor) => Promise<T>)
 
 const uuidArray = (ids: string[]) => sql`${sql.param(ids)}::uuid[]`;
 const textArray = (values: string[]) => sql`${sql.param(values)}::text[]`;
-const containsPattern = (term: string) => `%${escapeLikePattern(term)}%`;
-const ilike = (column: SQL, term: string) => sql`${column} ILIKE ${containsPattern(term)} ESCAPE '\\'`;
 
 const timestamps = (row: { createdAt: Date; updatedAt: Date }) => ({
   createdAt: formatUtcIso(row.createdAt),
@@ -382,8 +313,31 @@ async function bottlesByIngredient(ingredientIds: string[], tx: DbExecutor) {
           .select()
           .from(stockedBottles)
           .where(inArray(stockedBottles.ingredientId, ingredientIds))
-          .orderBy(asc(stockedBottles.brandName), asc(stockedBottles.id));
+          .orderBy(asc(byName(stockedBottles.brandName)), asc(stockedBottles.id));
   return groupBy(rows, (row) => row.ingredientId);
+}
+
+/** The bottles a `brand`, `bottleId` or `q` search can report, matched and ordered by PostgreSQL. */
+async function bottleCandidates(
+  ingredientIds: string[],
+  { brand, bottleId, q }: CocktailListQuery,
+  tx: DbExecutor,
+) {
+  if (ingredientIds.length === 0 || !(brand || bottleId || q)) return [];
+  const brandName = sql`${stockedBottles.brandName}`;
+  return tx
+    .select({
+      id: stockedBottles.id,
+      ingredientId: stockedBottles.ingredientId,
+      brandName: stockedBottles.brandName,
+      inStock: stockedBottles.inStock,
+      note: stockedBottles.note,
+      brandMatches: brand ? sql<boolean>`${contains(brandName, brand)}` : sql<boolean>`true`,
+      textMatches: q ? sql<boolean>`${contains(brandName, q)}` : sql<boolean>`false`,
+    })
+    .from(stockedBottles)
+    .where(inArray(stockedBottles.ingredientId, ingredientIds))
+    .orderBy(desc(stockedBottles.inStock), asc(byName(stockedBottles.brandName)), asc(stockedBottles.id));
 }
 
 /** Recipe items with their satisfaction state, per cocktail, plus the bottles behind them. */
@@ -470,15 +424,15 @@ function cocktailFilters(query: CocktailListQuery): SQL | undefined {
 }
 
 const COCKTAIL_ORDER: Record<Exclude<CocktailSort, "rating" | "-rating">, SQL> = {
-  name: asc(cocktails.name),
-  "-name": desc(cocktails.name),
+  name: asc(byName(cocktails.name)),
+  "-name": desc(byName(cocktails.name)),
   createdAt: asc(cocktails.createdAt),
   "-createdAt": desc(cocktails.createdAt),
   updatedAt: asc(cocktails.updatedAt),
   "-updatedAt": desc(cocktails.updatedAt),
 };
 
-async function pageOfCocktails(query: CocktailListQuery, tx: DbExecutor) {
+async function pageOfCocktails(query: CocktailListQuery, tx: DbExecutor, requestId: string | undefined) {
   const where = cocktailFilters(query);
   const { sort, limit, offset } = query;
 
@@ -491,13 +445,18 @@ async function pageOfCocktails(query: CocktailListQuery, tx: DbExecutor) {
       .orderBy(COCKTAIL_ORDER[sort], asc(cocktails.id))
       .limit(limit)
       .offset(offset);
-    const ratingOf = await ratingsFor(rows.map((row) => row.id), tx);
+    const ratingOf = await ratingsFor(rows.map((row) => row.id), tx, requestId);
     return { rows, ratingOf, total: counted!.total };
   }
 
   // Ratings belong to CMP-003, so they are ordered here rather than joined in SQL (< 500 cocktails).
-  const matching = await tx.select({ id: cocktails.id, name: cocktails.name }).from(cocktails).where(where);
-  const ratingOf = await ratingsFor(matching.map((row) => row.id), tx);
+  // They arrive in name order, which the stable sort keeps among equal ratings.
+  const matching = await tx
+    .select({ id: cocktails.id })
+    .from(cocktails)
+    .where(where)
+    .orderBy(COCKTAIL_ORDER.name, asc(cocktails.id));
+  const ratingOf = await ratingsFor(matching.map((row) => row.id), tx, requestId);
   const direction = sort === "rating" ? 1 : -1;
   matching.sort((a, b) => {
     const left = ratingOf(a.id);
@@ -505,9 +464,7 @@ async function pageOfCocktails(query: CocktailListQuery, tx: DbExecutor) {
     return (
       Number(left.averageRating === null) - Number(right.averageRating === null) ||
       direction * ((left.averageRating ?? 0) - (right.averageRating ?? 0)) ||
-      right.reviewCount - left.reviewCount ||
-      a.name.localeCompare(b.name, "en") ||
-      (a.id < b.id ? -1 : 1)
+      right.reviewCount - left.reviewCount
     );
   });
   const ids = matching.slice(offset, offset + limit).map((row) => row.id);
@@ -516,19 +473,19 @@ async function pageOfCocktails(query: CocktailListQuery, tx: DbExecutor) {
   return { rows: ids.map((id) => byId.get(id)!), ratingOf, total: matching.length };
 }
 
-export async function listCocktails(query: CocktailListQuery, txOrDb: DbExecutor = db) {
+export async function listCocktails(query: CocktailListQuery, txOrDb: DbExecutor = db, requestId?: string) {
   return onSnapshot(txOrDb, async (tx) => {
-    const { rows, ratingOf, total } = await pageOfCocktails(query, tx);
+    const { rows, ratingOf, total } = await pageOfCocktails(query, tx, requestId);
     const ids = rows.map((row) => row.id);
     const recipes = await loadRecipes(ids, tx);
     const photos = await photosByCocktail(ids, tx);
+    const usedIngredients = [...recipes.values()].flat().map((item) => item.ingredientId);
+    const candidates = await bottleCandidates([...new Set(usedIngredients)], query, tx);
 
     const items = rows.map((row): CocktailCard => {
       const recipe = recipes.get(row.id) ?? [];
       const gallery = photos.get(row.id) ?? [];
       const hero = gallery.find((photo) => photo.isHero);
-      // Each bottle once, though several items can share an ingredient.
-      const bottles = [...new Map(recipe.flatMap((item) => item.siblings).map((b) => [b.id, b])).values()];
       return {
         id: row.id,
         name: row.name,
@@ -540,7 +497,7 @@ export async function listCocktails(query: CocktailListQuery, txOrDb: DbExecutor
         photoCount: gallery.length,
         heroPhoto: hero ? { id: hero.id, altText: hero.altText, variants: variantsOf(hero) } : null,
         aggregateRating: ratingOf(row.id),
-        matchedBottles: computeMatchedBottles(recipe, bottles, query),
+        matchedBottles: computeMatchedBottles(recipe, candidates, query),
         ...timestamps(row),
       };
     });
@@ -557,7 +514,7 @@ const recipeBottle = ({ id, brandName, inStock, note }: RecipeBottle): RecipeBot
 
 export async function getCocktailDetail(
   id: string,
-  opts: { includeTotalReviewCount?: boolean },
+  opts: DetailOptions,
   txOrDb: DbExecutor = db,
 ): Promise<CocktailDetail | null> {
   if (!isUuid(id)) return null;
@@ -566,9 +523,9 @@ export async function getCocktailDetail(
     if (!row) return null;
     const recipe = (await loadRecipes([row.id], tx)).get(row.id) ?? [];
     const gallery = (await photosByCocktail([row.id], tx)).get(row.id) ?? [];
-    const ratingOf = await ratingsFor([row.id], tx);
+    const ratingOf = await ratingsFor([row.id], tx, opts.requestId);
     const totalReviewCount = opts.includeTotalReviewCount
-      ? await fromReviews((projections) => projections.getCocktailTotalReviewCount(tx, row.id))
+      ? await fromReviews(opts.requestId, (projections) => projections.getCocktailTotalReviewCount(tx, row.id))
       : undefined;
 
     return {
@@ -691,8 +648,8 @@ async function hydrateIngredients(
 }
 
 const INGREDIENT_ORDER: Record<IngredientSort, SQL> = {
-  name: asc(canonicalIngredients.name),
-  "-name": desc(canonicalIngredients.name),
+  name: asc(byName(canonicalIngredients.name)),
+  "-name": desc(byName(canonicalIngredients.name)),
   category: asc(canonicalIngredients.category),
   "-updatedAt": desc(canonicalIngredients.updatedAt),
 };
@@ -703,9 +660,9 @@ export async function listIngredients(query: IngredientListQuery, txOrDb: DbExec
   const where = and(
     q
       ? or(
-          ilike(sql`canonical_ingredients.name`, q),
+          contains(sql`canonical_ingredients.name`, q),
           sql`EXISTS (SELECT 1 FROM stocked_bottles b WHERE b.ingredient_id = canonical_ingredients.id
-            AND ${ilike(sql`b.brand_name`, q)})`,
+            AND ${contains(sql`b.brand_name`, q)})`,
         )
       : undefined,
     categories.length > 0 ? inArray(canonicalIngredients.category, categories) : undefined,
@@ -738,15 +695,15 @@ export async function getIngredientDetail(
 }
 
 const BOTTLE_ORDER: Record<BottleSort, SQL> = {
-  brandName: asc(stockedBottles.brandName),
-  "-brandName": desc(stockedBottles.brandName),
+  brandName: asc(byName(stockedBottles.brandName)),
+  "-brandName": desc(byName(stockedBottles.brandName)),
   "-updatedAt": desc(stockedBottles.updatedAt),
 };
 
 export async function listBottles(query: BottleListQuery, txOrDb: DbExecutor = db) {
   const { q, ingredientId, inStock, sort, limit, offset } = query;
   const where = and(
-    q ? or(ilike(sql`${stockedBottles.brandName}`, q), ilike(sql`${stockedBottles.note}`, q)) : undefined,
+    q ? or(contains(sql`${stockedBottles.brandName}`, q), contains(sql`${stockedBottles.note}`, q)) : undefined,
     ingredientId === null ? undefined : eq(stockedBottles.ingredientId, ingredientId),
     inStock === null ? undefined : eq(stockedBottles.inStock, inStock),
   );

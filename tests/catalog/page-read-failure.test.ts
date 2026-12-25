@@ -14,6 +14,7 @@ import {
   listIngredients,
 } from "@/modules/catalog/read-service";
 
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ "x-request-id": "req_admin" }) }));
 vi.mock("@/components/access/cohost-page", () => ({ requireCoHostPage: async () => true }));
 vi.mock("@/modules/access/page-auth", () => ({
   authenticatePage: async () => ({ ok: true, auth: { requestId: "req_1" } }),
@@ -95,15 +96,27 @@ describe("SEC-N3 page read failures", () => {
     expect(output.join("\n")).not.toMatch(LEAKS);
   });
 
+  it("the guest pages give the review read their request id", async () => {
+    vi.mocked(listCocktails).mockRejectedValueOnce(databaseError());
+    vi.mocked(getCocktailDetail).mockRejectedValueOnce(databaseError());
+    const cocktailId = "01941f2a-0000-7000-8000-000000000001";
+    await expect(CatalogPage({ searchParams: Promise.resolve({}) })).rejects.toThrow();
+    await expect(
+      CocktailDetailPage({ params: Promise.resolve({ cocktailId }), searchParams: Promise.resolve({}) }),
+    ).rejects.toThrow();
+    expect(listCocktails).toHaveBeenCalledWith(expect.anything(), undefined, "req_1");
+    expect(getCocktailDetail).toHaveBeenCalledWith(cocktailId, { includeTotalReviewCount: false, requestId: "req_1" });
+  });
+
   it.each([
     ["cocktails", CocktailsPage, listCocktails, "admin_cocktails_read_failed"],
     ["inventory", InventoryPage, listIngredients, "admin_inventory_read_failed"],
-  ] as const)("the admin %s page logs only its event and renders no data", async (_, page, read, event) => {
+  ] as const)("the admin %s page logs its event, request id and code, and renders no data", async (_, page, read, event) => {
     vi.mocked(read).mockRejectedValueOnce(databaseError());
     const element = await page();
     expect(element.props.ready).toBe(false);
     expect(element.props.children).toBeFalsy();
-    expect(logged()).toEqual([{ level: "error", event }]);
+    expect(logged()).toEqual([{ level: "warn", event, requestId: "req_admin", error: "Error", code: "57014" }]);
     expect(output.join("\n")).not.toMatch(LEAKS);
   });
 });

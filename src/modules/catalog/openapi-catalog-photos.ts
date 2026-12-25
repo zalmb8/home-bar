@@ -70,7 +70,9 @@ const ERRORS = {
   415: "Wrong Content-Type, or a disallowed image format.",
   422: "VALIDATION_ERROR, including the 20 photo gallery limit.",
   429: "Rate limit exceeded.",
+  500: "INTERNAL_ERROR: an unexpected server failure.",
   503: "SERVICE_UNAVAILABLE. A busy upload or image pipeline sends Retry-After: 5.",
+  504: "GATEWAY_TIMEOUT. Retryable.",
 } as const;
 
 type Status = keyof typeof ERRORS;
@@ -117,7 +119,7 @@ export function registerCatalogPhotoRoutes(): void {
     },
     responses: {
       201: json("The stored photo.", cocktailPhoto),
-      ...errors([400, 401, 403, 404, 409, 413, 415, 422, 429, 503]),
+      ...errors([400, 401, 403, 404, 409, 413, 415, 422, 429, 500, 503, 504]),
     },
   });
 
@@ -133,7 +135,7 @@ export function registerCatalogPhotoRoutes(): void {
     },
     responses: {
       200: json("The updated photo.", cocktailPhoto),
-      ...errors([400, 401, 403, 404, 413, 415, 422, 429, 503]),
+      ...errors([400, 401, 403, 404, 413, 415, 422, 429, 500, 503, 504]),
     },
   });
 
@@ -149,7 +151,7 @@ export function registerCatalogPhotoRoutes(): void {
     },
     responses: {
       200: json("The reordered gallery.", z.object({ cocktailId: z.string(), photos: z.array(cocktailPhoto) })),
-      ...errors([400, 401, 403, 404, 413, 415, 422, 429, 503]),
+      ...errors([400, 401, 403, 404, 413, 415, 422, 429, 500, 503, 504]),
     },
   });
 
@@ -169,7 +171,7 @@ export function registerCatalogPhotoRoutes(): void {
           remainingPhotoCount: z.int().min(0),
         }),
       ),
-      ...errors([400, 401, 403, 404, 429, 503]),
+      ...errors([400, 401, 403, 404, 429, 500, 503, 504]),
     },
   });
 }

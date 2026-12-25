@@ -11,7 +11,7 @@ import { emptyBody, PAIRING_BROWSER_POLICY } from "@/modules/access/openapi-acce
 
 export const POST = (request: Request): Promise<Response> =>
   accessRoute(request, PAIRING_BROWSER_POLICY, async (auth) => {
-    Object.assign(auth.rateLimitHeaders, await countPairingCreate(request.headers));
+    Object.assign(auth.rateLimitHeaders, await countPairingCreate(request.headers, auth.requestId));
     parseBody(await readBodyText(request), emptyBody);
     const { pollSecret, body } = await createPairing();
     auth.setCookieHeaders.push(

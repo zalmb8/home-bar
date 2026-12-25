@@ -8,7 +8,7 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { apiTokens, promotionDisplaySessions, rateLimitBuckets, userSessions } from "@/db/schema/access";
 import { getEnv } from "@/env";
-import { serviceUnavailable } from "@/lib/http/errors";
+import { type AppError, loggableErrorCode, serviceUnavailable } from "@/lib/http/errors";
 import { applyRateLimitHeaders } from "@/lib/http/headers";
 
 export interface RateLimitDecision {
@@ -22,17 +22,22 @@ export interface RateLimitDecision {
 
 /** Error type and SQLSTATE/errno only: driver messages can carry SQL and parameters. */
 export function logDbWarning(event: string, err: unknown, requestId?: string): void {
-  const error = err as { name?: string; code?: unknown; cause?: { code?: unknown } } | null;
-  const code = error?.code ?? error?.cause?.code;
+  const error = err as { name?: string } | null;
   console.warn(
     JSON.stringify({
       level: "warn",
       event,
       requestId: requestId ?? null,
       error: error?.name ?? typeof err,
-      code: typeof code === "string" && /^[0-9A-Z_]{2,32}$/.test(code) ? code : null,
+      code: loggableErrorCode(err) ?? null,
     }),
   );
+}
+
+/** Names the cause of a deliberate 503, which the response body does not. */
+export function failClosed(code: string, requestId?: string): AppError {
+  logDbWarning("request_failed_closed", { name: "FailClosed", code }, requestId);
+  return serviceUnavailable();
 }
 
 // Trusted client IP.
@@ -62,7 +67,7 @@ function rateLimitAddress(ip: string): string {
  * The client address for rate-limit keys, with IPv6 reduced to its /64. The rightmost entry is the one
  * our single trusted proxy appended; earlier ones are client input.
  */
-export function extractClientIp(headers: Headers): string {
+export function extractClientIp(headers: Headers, requestId?: string): string {
   const name = getEnv().TRUSTED_PROXY_IP_HEADER;
   const ip = name
     ? headers
@@ -73,7 +78,7 @@ export function extractClientIp(headers: Headers): string {
         .at(-1)
     : undefined;
   if (!ip) {
-    if (process.env.NODE_ENV === "production") throw serviceUnavailable();
+    if (process.env.NODE_ENV === "production") throw failClosed("TRUSTED_PROXY_IP_MISSING", requestId);
     return "unknown-peer";
   }
   // bucket_key is varchar(160): an oversized value is digested so it can neither overflow nor collide.
