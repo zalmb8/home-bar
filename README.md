@@ -187,10 +187,12 @@ docker build -t home-bar-soak .
 
 # Published on loopback only: the signing secret above is public.
 # --memory-swap equal to --memory allows no swap, so outgrowing 512 MB kills the server.
+# Attach to the postgres_test Compose network so the container reaches it by service name.
+soak_net="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$(docker compose ps -q postgres_test)")"
 docker run -d --name home-bar-soak --memory=512m --memory-swap=512m \
-  --add-host=host.docker.internal:host-gateway \
+  --network "$soak_net" \
   -p 127.0.0.1:3100:3000 \
-  -e DATABASE_URL="${TEST_DATABASE_URL/127.0.0.1/host.docker.internal}" \
+  -e DATABASE_URL="${TEST_DATABASE_URL/127.0.0.1:5433/postgres_test:5432}" \
   -e APP_SIGNING_SECRET -e COHOST_ALLOWLIST \
   -e GOOGLE_CLIENT_ID=test-client -e GOOGLE_CLIENT_SECRET=test-secret \
   -e APP_ENV=test -e APP_ORIGIN=http://127.0.0.1:3100 \
