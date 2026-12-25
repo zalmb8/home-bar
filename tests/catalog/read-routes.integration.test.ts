@@ -30,6 +30,9 @@ import { openApiRegistry } from "@/lib/openapi/registry";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import {
+  BOTTLE_SORTS,
+  COCKTAIL_SORTS,
+  INGREDIENT_SORTS,
   getCatalogFilterFacets,
   getCocktailDetail,
   listBottles,
@@ -686,6 +689,68 @@ describe("T14 CTR-005 failures fail closed", () => {
   });
 });
 
+describe("#81 only a database failure is a retryable 503", () => {
+  const bug = async (): Promise<never> => {
+    throw new TypeError("ratings.get is not a function");
+  };
+
+  it("answers 500 when the review projection has a programming error", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    setReviewProjectionsForTest({ getAggregateRatings: bug });
+    for (const reply of [await list(), await list("sort=-rating"), await detail(drinks["Detail Sour"]!)]) {
+      expect(reply.status).toBe(500);
+      expect(reply.body.error.code).toBe("INTERNAL_ERROR");
+    }
+    expect(warn.mock.calls.join()).not.toContain("review_projection_unavailable");
+    error.mockRestore();
+    warn.mockRestore();
+  });
+
+  it("logs the request id of the response with the unavailable projection", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const down = async (): Promise<never> => {
+      throw new Error("Connection terminated unexpectedly");
+    };
+    const cases = [
+      { overrides: { getAggregateRatings: down }, call: () => list() },
+      { overrides: { getAggregateRatings: down }, call: () => list("sort=rating") },
+      { overrides: { getAggregateRatings: down }, call: () => detail(drinks["Detail Sour"]!) },
+      {
+        overrides: { getCocktailTotalReviewCount: down },
+        call: async () => detail(drinks["Detail Sour"]!, { cookie: await session(users.host) }),
+      },
+    ];
+    for (const { overrides, call } of cases) {
+      warn.mockClear();
+      setReviewProjectionsForTest(overrides);
+      const reply = await call();
+      expect(reply.status).toBe(503);
+      expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+        expect.objectContaining({
+          event: "review_projection_unavailable",
+          requestId: reply.headers.get("x-request-id"),
+        }),
+      );
+    }
+    warn.mockRestore();
+  });
+});
+
+describe("#81 published sorts", () => {
+  it("are the ones the routes parse", () => {
+    const paths = buildOpenApiDocument().paths!;
+    for (const [path, sorts] of [
+      ["cocktails", COCKTAIL_SORTS],
+      ["ingredients", INGREDIENT_SORTS],
+      ["bottles", BOTTLE_SORTS],
+    ] as const) {
+      const parameters = paths[`/api/v1/${path}`]!.get!.parameters as Array<{ name: string; schema: { enum?: string[] } }>;
+      expect(parameters.find((parameter) => parameter.name === "sort")!.schema.enum).toEqual(sorts);
+    }
+  });
+});
+
 describe("T15 ingredients, bottles and authentication", () => {
   it("sends bottles as null unless asked for", async () => {
     const without = await ingredientList();
@@ -874,7 +939,7 @@ describe("VER-004 OpenAPI and response boundaries", () => {
       expect(operation, name).toBeDefined();
       const statuses = Object.keys(operation!.responses);
       expect(statuses.some((status) => status.startsWith("2")), name).toBe(true);
-      expect(statuses, name).toEqual(expect.arrayContaining(["401", "403", "429", "503"]));
+      expect(statuses, name).toEqual(expect.arrayContaining(["401", "403", "429", "500", "503"]));
       for (const [status, body] of Object.entries(operation!.responses)) {
         const schema = Object.values(body.content ?? {})[0]?.schema;
         expect(schema, `${name} ${status}`).toBeDefined();

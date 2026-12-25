@@ -23,6 +23,7 @@ import {
 // Only API Tokens carry a scope, so no browser principal but a Co-Host passes.
 const viewerOf = (auth: AuthContext) => ({
   includeTotalReviewCount: auth.principalType === "COHOST_BROWSER" || auth.apiTokenScope === "admin",
+  requestId: auth.requestId,
 });
 
 type Context = { params: Promise<{ cocktailId: string }> };

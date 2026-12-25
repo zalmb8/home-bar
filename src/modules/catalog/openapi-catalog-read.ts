@@ -1,4 +1,5 @@
-// Handler-free: route policy and OpenAPI registration of the STR-020 Catalog Viewer reads (CTR-003).
+// Handler-free: route policy, sort allowlists, response schemas and OpenAPI registration of the STR-020
+// Catalog Viewer reads (CTR-003). The read service takes its sorts and response types from here.
 import { z } from "zod";
 
 import { INGREDIENT_CATEGORIES } from "@/db/schema/catalog";
@@ -13,6 +14,19 @@ export const CATALOG_READ_POLICY = {
   rateLimitBucket: "api_read",
   failureMode: "api_json",
 } satisfies RoutePolicy;
+
+export const COCKTAIL_SORTS = [
+  "name",
+  "-name",
+  "rating",
+  "-rating",
+  "createdAt",
+  "-createdAt",
+  "updatedAt",
+  "-updatedAt",
+] as const;
+export const INGREDIENT_SORTS = ["name", "-name", "category", "-updatedAt"] as const;
+export const BOTTLE_SORTS = ["brandName", "-brandName", "-updatedAt"] as const;
 
 const uuid = z.string().openapi({ format: "uuid" });
 const dateTime = z.string().openapi({ format: "date-time" });
@@ -38,14 +52,14 @@ const missingItem = z.object({
   reason: z.enum(["ingredient_out_of_stock", "pinned_bottle_out_of_stock"]),
 });
 const aggregateRating = z.object({ averageRating: z.number().min(1).max(5).nullable(), reviewCount: total });
-const variant = z.object({
+export const variant = z.object({
   url: z.string().openapi({ example: "/api/v1/media/cocktails/{photoId}/thumb" }),
   width: z.int().min(1),
   height: z.int().min(1),
   byteSize: z.int().min(1),
   mimeType: z.literal("image/webp"),
 });
-const variants = z.object({ thumb: variant, detail: variant, display: variant });
+export const variants = z.object({ thumb: variant, detail: variant, display: variant });
 
 const cocktailFields = {
   id: uuid,
@@ -61,7 +75,7 @@ const cocktailFields = {
   updatedAt: dateTime,
 };
 
-const cocktailCard = openApiRegistry.register(
+export const cocktailCard = openApiRegistry.register(
   "CocktailCard",
   z.object({
     ...cocktailFields,
@@ -81,9 +95,9 @@ const cocktailCard = openApiRegistry.register(
 );
 
 const recipeBottleFields = { id: uuid, brandName: z.string(), inStock: z.boolean(), note: nullableString };
-const recipeBottle = z.object(recipeBottleFields);
+export const recipeBottle = z.object(recipeBottleFields);
 
-const cocktailDetail = openApiRegistry.register(
+export const cocktailDetail = openApiRegistry.register(
   "CocktailDetail",
   z.object({
     ...cocktailFields,
@@ -126,7 +140,7 @@ const bottleSummaryFields = {
   createdAt: dateTime,
   updatedAt: dateTime,
 };
-const bottleSummary = openApiRegistry.register("StockedBottleSummary", z.object(bottleSummaryFields));
+export const bottleSummary = openApiRegistry.register("StockedBottleSummary", z.object(bottleSummaryFields));
 
 const ingredientFields = {
   id: uuid,
@@ -141,7 +155,7 @@ const ingredientFields = {
   createdAt: dateTime,
   updatedAt: dateTime,
 };
-const ingredientListItem = openApiRegistry.register(
+export const ingredientListItem = openApiRegistry.register(
   "IngredientListItem",
   z.object({
     ...ingredientFields,
@@ -153,7 +167,7 @@ const ingredient = openApiRegistry.register(
   z.object({ ...ingredientFields, bottles: z.array(bottleSummary) }),
 );
 
-const bottleListItem = openApiRegistry.register(
+export const bottleListItem = openApiRegistry.register(
   "BottleListItem",
   z.object({ ...bottleSummaryFields, ingredientId: uuid, ingredientName: z.string(), ingredientCategory: category }),
 );
@@ -165,6 +179,7 @@ const ERRORS = {
   404: "NOT_FOUND.",
   422: "VALIDATION_ERROR: invalid query parameter, listed in details.fields.",
   429: "RATE_LIMITED: more than the API Token read quota. Includes Retry-After.",
+  500: "INTERNAL_ERROR: an unexpected server failure.",
   503: "SERVICE_UNAVAILABLE: a dependency is temporarily unavailable. Retryable.",
 } as const;
 
@@ -182,22 +197,19 @@ const ROUTES = [
         baseSpirit: facet,
         flavorProfile: facet,
         tag: facet,
-        sort: z
-          .enum(["name", "-name", "rating", "-rating", "createdAt", "-createdAt", "updatedAt", "-updatedAt"])
-          .default("name")
-          .optional(),
+        sort: z.enum(COCKTAIL_SORTS).default("name").optional(),
         ...page,
       }),
     },
     response: createPaginatedSchema(cocktailCard),
-    errors: [401, 403, 422, 429, 503],
+    errors: [401, 403, 422, 429, 500, 503],
   },
   {
     path: "/api/v1/cocktails/{cocktailId}",
     summary: "Fetch one Cocktail with its recipe, photos and rating.",
     request: { params: z.object({ cocktailId: uuid }) },
     response: cocktailDetail,
-    errors: [400, 401, 403, 404, 429, 503],
+    errors: [400, 401, 403, 404, 429, 500, 503],
   },
   {
     path: "/api/v1/ingredients",
@@ -208,19 +220,19 @@ const ROUTES = [
         category: z.array(category).optional(),
         inStock: flag.optional(),
         includeBottles: flag.default("false").optional(),
-        sort: z.enum(["name", "-name", "category", "-updatedAt"]).default("name").optional(),
+        sort: z.enum(INGREDIENT_SORTS).default("name").optional(),
         ...page,
       }),
     },
     response: createPaginatedSchema(ingredientListItem),
-    errors: [401, 403, 422, 429, 503],
+    errors: [401, 403, 422, 429, 500, 503],
   },
   {
     path: "/api/v1/ingredients/{ingredientId}",
     summary: "Fetch one Canonical Ingredient with its Stocked Bottles.",
     request: { params: z.object({ ingredientId: uuid }) },
     response: ingredient,
-    errors: [400, 401, 403, 404, 429, 503],
+    errors: [400, 401, 403, 404, 429, 500, 503],
   },
   {
     path: "/api/v1/bottles",
@@ -230,12 +242,12 @@ const ROUTES = [
         q: search,
         ingredientId: uuid.optional(),
         inStock: flag.optional(),
-        sort: z.enum(["brandName", "-brandName", "-updatedAt"]).default("brandName").optional(),
+        sort: z.enum(BOTTLE_SORTS).default("brandName").optional(),
         ...page,
       }),
     },
     response: createPaginatedSchema(bottleListItem),
-    errors: [401, 403, 422, 429, 503],
+    errors: [401, 403, 422, 429, 500, 503],
   },
 ] as const;
 

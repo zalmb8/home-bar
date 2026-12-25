@@ -200,6 +200,7 @@ async function create<T>(request: IdempotentRequest, work: (tx: DbTransaction) =
 
 export interface CocktailViewer {
   includeTotalReviewCount: boolean;
+  requestId?: string;
 }
 
 const emptyToNull = (value: string | null | undefined): string | null => value || null;
