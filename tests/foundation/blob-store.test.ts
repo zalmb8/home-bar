@@ -1,5 +1,5 @@
 // VER-001 T11 and T12.
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -71,6 +71,10 @@ describe("T11: LocalFsMediaBlobStore round-trip", () => {
     for (const dir of ["media", "media/cocktails", `media/cocktails/${UUID_A}/${UUID_B}`]) {
       expect((await stat(path.join(root, dir))).mode & 0o777, dir).toBe(0o700);
     }
+    // One written from a Buffer, one from a stream.
+    for (const key of [COCKTAIL_KEY, AVATAR_KEY]) {
+      expect((await stat(path.join(root, "media", key))).mode & 0o777, key).toBe(0o600);
+    }
 
     await store.delete(COCKTAIL_KEY);
     expect(await store.getStream(COCKTAIL_KEY)).toBeNull();
@@ -80,6 +84,27 @@ describe("T11: LocalFsMediaBlobStore round-trip", () => {
   it("yields nothing for a prefix with no objects", async () => {
     const store = new LocalFsMediaBlobStore({ localMediaDir: path.join(root, "empty") });
     expect(await list(store.listPrefix("cocktails/"))).toHaveLength(0);
+  });
+
+  it("refuses a symlinked directory on the way to a key, for every operation", async () => {
+    const media = path.join(root, "linked");
+    const outside = path.join(root, "outside");
+    await mkdir(path.join(outside, UUID_B), { recursive: true });
+    await writeFile(path.join(outside, UUID_B, "thumb.webp"), "secret");
+    await mkdir(path.join(media, "cocktails"), { recursive: true });
+    await symlink(outside, path.join(media, "cocktails", UUID_A));
+    const store = new LocalFsMediaBlobStore({ localMediaDir: media });
+
+    await expect(store.getStream(COCKTAIL_KEY)).rejects.toBeInstanceOf(InvalidMediaKeyError);
+    await expect(store.put({ key: COCKTAIL_KEY, body: Buffer.from("x"), contentType })).rejects.toBeInstanceOf(
+      InvalidMediaKeyError,
+    );
+    await expect(store.delete(COCKTAIL_KEY)).rejects.toBeInstanceOf(InvalidMediaKeyError);
+    await expect(list(store.listPrefix(`cocktails/${UUID_A}/`))).rejects.toBeInstanceOf(InvalidMediaKeyError);
+    // A walk from above skips the link rather than following it.
+    expect(await list(store.listPrefix("cocktails/"))).toEqual([]);
+    expect(await readdir(path.join(outside, UUID_B))).toEqual(["thumb.webp"]);
+    expect((await stat(path.join(outside, UUID_B, "thumb.webp"))).size).toBe(6);
   });
 
   it("rejects an already consumed Readable instead of storing an empty object", async () => {
