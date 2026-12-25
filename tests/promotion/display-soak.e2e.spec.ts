@@ -288,9 +288,11 @@ test.describe("T22", () => {
         peakHeroCache = Math.max(peakHeroCache, counts.heroes);
         peakAvatarCache = Math.max(peakAvatarCache, counts.avatars);
       }
-      // The rest of the 15s slide, in two steps so that no check-in outlives its 10s timeout.
-      await advance(7_200);
-      await runFor(7_200);
+      // The rest of the 15s slide. No step may reach the display's 5s storage timeout: a media write still
+      // running is then given up on, the next one overlaps it and the cache can pass its ceiling.
+      await advance(4_800);
+      await advance(4_800);
+      await runFor(4_800);
       // A slide that never changes here is a frozen timer and fails the run.
       // Compared with the name from before the 600ms step: a check-in in that step can drop the slide
       // on screen and advance at once, and the next change then falls after the clock stops.
