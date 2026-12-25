@@ -186,7 +186,8 @@ DATABASE_URL="$TEST_DATABASE_URL" npm run db:migrate
 docker build -t home-bar-soak .
 
 # Published on loopback only: the signing secret above is public.
-docker run -d --name home-bar-soak --memory=512m \
+# --memory-swap equal to --memory allows no swap, so outgrowing 512 MB kills the server.
+docker run -d --name home-bar-soak --memory=512m --memory-swap=512m \
   --add-host=host.docker.internal:host-gateway \
   -p 127.0.0.1:3100:3000 \
   -e DATABASE_URL="${TEST_DATABASE_URL/127.0.0.1/host.docker.internal}" \
@@ -201,10 +202,16 @@ curl -sf -o /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0
 E2E_BASE_URL=http://127.0.0.1:3100 SOAK_REALTIME_MINUTES=480 \
   npx playwright test tests/promotion/display-soak.e2e.spec.ts --project=display-soak -g "real-time soak"
 
+# Run the rest whether the soak passed or failed.
 # Expect "false 0 true": not killed for memory, never restarted, still running.
 docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}} {{.State.Running}}' home-bar-soak
-docker rm -f home-bar-soak
+# Removing the container deletes its log, so save it first. A failed save keeps the container.
+soak_log="$(mktemp)"
+docker logs home-bar-soak > "$soak_log" 2>&1 && docker rm -f home-bar-soak
+echo "Server log: $soak_log"
 ```
+
+The soak polls `GET /api/health` every 5 seconds and once more at the end, and fails if the server does not answer `200`.
 
 On Linux, `mktemp -d` makes a directory that the container's user (uid 1001) probably cannot read, so run `chmod 755 "$LOCAL_MEDIA_DIR"` first.
 
