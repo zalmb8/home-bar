@@ -35,7 +35,12 @@ export default defineConfig({
           include: ["tests/**/*.integration.test.ts"],
           environment: "node",
           testTimeout: 30_000,
-          fileParallelism: false,
+          hookTimeout: 60_000,
+          fileParallelism: true,
+          pool: "forks",
+          maxWorkers: 6,
+          // Vitest rejects projects in one group with different maxWorkers, so this one runs on its own.
+          sequence: { groupOrder: 1 },
         },
       },
     ],
