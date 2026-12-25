@@ -145,7 +145,11 @@ async function seed(client: pg.Client): Promise<void> {
      VALUES ($1, $3, $4, 'api_token', NULL, $6, 'spam'), ($2, $3, $5, 'cohost', $5, NULL, NULL)`,
     [id.apiHide, id.cohostHide, id.cocktail2, id.guest, id.cohost, id.token],
   );
-  await run("UPDATE promotion_mode_settings SET slide_duration_seconds = 42, rotate_comments_within_slide = false");
+  // A fixed updated_at, unlike the one source and restore target both cloned, so T17 proves it is restored.
+  await run(
+    `UPDATE promotion_mode_settings SET slide_duration_seconds = 42, rotate_comments_within_slide = false,
+       updated_at = '2026-01-02T03:04:05Z'`,
+  );
   await run(
     `INSERT INTO promotion_cocktail_overrides (cocktail_id, override_type, pin_order) VALUES
        ($1, 'pinned', 0), ($2, 'excluded', NULL)`,

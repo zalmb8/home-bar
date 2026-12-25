@@ -59,7 +59,6 @@ let mediaDir: string;
 let workDir: string;
 
 beforeAll(async () => {
-  process.env.TEST_DATABASE_URL ??= process.env.DATABASE_URL;
   database = await createMigratedDb("ver003_export");
   pool = new pg.Pool({ connectionString: database.url, max: 4 });
   db = drizzle(pool, { schema });

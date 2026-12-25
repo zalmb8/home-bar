@@ -16,8 +16,12 @@ export function urlForDatabase(name: string): string {
   return url.toString();
 }
 
+function adminClient(): pg.Client {
+  return new pg.Client({ connectionString: urlForDatabase("postgres"), connectionTimeoutMillis: 5_000 });
+}
+
 export async function admin(statement: string): Promise<void> {
-  const client = new pg.Client({ connectionString: urlForDatabase("postgres") });
+  const client = adminClient();
   await client.connect();
   try {
     await client.query(statement);
@@ -37,7 +41,7 @@ function ephemeralDb(name: string): EphemeralDb {
 }
 
 export async function createEphemeralDb(prefix: string): Promise<EphemeralDb> {
-  const name = `${prefix}_${randomBytes(6).toString("hex")}`;
+  const name = assertDatabaseName(`${prefix}_${randomBytes(6).toString("hex")}`);
   await admin(`CREATE DATABASE ${name}`);
   return ephemeralDb(name);
 }
@@ -59,7 +63,7 @@ export async function createMigratedDb(prefix: string): Promise<EphemeralDb> {
     try {
       await provisionCanonicalSchema(db.url);
     } catch (error) {
-      await db.drop();
+      await db.drop().catch((cleanup) => console.error("cleanup drop failed", cleanup));
       throw error;
     }
     return db;
@@ -67,16 +71,13 @@ export async function createMigratedDb(prefix: string): Promise<EphemeralDb> {
 
   assertDatabaseName(template);
   const name = assertDatabaseName(`${prefix}_${randomBytes(6).toString("hex")}`);
-  const client = new pg.Client({ connectionString: urlForDatabase("postgres") });
+  const client = adminClient();
   await client.connect();
   try {
     // Parallel workers clone one at a time; concurrent clones of one source can fail with 55006.
+    // Ending this dedicated session releases the lock.
     await client.query("SELECT pg_advisory_lock(hashtext($1))", [template]);
-    try {
-      await client.query(`CREATE DATABASE ${name} TEMPLATE ${template}`);
-    } finally {
-      await client.query("SELECT pg_advisory_unlock(hashtext($1))", [template]);
-    }
+    await client.query(`CREATE DATABASE ${name} TEMPLATE ${template}`);
   } finally {
     await client.end();
   }

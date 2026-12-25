@@ -13,7 +13,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     // Closes its pool before returning: a database with open connections cannot be cloned.
     await provisionCanonicalSchema(urlForDatabase(templateName));
   } catch (error) {
-    await drop();
+    await drop().catch((cleanup) => console.error("cleanup drop failed", cleanup));
     throw error;
   }
   // Workers are forked after globalSetup, so they inherit this.
