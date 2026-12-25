@@ -79,6 +79,21 @@ describe("T5: GET /api/health", () => {
     });
   });
 
+  it("answers a concurrent burst from one database query (#4)", async () => {
+    await useDatabase(testDatabaseUrl());
+    setLibheifProbeStateForTest("ok");
+    const pool = (getDb() as unknown as { $client: pg.Pool }).$client;
+    const query = vi.spyOn(pool, "query");
+    try {
+      const responses = await Promise.all(Array.from({ length: 30 }, () => GET(request())));
+      expect(responses.map((response) => response.status)).toEqual(Array(30).fill(200));
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(pool.totalCount).toBe(1);
+    } finally {
+      query.mockRestore();
+    }
+  });
+
   it("returns a sanitized 503 when the database is unreachable", async () => {
     await useDatabase("postgresql://homebar:health-password-sentinel@127.0.0.1:1/health_db_sentinel");
     setLibheifProbeStateForTest("ok");

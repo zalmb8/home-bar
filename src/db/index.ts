@@ -14,7 +14,10 @@ type Connection = { pool: pg.Pool; db: DbClient };
 
 // On globalThis in every environment: Next bundles instrumentation and route handlers separately,
 // and closeDb() must drain the pool the routes use. It also survives HMR reloads in development.
-const globalCache = globalThis as typeof globalThis & { __homeBarDb?: Connection };
+const globalCache = globalThis as typeof globalThis & {
+  __homeBarDb?: Connection;
+  __homeBarDbProbe?: Promise<boolean>;
+};
 
 function connect(): Connection {
   const env = getEnv();
@@ -100,26 +103,42 @@ export async function guardedTransaction<T>(
   }
 }
 
+/**
+ * The `SELECT 1` now in flight, or a new one. /api/health is unauthenticated, so a burst against a
+ * slow database must not fill the pool. The probe is dropped when its query settles, never cached,
+ * and not when a caller stops waiting: a query still running still holds its connection.
+ * connectionTimeoutMillis, then query_timeout, bound it.
+ */
+function readinessProbe(): Promise<boolean> {
+  if (globalCache.__homeBarDbProbe) return globalCache.__homeBarDbProbe;
+  const probe: Promise<boolean> = (async () => {
+    await getDb().execute(sql`SELECT 1`);
+    return true;
+  })()
+    // Driver errors can carry connection details, so only the boolean leaves this function.
+    .catch(() => false)
+    .finally(() => {
+      // closeDb() may have dropped this probe and a newer one may have taken its place.
+      if (globalCache.__homeBarDbProbe === probe) delete globalCache.__homeBarDbProbe;
+    });
+  globalCache.__homeBarDbProbe = probe;
+  return probe;
+}
+
 export async function checkDbReadiness(timeoutMs = 2000): Promise<{ ok: boolean; latencyMs: number }> {
   const startedAt = Date.now();
   let timer: NodeJS.Timeout | undefined;
-  let ok = false;
-  try {
-    const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("readiness timeout")), timeoutMs);
-    });
-    await Promise.race([getDb().execute(sql`SELECT 1`), timeout]);
-    ok = true;
-  } catch {
-    // Driver errors can carry connection details, so only the boolean leaves this function.
-  } finally {
-    clearTimeout(timer);
-  }
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  const ok = await Promise.race([readinessProbe(), timeout]);
+  clearTimeout(timer);
   return { ok, latencyMs: Date.now() - startedAt };
 }
 
 export async function closeDb(): Promise<void> {
   const connection = globalCache.__homeBarDb;
   delete globalCache.__homeBarDb;
+  delete globalCache.__homeBarDbProbe;
   await connection?.pool.end();
 }
