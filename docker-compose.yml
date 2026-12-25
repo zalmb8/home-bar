@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: homebar
       POSTGRES_DB: homebar
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -23,7 +23,7 @@ services:
       POSTGRES_PASSWORD: homebar
       POSTGRES_DB: homebar_test
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     tmpfs:
       - /var/lib/postgresql/data
     # Throwaway data on tmpfs: durability is off, and parallel test files need more connections.
