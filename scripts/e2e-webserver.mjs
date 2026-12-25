@@ -41,28 +41,36 @@ function npmRun(script) {
   if (status !== 0) fail(`npm run ${script} failed (${error?.message ?? signal ?? `exit ${status}`})`);
 }
 
-/** The latest modification time at or under a path. Directories count, so deletions and renames do. */
-function newestMtime(path) {
+/**
+ * The latest change at or under a path. The change time counts too, because `cp -p` and `mv` keep an
+ * old modification time. Directories count, so deletions and renames inside them do.
+ */
+function newestChange(path) {
   const stat = fs.statSync(path, { throwIfNoEntry: false });
   if (!stat) return 0;
-  if (!stat.isDirectory()) return stat.mtimeMs;
-  return fs.readdirSync(path).reduce((newest, name) => Math.max(newest, newestMtime(join(path, name))), stat.mtimeMs);
+  const own = Math.max(stat.mtimeMs, stat.ctimeMs);
+  if (!stat.isDirectory()) return own;
+  return fs.readdirSync(path).reduce((newest, name) => Math.max(newest, newestChange(join(path, name))), own);
 }
 
-/** The variables `next build` inlines into the client bundle. */
-function publicEnv() {
-  return JSON.stringify(
-    Object.entries(process.env)
+/**
+ * What a build was made from, apart from file contents: the inputs that exist, since a deleted root
+ * file leaves no newer time behind, and the variables `next build` inlines into the client bundle.
+ */
+function buildShape() {
+  return JSON.stringify({
+    inputs: BUILD_INPUTS.filter((path) => fs.existsSync(path)).sort(),
+    publicEnv: Object.entries(process.env)
       .filter(([name]) => name.startsWith("NEXT_PUBLIC_"))
       .sort(([a], [b]) => a.localeCompare(b)),
-  );
+  });
 }
 
 function buildIsCurrent() {
   if (!BUILD_OUTPUTS.every((path) => fs.existsSync(path))) return false;
-  if (fs.readFileSync(STAMP, "utf8") !== publicEnv()) return false;
+  if (fs.readFileSync(STAMP, "utf8") !== buildShape()) return false;
   const builtAt = fs.statSync(STAMP).mtimeMs;
-  return BUILD_INPUTS.every((path) => newestMtime(path) < builtAt);
+  return BUILD_INPUTS.every((path) => newestChange(path) < builtAt);
 }
 
 function build() {
@@ -70,10 +78,11 @@ function build() {
   fs.rmSync(STAMP, { force: true });
   // Taken before the build, so a file edited while it runs makes the next run build again.
   const startedAt = new Date();
+  const shape = buildShape();
   npmRun("build");
   fs.cpSync("public", ".next/standalone/public", { recursive: true, force: true });
   fs.cpSync(".next/static", ".next/standalone/.next/static", { recursive: true, force: true });
-  fs.writeFileSync(STAMP, publicEnv());
+  fs.writeFileSync(STAMP, shape);
   fs.utimesSync(STAMP, startedAt, startedAt);
 }
 
@@ -98,6 +107,8 @@ if (logPath) fs.writeFileSync(logPath, "");
 const log = logPath ? fs.openSync(logPath, "a") : undefined;
 
 const server = spawn(process.execPath, [SERVER], { stdio: ["inherit", "pipe", "pipe"] });
+// However this process ends, the server must not outlive it and keep the port.
+process.on("exit", () => server.kill());
 for (const [from, to] of [
   [server.stdout, process.stdout],
   [server.stderr, process.stderr],
@@ -105,7 +116,12 @@ for (const [from, to] of [
   // Whoever reads our output may go away first; the server's output still belongs in the log.
   to.on("error", () => {});
   from.on("data", (chunk) => {
-    if (log !== undefined) fs.writeSync(log, chunk);
+    try {
+      if (log !== undefined) fs.writeSync(log, chunk);
+    } catch (error) {
+      // A log with gaps would let the leak scan pass on output it never saw.
+      fail(`could not write ${logPath}: ${error.message}`);
+    }
     to.write(chunk);
   });
 }

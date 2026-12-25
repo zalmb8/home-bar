@@ -157,7 +157,7 @@ These optional variables change which server the tests use:
 | Variable | Effect |
 | :--- | :--- |
 | `E2E_PORT` | Port of the server Playwright starts (default `3000`). To run worktrees at once, give each its own port, its own existing `_test` database in `TEST_DATABASE_URL` and its own `LOCAL_MEDIA_DIR`; runs that share a database delete each other's rows. |
-| `E2E_FORCE_BUILD` | Set to `1` to build even when the build looks current. A build is reused while no file in `src/`, `public/`, `scripts/`, `drizzle/` or the build's config files has changed since it was made. |
+| `E2E_FORCE_BUILD` | Set to `1` to build even when the build looks current. A build is reused until a file in `src/`, `public/`, `scripts/`, `drizzle/`, a build config file or a `.env` file (`.env`, `.env.local`, `.env.production`, `.env.production.local`) is changed, added or removed, or a `NEXT_PUBLIC_*` variable differs. |
 | `E2E_SKIP_BUILD` | Set to `1` to serve the existing build without checking its age; the run fails if there is none. `E2E_FORCE_BUILD=1` wins over it. |
 | `E2E_BASE_URL` | Test a server that is already running at this address, and start none. |
 | `E2E_SERVER_LOG` | File holding the server's output, which the access UI leak scan reads. Set it for an `E2E_BASE_URL` server, or those tests fail. For a server Playwright starts, leave it unset to use a temporary file that is removed afterwards; a file you name is overwritten and kept. |
