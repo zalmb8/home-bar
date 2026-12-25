@@ -1,7 +1,7 @@
 // VER-003 T26 (STR-017): the Co-Host backup export screen at 360x800.
 import { execFileSync } from "node:child_process";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "../support/e2e-test";
 
 import { closeSeedDb, query, signInCoHost } from "../support/sessions";
 

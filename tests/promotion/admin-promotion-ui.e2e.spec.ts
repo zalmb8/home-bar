@@ -1,5 +1,5 @@
 // VER-006 T24-T25 at 360x800: Co-Host Promotion Mode settings and the zero-token Deck Preview (STR-034).
-import { expect, test, type BrowserContext, type Page, type Route } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page, type Route } from "../support/e2e-test";
 
 import {
   addGuestPass,
