@@ -2,7 +2,7 @@
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page, type Request } from "@playwright/test";
 import jsQR from "jsqr";
 import sharp from "sharp";
 
@@ -31,8 +31,8 @@ import {
 test.skip(({ viewport }) => viewport?.width !== 1920, "1080p suite: runs under display-1080p");
 
 const CODE = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
-/** A check-in is due within 33s; NFR-003 allows 60s. */
-const FRESH = { timeout: 45_000 };
+/** A check-in is due within 33s of virtual time; NFR-003 allows 60s. This is only for applying its answer. */
+const FRESH = { timeout: 10_000 };
 
 let auditResponses: ReturnType<typeof auditPromotion> | undefined;
 
@@ -66,9 +66,9 @@ async function openPaired(page: Page, first: string): Promise<void> {
  * Moves virtual time a second at a time until `done`, pausing after each step so that the real reads and requests a
  * timer starts can finish inside the display's own 5s and 10s timeouts.
  */
-async function advanceUntil(page: Page, done: () => boolean | Promise<boolean>): Promise<void> {
+async function advanceUntil(page: Page, done: () => boolean | Promise<boolean>, limit = 70_000): Promise<void> {
   for (let moved = 0; !(await done()); moved += 1_000) {
-    expect(moved, "virtual milliseconds waited").toBeLessThan(70_000);
+    expect(moved, "virtual milliseconds waited").toBeLessThan(limit);
     await page.clock.runFor(1_000);
     await page.waitForTimeout(25);
   }
@@ -77,15 +77,15 @@ async function advanceUntil(page: Page, done: () => boolean | Promise<boolean>):
 /** Advances to the display's next check-in and waits for the answer. */
 async function nextCheckIn(page: Page): Promise<void> {
   const isDeck = (url: string) => url.endsWith("/api/v1/promotion/deck");
-  let asked = false;
-  const note = (request: { url(): string }) => {
-    asked ||= isDeck(request.url());
+  let asked: Request | undefined;
+  const note = (request: Request) => {
+    if (isDeck(request.url())) asked ??= request;
   };
   page.on("request", note);
-  const answered = page.waitForResponse((response) => isDeck(response.url()));
-  await advanceUntil(page, () => asked);
-  await answered;
+  // The 33s longest wait, and the one step that reaches it.
+  await advanceUntil(page, () => asked !== undefined, 34_000);
   page.off("request", note);
+  expect(await asked!.response(), "check-in answer").not.toBeNull();
 }
 
 const showing = (page: Page, name: string) => async () => (await slideName(page).textContent()) === name;
@@ -257,7 +257,12 @@ test.describe("T18: live freshness on a paired display", () => {
     const until = (await now()) + 56_000;
     await nextCheckIn(page);
     // The new deck is stored as it is applied; only then does time move on towards the third comment.
-    await expect.poll(async () => JSON.stringify((await storedData(page)).record)).not.toContain("Doomed verdict");
+    await expect
+      .poll(async () => {
+        const record = JSON.stringify((await storedData(page)).record);
+        return record.includes("Middle verdict") && !record.includes("Doomed verdict");
+      })
+      .toBe(true);
     await advanceUntil(page, async () => (await now()) >= until);
     await expect(slideName(page)).toHaveText("Alpha Fizz");
     expect(await seen()).not.toContain("Doomed verdict");

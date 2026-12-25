@@ -65,7 +65,11 @@ const images = new Map<string, Promise<Buffer>>();
 /** Renders each distinct image once per worker. Callers only read the buffer. */
 function rendered(key: string, render: () => Promise<Buffer>): Promise<Buffer> {
   let image = images.get(key);
-  if (!image) images.set(key, (image = render()));
+  if (!image) {
+    images.set(key, (image = render()));
+    // A failed render is tried again by the next caller.
+    image.catch(() => images.delete(key));
+  }
   return image;
 }
 
