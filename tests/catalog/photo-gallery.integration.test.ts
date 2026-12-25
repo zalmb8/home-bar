@@ -47,6 +47,8 @@ let mediaDir: string;
 let image: Buffer;
 let hostCookie: string;
 const hostId = uuidv7();
+/** Set by the semaphore test, so a timeout that skips its `finally` still undoes its setTimeout wrapper. */
+let restoreQueueTest = () => {};
 
 beforeAll(async () => {
   database = await createMigratedDb("ver004_gallery");
@@ -93,6 +95,9 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  // Before useRealTimers, which deletes a setTimeout it does not recognize.
+  restoreQueueTest();
+  restoreQueueTest = () => {};
   vi.useRealTimers();
   await getDb().execute(sql`TRUNCATE cocktails, media_deletion_outbox, idempotency_keys CASCADE`);
   await rm(path.join(mediaDir, "cocktails"), { recursive: true, force: true });
@@ -310,6 +315,10 @@ describe("T22 upload", () => {
     const queued = gate();
     const delays: unknown[] = [];
     let unwrapSetTimeout = () => {};
+    restoreQueueTest = () => {
+      unwrapSetTimeout();
+      release.open();
+    };
     // Faked only from the pipeline on: the earlier queries keep their real pg timers.
     const deps: Partial<PhotoServiceDeps> = {
       processAndUploadCocktailPhoto: (...args) => {
@@ -327,9 +336,15 @@ describe("T22 upload", () => {
       },
     };
     let res: Awaited<ReturnType<typeof upload>>;
+    let pending: ReturnType<typeof upload> | undefined;
     try {
-      const pending = upload(id, {}, { deps });
-      await queued.opened;
+      pending = upload(id, {}, { deps });
+      await Promise.race([
+        queued.opened,
+        pending.then((r) => {
+          throw new Error(`upload settled without queueing: ${r.status}`);
+        }),
+      ]);
       expect(delays).toEqual([QUEUE_TIMEOUT_MS]);
       expect(QUEUE_TIMEOUT_MS).toBe(3_000);
       await vi.advanceTimersByTimeAsync(QUEUE_TIMEOUT_MS);
@@ -340,6 +355,8 @@ describe("T22 upload", () => {
       vi.useRealTimers();
       release.open();
       await held;
+      await pending?.catch(() => {});
+      restoreQueueTest = () => {};
     }
     expect([res.status, res.code, res.headers.get("retry-after")]).toEqual([503, "SERVICE_UNAVAILABLE", "5"]);
     expect(res.body.error.retryable).toBe(true);
@@ -467,6 +484,35 @@ describe("upload input, idempotency and backpressure", () => {
     expect(await send({ pull: () => new Promise<void>(() => {}) })).toEqual([400, "upload_timeout"]);
     expect(await send({ pull: (controller) => controller.error(new Error("reset")) })).toEqual([400, "upload_aborted"]);
     expect(getInFlightUploadCount()).toBe(0);
+  });
+
+  it.each([
+    ["a valid override outside APP_ENV=test", "development", "50"],
+    ["an out-of-range override under APP_ENV=test", "test", "49"],
+  ])("keeps the 15 s idle limit for %s", async (_name, appEnv, override) => {
+    const id = await addCocktail();
+    vi.stubEnv("APP_ENV", appEnv);
+    vi.stubEnv("TEST_PHOTO_UPLOAD_IDLE_TIMEOUT_MS", override);
+    resetEnvForTest();
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    let pending: ReturnType<typeof reply> | undefined;
+    try {
+      const headers = headersFor({});
+      headers.set("content-type", "multipart/form-data; boundary=x");
+      const stream = new ReadableStream<Uint8Array>({ start: (controller) => void (body = controller) });
+      const init = { method: "POST", headers, body: stream, duplex: "half" };
+      const armed = vi.spyOn(globalThis, "setTimeout");
+      pending = handleUploadPhoto(new Request(photosUrl(id), init as RequestInit), { cocktailId: id }).then(reply);
+      await vi.waitFor(() => expect(armed.mock.calls.map(([, ms]) => ms)).toContain(15_000));
+      body.error(new Error("reset"));
+      expect((await pending).body.error.details.reason).toBe("upload_aborted");
+    } finally {
+      body.error(new Error("reset"));
+      await pending?.catch(() => {});
+      vi.stubEnv("APP_ENV", "test");
+      vi.stubEnv("TEST_PHOTO_UPLOAD_IDLE_TIMEOUT_MS", undefined);
+      resetEnvForTest();
+    }
   });
 
   it("refuses uploads past the in-flight cap with 503", async () => {
@@ -922,7 +968,7 @@ describe("RES-1: photo upload on the built standalone server", () => {
   }, 40_000);
 
   afterAll(async () => {
-    if (!server || server.exitCode !== null) return;
+    if (!server || server.exitCode !== null || server.signalCode !== null) return;
     const exited = new Promise((resolve) => server!.once("exit", resolve));
     const force = setTimeout(() => server!.kill("SIGKILL"), 10_000);
     server.kill("SIGTERM");
