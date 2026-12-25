@@ -490,7 +490,7 @@ export async function reconcileOrphanMediaBlobs(opts?: {
     let referenced = 0;
     const orphans: string[] = [];
     for await (const { key, lastModified } of blobStore.listPrefix(prefix)) {
-      // Also before the next item is asked for, which can mean another list request.
+      // A stop can land while a list request is pending.
       if (ended()) break;
       result.scanned += 1;
       if (now - lastModified.getTime() < graceWindowMs) {

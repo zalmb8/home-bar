@@ -237,9 +237,9 @@ The sweep judges `cocktails/` and `avatars/` separately. It deletes nothing unde
 
 These guards do not make a wrong database safe:
 
-- A database missing only a few photos is still not caught. At most 10 unreferenced files, or at most 20% of the old files, are deleted as usual.
+- A database missing only a few photos is still not caught. Unreferenced files are all still deleted when there are 10 or fewer of them, or when they are 20% or less of the old files. The limits apply to each sweep on its own, so missing photos that pass 24 hours old a few at a time are deleted a few at a time, however many there are in total.
 - A refusal is not permanent. Referenced files that pass 24 hours old can bring the unreferenced share down to 20% or less, and the next sweep then deletes the unreferenced files. Act on the log line promptly: copy the media bucket or directory, then restore the right database.
-- While the sweep refuses, real orphans stay in storage too, such as a leftover avatar of a purged guest. If the database is correct, delete them by hand.
+- While the sweep refuses, real orphans stay in storage too, such as a leftover avatar of a purged guest. If the database is correct, delete them by hand. An avatar `avatars/<userId>/<hash>.webp` older than 24 hours is an orphan only if no `user_profiles` row has that `id` and `avatar_hash16`.
 
 ### Offline Raw Database & Media Backup
 ```bash
