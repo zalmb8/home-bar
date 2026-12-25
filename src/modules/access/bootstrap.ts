@@ -5,7 +5,12 @@ import type { DbExecutor } from "@/db";
 import { apiTokens, guestAccessPolicy } from "@/db/schema/access";
 import { encryptHouseCode, generateUnambiguousCode, hashHouseCode } from "./crypto";
 
-/** Seeds the singleton policy row. An existing row is left exactly as it is. */
+/**
+ * Seeds the singleton policy row. An existing row is left exactly as it is.
+ *
+ * The epoch starts at `now` in milliseconds: a raw restore drops this row, and a fixed seed would
+ * revive revoked guest tokens that the unchanged signing secret still verifies.
+ */
 export async function bootstrapGuestAccessPolicy(
   db: DbExecutor,
   now = new Date(),
@@ -16,7 +21,7 @@ export async function bootstrapGuestAccessPolicy(
     .insert(guestAccessPolicy)
     .values({
       id: 1,
-      accessEpoch: 1,
+      accessEpoch: Math.max(1, now.getTime()),
       houseCodeHash: await hashHouseCode(code),
       houseCodeCiphertext: ciphertext,
       houseCodeNonce: nonce,

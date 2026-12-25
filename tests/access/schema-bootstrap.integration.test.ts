@@ -315,18 +315,21 @@ describe("T2: GuestAccessPolicy bootstrap", () => {
     resetEnvForTest();
   });
 
+  const seededAt = new Date("2026-03-01T12:00:00.123Z");
+  const seededEpoch = seededAt.getTime();
+
   it("seeds exactly one row under concurrent calls and logs no secret", async () => {
     vi.mocked(randomInt).mockClear();
     const { result, logs } = await captureLogs(() =>
-      Promise.all([bootstrapGuestAccessPolicy(db), bootstrapGuestAccessPolicy(db)]),
+      Promise.all([bootstrapGuestAccessPolicy(db, seededAt), bootstrapGuestAccessPolicy(db, seededAt)]),
     );
 
     expect(result.map((r) => r.bootstrapped).sort()).toEqual([false, true]);
-    expect(result.map((r) => r.accessEpoch)).toEqual([1, 1]);
+    expect(result.map((r) => r.accessEpoch)).toEqual([seededEpoch, seededEpoch]);
     const row = await readPolicy();
     expect(row).toMatchObject({
       id: 1,
-      accessEpoch: 1,
+      accessEpoch: seededEpoch,
       rotatedByActorType: "bootstrap",
       rotatedByActorId: null,
       rotatedByLabel: "System Bootstrap",
@@ -337,14 +340,16 @@ describe("T2: GuestAccessPolicy bootstrap", () => {
     audit.houseCode(code);
     // Eight draws per call, each over the whole 31-character alphabet.
     expect(vi.mocked(randomInt).mock.calls).toEqual(Array.from({ length: 16 }, () => [31]));
-    expect(logs).toBe('{"event":"guest_access_policy_bootstrapped","accessEpoch":1}');
+    expect(logs).toBe(`{"event":"guest_access_policy_bootstrapped","accessEpoch":${seededEpoch}}`);
     for (const secret of secretsOf(row)) expect(logs).not.toContain(secret);
   });
 
   it("is a no-op on a later call", async () => {
     const before = await readPolicy();
-    const { result, logs } = await captureLogs(() => bootstrapGuestAccessPolicy(db));
-    expect(result).toEqual({ bootstrapped: false, accessEpoch: 1 });
+    const { result, logs } = await captureLogs(() =>
+      bootstrapGuestAccessPolicy(db, new Date(seededEpoch + 60_000)),
+    );
+    expect(result).toEqual({ bootstrapped: false, accessEpoch: seededEpoch });
     expect(logs).toBe("");
     expect(await readPolicy()).toEqual(before);
   });
@@ -407,7 +412,7 @@ describe("startup hooks", () => {
       const { logs, exitCodes } = await boot(target.url);
       expect(exitCodes).toEqual([]);
       expect(logs.split("\n")).toEqual([
-        '{"event":"guest_access_policy_bootstrapped","accessEpoch":1}',
+        expect.stringMatching(/^\{"event":"guest_access_policy_bootstrapped","accessEpoch":\d{13}\}$/),
         '{"event":"api_token_generation_reconciled","revokedCount":0}',
       ]);
     } finally {
