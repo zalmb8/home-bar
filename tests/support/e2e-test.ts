@@ -110,6 +110,8 @@ async function withWorkerServer(workerInfo: WorkerInfo, run: () => Promise<void>
   const dir = mkdtempSync(join(runDir, `w${index}-`));
   // What the run or an earlier step has to undo, newest first.
   const cleanups: (() => unknown)[] = [() => rmSync(dir, { recursive: true, force: true })];
+  // In the order they happened, so that a failed cleanup never hides what went wrong first.
+  const errors: unknown[] = [];
   try {
     const db = await cloneDatabase(template, `homebar_e2e_w${index}_${runId}${randomBytes(4).toString("hex")}_test`);
     cleanups.unshift(() => db.drop());
@@ -133,17 +135,22 @@ async function withWorkerServer(workerInfo: WorkerInfo, run: () => Promise<void>
     );
     cleanups.unshift(server.stop);
     await run();
-  } finally {
-    // Every step runs even when an earlier one fails.
-    const errors: unknown[] = [];
-    for (const cleanup of cleanups) {
-      try {
-        await cleanup();
-      } catch (error) {
-        errors.push(error);
-      }
+  } catch (error) {
+    errors.push(error);
+  }
+  // Every step runs even when an earlier one fails.
+  for (const cleanup of cleanups) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
     }
-    if (errors.length > 0) throw new AggregateError(errors, `worker ${index} did not clean up`);
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) {
+    // Playwright reports the message and cause, not the list.
+    const message = `worker ${index} failed, then did not clean up: ${errors.map(String).join("; ")}`;
+    throw new AggregateError(errors, message, { cause: errors[0] });
   }
 }
 

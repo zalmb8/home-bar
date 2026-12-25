@@ -39,6 +39,7 @@ export default defineConfig({
   workers: workerCount(),
   // Builds and migrates once; each worker then starts its own server (tests/support/e2e-test.ts).
   globalSetup: "./tests/support/e2e-global-setup.ts",
+  globalTeardown: "./tests/support/e2e-global-teardown.ts",
   use: {
     baseURL: ORIGIN,
     extraHTTPHeaders: { "x-forwarded-for": "127.0.0.1" },

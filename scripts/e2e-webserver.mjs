@@ -25,7 +25,11 @@ const logPath = process.env.E2E_SERVER_LOG;
 if (logPath) fs.writeFileSync(logPath, "");
 const log = logPath ? fs.openSync(logPath, "a") : undefined;
 
-const server = spawn(process.execPath, [SERVER], { stdio: ["inherit", "pipe", "pipe"] });
+const server = spawn(process.execPath, [SERVER], {
+  // Loopback unless you ask otherwise: the server's own default is every interface.
+  env: { ...process.env, HOSTNAME: process.env.HOSTNAME || "127.0.0.1" },
+  stdio: ["inherit", "pipe", "pipe"],
+});
 // However this process ends, the server must not outlive it and keep the port.
 process.on("exit", () => server.kill());
 for (const [from, to] of [
