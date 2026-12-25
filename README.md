@@ -62,7 +62,7 @@ tests/                               # Unit, PostgreSQL 16 integration, and Play
 | **Auth & Cryptography** | Node `crypto` (HKDF-SHA256 subkey isolation, `scrypt`, AES-256-GCM), `jose` `6` (OIDC/JWKS) |
 | **Validation & API Docs** | Zod `4` + `@asteasolutions/zod-to-openapi` (OpenAPI `3.1.0` at `/api/v1/openapi.json`) |
 | **Media & Storage** | `sharp` `0.33.5` (with `libheif` in Docker image), `@aws-sdk/client-s3` (Cloudflare R2 / S3), `tar-stream` |
-| **Testing & Quality** | Vitest `4` (`unit` & `integration` projects), Playwright `1.66` (`mobile-360` & `display-1080p`), ESLint `9` |
+| **Testing & Quality** | Vitest `4` (`unit` & `integration` projects), Playwright `1.66` (`mobile-360`, `display-1080p` & `display-soak`), ESLint `9` |
 | **Deployment** | Multi-stage Docker (`1 GB` memory target), `railway.toml` |
 
 ---
@@ -148,8 +148,14 @@ export LOCAL_MEDIA_DIR="$(mktemp -d)"
 # Mobile 360x800 access UI suite
 npx playwright test tests/access/access-ui.e2e.spec.ts --project=mobile-360
 
-# Full E2E suite (mobile-360 + display-1080p)
+# Default fast suite (mobile-360 + display-1080p)
 npm run test:e2e
+
+# Soaks only (display-soak): the T22 8-hour virtual-clock soak, plus the real-time soak if opted in
+npm run test:e2e:soak
+
+# Everything (all three projects)
+npm run test:e2e:all
 ```
 
 These optional variables change which server the tests use:
@@ -190,7 +196,7 @@ docker run -d --name home-bar-soak --memory=512m \
 curl -sf -o /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:3100/robots.txt
 
 E2E_BASE_URL=http://127.0.0.1:3100 SOAK_REALTIME_MINUTES=480 \
-  npx playwright test tests/promotion/display-soak.e2e.spec.ts --project=display-1080p -g "real-time soak"
+  npx playwright test tests/promotion/display-soak.e2e.spec.ts --project=display-soak -g "real-time soak"
 
 # Expect "false 0 true": not killed for memory, never restarted, still running.
 docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}} {{.State.Running}}' home-bar-soak

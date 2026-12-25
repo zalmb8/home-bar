@@ -48,7 +48,7 @@ if (!EXTERNAL_SERVER && !process.env.E2E_SERVER_LOG) {
 if (process.env.E2E_SERVER_LOG) serverEnv.E2E_SERVER_LOG = process.env.E2E_SERVER_LOG;
 
 // Specs that skip themselves at one viewport, so that project need not load them. A spec in neither
-// list runs in both projects.
+// list runs in both mobile-360 and display-1080p.
 const MOBILE_ONLY = [
   "**/access-ui.e2e.spec.ts",
   "**/admin-promotion-ui.e2e.spec.ts",
@@ -56,7 +56,9 @@ const MOBILE_ONLY = [
   "**/export-ui.e2e.spec.ts",
   "**/reviews-ui.e2e.spec.ts",
 ];
-const DISPLAY_ONLY = ["**/display-client.e2e.spec.ts", "**/display-soak.e2e.spec.ts"];
+// The soaks take about a minute or more, so they have a project of their own, outside the default run.
+const SOAK_ONLY = "**/display-soak.e2e.spec.ts";
+const DISPLAY_ONLY = ["**/display-client.e2e.spec.ts", "**/display-preload-skip.e2e.spec.ts", SOAK_ONLY];
 
 export default defineConfig({
   testDir: "./tests",
@@ -79,7 +81,12 @@ export default defineConfig({
     },
     {
       name: "display-1080p",
-      testIgnore: MOBILE_ONLY,
+      testIgnore: [...MOBILE_ONLY, SOAK_ONLY],
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1920, height: 1080 } },
+    },
+    {
+      name: "display-soak",
+      testMatch: SOAK_ONLY,
       use: { ...devices["Desktop Chrome"], viewport: { width: 1920, height: 1080 } },
     },
   ],
