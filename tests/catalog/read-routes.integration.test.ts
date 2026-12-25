@@ -939,7 +939,7 @@ describe("VER-004 OpenAPI and response boundaries", () => {
       expect(operation, name).toBeDefined();
       const statuses = Object.keys(operation!.responses);
       expect(statuses.some((status) => status.startsWith("2")), name).toBe(true);
-      expect(statuses, name).toEqual(expect.arrayContaining(["401", "403", "429", "500", "503"]));
+      expect(statuses, name).toEqual(expect.arrayContaining(["401", "403", "429", "500", "503", "504"]));
       for (const [status, body] of Object.entries(operation!.responses)) {
         const schema = Object.values(body.content ?? {})[0]?.schema;
         expect(schema, `${name} ${status}`).toBeDefined();

@@ -181,6 +181,7 @@ const ERRORS = {
   429: "RATE_LIMITED: more than the API Token read quota. Includes Retry-After.",
   500: "INTERNAL_ERROR: an unexpected server failure.",
   503: "SERVICE_UNAVAILABLE: a dependency is temporarily unavailable. Retryable.",
+  504: "GATEWAY_TIMEOUT. Retryable.",
 } as const;
 
 const ROUTES = [
@@ -202,14 +203,14 @@ const ROUTES = [
       }),
     },
     response: createPaginatedSchema(cocktailCard),
-    errors: [401, 403, 422, 429, 500, 503],
+    errors: [401, 403, 422, 429, 500, 503, 504],
   },
   {
     path: "/api/v1/cocktails/{cocktailId}",
     summary: "Fetch one Cocktail with its recipe, photos and rating.",
     request: { params: z.object({ cocktailId: uuid }) },
     response: cocktailDetail,
-    errors: [400, 401, 403, 404, 429, 500, 503],
+    errors: [400, 401, 403, 404, 429, 500, 503, 504],
   },
   {
     path: "/api/v1/ingredients",
@@ -225,14 +226,14 @@ const ROUTES = [
       }),
     },
     response: createPaginatedSchema(ingredientListItem),
-    errors: [401, 403, 422, 429, 500, 503],
+    errors: [401, 403, 422, 429, 500, 503, 504],
   },
   {
     path: "/api/v1/ingredients/{ingredientId}",
     summary: "Fetch one Canonical Ingredient with its Stocked Bottles.",
     request: { params: z.object({ ingredientId: uuid }) },
     response: ingredient,
-    errors: [400, 401, 403, 404, 429, 500, 503],
+    errors: [400, 401, 403, 404, 429, 500, 503, 504],
   },
   {
     path: "/api/v1/bottles",
@@ -247,7 +248,7 @@ const ROUTES = [
       }),
     },
     response: createPaginatedSchema(bottleListItem),
-    errors: [401, 403, 422, 429, 500, 503],
+    errors: [401, 403, 422, 429, 500, 503, 504],
   },
 ] as const;
 

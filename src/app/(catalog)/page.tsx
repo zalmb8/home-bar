@@ -53,19 +53,23 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
 
   const [{ items, pagination }, facets] = await readCatalog(auth.requestId, () =>
     Promise.all([
-      listCocktails({
-        makeableOnly,
-        q: q || null,
-        brand,
-        bottleId: null,
-        ingredientIds: [],
-        baseSpirits: selected.baseSpirit,
-        flavorProfiles: selected.flavorProfile,
-        tags: selected.tag,
-        sort,
-        limit: PAGE_SIZE,
-        offset,
-      }),
+      listCocktails(
+        {
+          makeableOnly,
+          q: q || null,
+          brand,
+          bottleId: null,
+          ingredientIds: [],
+          baseSpirits: selected.baseSpirit,
+          flavorProfiles: selected.flavorProfile,
+          tags: selected.tag,
+          sort,
+          limit: PAGE_SIZE,
+          offset,
+        },
+        undefined,
+        auth.requestId,
+      ),
       getCatalogFilterFacets(),
     ]),
   );
