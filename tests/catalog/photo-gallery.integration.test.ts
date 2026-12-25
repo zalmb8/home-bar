@@ -317,6 +317,8 @@ describe("T22 upload", () => {
     let unwrapSetTimeout = () => {};
     restoreQueueTest = () => {
       unwrapSetTimeout();
+      // Once only: after a timeout this test's `finally` can still run, and would reinstall the fake.
+      unwrapSetTimeout = () => {};
       release.open();
     };
     // Faked only from the pipeline on: the earlier queries keep their real pg timers.
