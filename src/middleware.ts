@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 // The photo upload path is left out: Next buffers and truncates the body of every matched request at
-// 10 MiB before the route runs. Its handler applies these headers itself (`handleUploadPhoto`).
+// 10 MiB before the route runs. Its handler applies these headers itself (`handleUploadPhoto`),
+// except the framing ones (#83).
 export const config = { matcher: ["/((?!api/v1/cocktails/[^/]+/photos/?$).*)"] };
 
 export function middleware(request: NextRequest) {
