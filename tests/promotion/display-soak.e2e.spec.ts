@@ -79,27 +79,21 @@ interface Library {
   avatars: { path: string; body: Buffer }[];
 }
 
-/** How many images are encoded at once. */
-const ENCODE_BATCH = 20;
-
 async function buildLibrary(): Promise<Library> {
   const heroes: Library["heroes"] = [];
   const avatars: Library["avatars"] = [];
-  const hero = async () => ({
-    path: `/api/v1/media/cocktails/${uuidv7()}/display`,
-    // Noise keeps each hero far above the avatar size.
-    body: await sharp(randomBytes(96 * 72 * 3), { raw: { width: 96, height: 72, channels: 3 } }).webp().toBuffer(),
-  });
-  const avatar = async (i: number) => ({
-    path: `/api/v1/media/avatars/${uuidv7()}/${i.toString(16).padStart(16, "0")}`,
-    body: await sharp({ create: { width: 16, height: 16, channels: 3, background: { r: i * 2, g: 90, b: 160 } } })
-      .webp()
-      .toBuffer(),
-  });
-  for (let start = 0; start < DISTINCT; start += ENCODE_BATCH) {
-    const batch = Array.from({ length: Math.min(ENCODE_BATCH, DISTINCT - start) }, (_, offset) => start + offset);
-    heroes.push(...(await Promise.all(batch.map(hero))));
-    avatars.push(...(await Promise.all(batch.map(avatar))));
+  for (let i = 0; i < DISTINCT; i += 1) {
+    heroes.push({
+      path: `/api/v1/media/cocktails/${uuidv7()}/display`,
+      // Noise keeps each hero far above the avatar size.
+      body: await sharp(randomBytes(96 * 72 * 3), { raw: { width: 96, height: 72, channels: 3 } }).webp().toBuffer(),
+    });
+    avatars.push({
+      path: `/api/v1/media/avatars/${uuidv7()}/${i.toString(16).padStart(16, "0")}`,
+      body: await sharp({ create: { width: 16, height: 16, channels: 3, background: { r: i * 2, g: 90, b: 160 } } })
+        .webp()
+        .toBuffer(),
+    });
   }
   return { heroes, avatars };
 }
@@ -216,38 +210,24 @@ test.describe("T22", () => {
     await expect(slideName(page)).toBeVisible({ timeout: 30_000 });
     const readHeap = await heapMeter(page);
 
-    /** Moves the page's clock. The caller then waits for any check-in to land before moving it again. */
-    const runFor = async (ms: number) => {
+    const advance = async (ms: number) => {
       virtualNow += ms;
       await page.clock.runFor(ms);
+      await page.waitForFunction(() => (window as unknown as { __deck: { pending: number } }).__deck.pending === 0);
     };
-    const checkInLanded = () =>
-      page.waitForFunction(() => (window as unknown as { __deck: { pending: number } }).__deck.pending === 0);
-    const advance = async (ms: number) => {
-      await runFor(ms);
-      await checkInLanded();
-    };
-    /** What is on screen, read in one go, once any check-in has landed and both heroes are loaded. */
-    const steadySample = async () => {
-      const handle = await page.waitForFunction(() => {
-        const state = window as unknown as {
-          __deck: { pending: number };
-          __probe: { live: Record<string, number> };
-        };
-        const sizes = Object.values(state.__probe.live);
-        if (state.__deck.pending !== 0 || sizes.filter((size) => size >= 2_000).length !== 2) return false;
+    /** What is on screen, read in one go. */
+    const sample = () =>
+      page.evaluate(() => {
+        const active = document.querySelector('[data-testid^="slot-"][data-active="true"]');
+        const state = (window as unknown as { __probe: { live: Record<string, number> } }).__probe;
         return {
-          name: document.querySelector('[data-testid^="slot-"][data-active="true"] h2')?.textContent ?? "",
+          name: active?.querySelector("h2")?.textContent ?? "",
           nodes: document.querySelectorAll("*").length,
+          live: Object.keys(state.live).length,
           now: Date.now(),
           qrs: [...document.querySelectorAll("[data-qr-value]")].map((el) => el.getAttribute("data-qr-value")!),
         };
-      }, undefined, { timeout: 20_000 });
-      const sample = await handle.jsonValue();
-      await handle.dispose();
-      // The predicate never resolves with `false`.
-      return sample as Exclude<typeof sample, false>;
-    };
+      });
     const WARMUP = 20;
     let transitions = 0;
     let baselineNodes = 0;
@@ -258,18 +238,16 @@ test.describe("T22", () => {
     let peakAvatarCache = 0;
     let expiredQrs = 0;
     let codesRead = 0;
-    let previous = (await slideName(page).textContent())!;
+    let previous = (await sample()).name;
 
     while (transitions < 2_000 || checkIns < 960 || buckets.size < 23) {
       // Past the crossfade: the retired slot is gone and the next hero is loading.
-      await runFor(600);
-      let steady = await steadySample();
-      // A check-in that drops the slide on screen advances at once, with the clock then stopped mid-crossfade
-      // and every later transition landing on this sample. One more step retires the old slot and undoes that.
-      if (steady.name !== previous) {
-        await advance(600);
-        steady = await steadySample();
-      }
+      await advance(600);
+      await page.waitForFunction(() => {
+        const sizes = Object.values((window as unknown as { __probe: { live: Record<string, number> } }).__probe.live);
+        return sizes.filter((size) => size >= 2_000).length === 2;
+      });
+      const steady = await sample();
       for (const value of steady.qrs) {
         codesRead += 1;
         const bucket = Number(new URL(value).searchParams.get("t")!.split(".")[0]);
@@ -288,26 +266,17 @@ test.describe("T22", () => {
         peakHeroCache = Math.max(peakHeroCache, counts.heroes);
         peakAvatarCache = Math.max(peakAvatarCache, counts.avatars);
       }
-      // The rest of the 15s slide. No step may reach the display's 5s storage timeout: a media write still
-      // running is then given up on, the next one overlaps it and the cache can pass its ceiling.
-      await advance(4_800);
-      await advance(4_800);
-      await runFor(4_800);
+      for (const slice of [4_800, 4_800, 4_800]) await advance(slice);
       // A slide that never changes here is a frozen timer and fails the run.
-      // Compared with the name from before the 600ms step: a check-in in that step can drop the slide
-      // on screen and advance at once, and the next change then falls after the clock stops.
-      const changed = await page.waitForFunction(
+      await page.waitForFunction(
         (before) => {
-          if ((window as unknown as { __deck: { pending: number } }).__deck.pending !== 0) return false;
           const now = document.querySelector('[data-testid^="slot-"][data-active="true"] h2')?.textContent;
-          return now && now !== before ? now : false;
+          return Boolean(now) && now !== before;
         },
         previous,
         { timeout: 20_000 },
       );
-      // The predicate never resolves with `false`.
-      previous = (await changed.jsonValue()) as string;
-      await changed.dispose();
+      previous = (await sample()).name;
       transitions += 1;
     }
 
