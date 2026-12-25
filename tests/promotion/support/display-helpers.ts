@@ -60,8 +60,25 @@ export function auditPromotion(context: BrowserContext) {
   };
 }
 
+const images = new Map<string, Promise<Buffer>>();
+
+/** Renders each distinct image once per worker. Callers only read the buffer. */
+function rendered(key: string, render: () => Promise<Buffer>): Promise<Buffer> {
+  let image = images.get(key);
+  if (!image) {
+    images.set(key, (image = render()));
+    // A failed render is tried again by the next caller.
+    image.catch(() => images.delete(key));
+  }
+  return image;
+}
+
 /** A drawn cocktail on a bar top: large shapes that read as a photograph from across a room. */
 export function cocktailArt(hue: number, width = 1200, height = 1500): Promise<Buffer> {
+  return rendered(`${hue}:${width}:${height}`, () => drawCocktail(hue, width, height));
+}
+
+function drawCocktail(hue: number, width: number, height: number): Promise<Buffer> {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 400 500">
     <defs>
       <radialGradient id="bg" cx="0.35" cy="0.3" r="0.9">
@@ -159,9 +176,9 @@ export async function seedComment(
   const hash = options.avatar ? (++reviewers).toString(16).padStart(16, "0") : null;
   const userId = await seedProfile(author, `e2e-reviewer-${uuidv7()}@example.com`, hash);
   if (hash) {
-    const face = await sharp({ create: { width: 128, height: 128, channels: 3, background: "#4a7fb5" } })
-      .webp()
-      .toBuffer();
+    const face = await rendered("avatar:128:128", () =>
+      sharp({ create: { width: 128, height: 128, channels: 3, background: "#4a7fb5" } }).webp().toBuffer(),
+    );
     await writeMedia(join("avatars", userId, `${hash}.webp`), face);
     mediaDirectories.push(join(process.env.LOCAL_MEDIA_DIR!, "avatars", userId));
   }
