@@ -1,0 +1,322 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Superseded pull request runs are cancelled; a running main run never is.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Shared by every job: `run <suite> <command...>` times a command and keeps its exit code,
+  # `report <job>` writes the job's timing file, `summary` builds the table for the whole run.
+  CI_TIMING_JS: |
+    const fs = require("node:fs");
+    const { spawnSync } = require("node:child_process");
+    const { constants } = require("node:os");
+
+    // Every expected step gets a row, so the tables of different runs stay comparable.
+    const SUITES = {
+      static: ["typecheck", "lint"],
+      unit: ["unit"],
+      integration: ["build", "integration"],
+      e2e: ["e2e"],
+      "e2e-soak": ["e2e:soak"],
+    };
+    const temp = process.env.RUNNER_TEMP;
+    const records = `${temp}/ci-timing-steps.jsonl`;
+    const summarize = (lines) => fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}\n`);
+    const [mode, name, command, ...args] = process.argv.slice(1);
+
+    if (mode === "run") {
+      const started = process.hrtime.bigint();
+      const result = spawnSync(command, args, { stdio: "inherit" });
+      const seconds = Number((process.hrtime.bigint() - started) / 1000000n) / 1000;
+      const exitCode = result.status ?? (result.signal ? 128 + constants.signals[result.signal] : 127);
+      if (result.error) console.error(result.error.message);
+      fs.appendFileSync(records, `${JSON.stringify({ name, seconds, exitCode })}\n`);
+      process.exitCode = exitCode;
+    } else if (mode === "report") {
+      const lines = fs.existsSync(records) ? fs.readFileSync(records, "utf8").trim().split("\n") : [];
+      const steps = lines.map((line) => JSON.parse(line));
+      const status = process.env.JOB_STATUS;
+      fs.writeFileSync(`${temp}/ci-timing-${name}.json`, `${JSON.stringify({ job: name, status, steps })}\n`);
+      const timings = steps.map((step) => `${step.name} ${step.seconds.toFixed(3)}s`).join(", ");
+      summarize([`**${name}** (${status}): ${timings || "no timed step ran"}`]);
+    } else if (mode === "summary") {
+      const needs = JSON.parse(process.env.NEEDS);
+      const table = [
+        "## CI suite timings",
+        "",
+        "| Job | Job result | Suite | Suite status | Wall-clock seconds |",
+        "| :--- | :--- | :--- | :--- | ---: |",
+      ];
+      for (const [job, suites] of Object.entries(SUITES)) {
+        const path = `${temp}/timings/ci-timing-${job}.json`;
+        let steps = [];
+        try {
+          if (fs.existsSync(path)) steps = JSON.parse(fs.readFileSync(path, "utf8")).steps;
+        } catch (error) {
+          console.error(`unreadable ${path}: ${error.message}`);
+        }
+        for (const suite of suites) {
+          const step = steps.find((candidate) => candidate.name === suite);
+          const status = !step ? "not recorded" : step.exitCode === 0 ? "success" : `failure (exit ${step.exitCode})`;
+          const seconds = step ? step.seconds.toFixed(3) : "-";
+          table.push(`| ${job} | ${needs[job]?.result ?? "unknown"} | ${suite} | ${status} | ${seconds} |`);
+        }
+      }
+      summarize(table);
+    } else {
+      console.error(`unknown mode: ${mode}`);
+      process.exitCode = 2;
+    }
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        id: typecheck
+        run: node -e "$CI_TIMING_JS" -- run typecheck npm run typecheck
+      - name: Lint
+        # Lint still runs, and is timed, when typecheck fails.
+        if: success() || steps.typecheck.outcome == 'failure'
+        run: node -e "$CI_TIMING_JS" -- run lint npm run lint
+      - name: Record job timing
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: node -e "$CI_TIMING_JS" -- report static
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-timing-static
+          path: ${{ runner.temp }}/ci-timing-static.json
+          retention-days: 1
+          overwrite: true
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Unit tests
+        run: node -e "$CI_TIMING_JS" -- run unit npm test
+      - name: Record job timing
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: node -e "$CI_TIMING_JS" -- report unit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-timing-unit
+          path: ${{ runner.temp }}/ci-timing-unit.json
+          retention-days: 1
+          overwrite: true
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: postgresql://homebar:homebar@127.0.0.1:5433/homebar_test
+      TEST_DATABASE_URL: postgresql://homebar:homebar@127.0.0.1:5433/homebar_test
+      SKIP_STARTUP_CHECKS: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Start test database
+        run: docker compose up -d --wait postgres_test
+      - name: Build
+        run: node -e "$CI_TIMING_JS" -- run build npm run build
+      - name: Integration tests
+        run: node -e "$CI_TIMING_JS" -- run integration npm run test:integration
+      - name: Record job timing
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: node -e "$CI_TIMING_JS" -- report integration
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-timing-integration
+          path: ${{ runner.temp }}/ci-timing-integration.json
+          retention-days: 1
+          overwrite: true
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TEST_DATABASE_URL: postgresql://homebar:homebar@127.0.0.1:5433/homebar_test
+      APP_SIGNING_SECRET: "0000000000000000000000000000000000000000000000000000000000000001" # CI-only dummy
+      COHOST_ALLOWLIST: cohost@example.com
+      E2E_WORKERS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Start test database
+        run: docker compose up -d --wait postgres_test
+      - name: Read Playwright version
+        id: playwright
+        run: echo "version=$(node -p 'require("./node_modules/@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - name: Install Chromium
+        if: steps.browsers.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
+      - name: Install Chromium system dependencies
+        run: npx playwright install-deps chromium
+      - name: Create media directory
+        run: echo "LOCAL_MEDIA_DIR=$(mktemp -d "$RUNNER_TEMP/media.XXXXXX")" >> "$GITHUB_ENV"
+      - name: End-to-end tests
+        run: node -e "$CI_TIMING_JS" -- run e2e npm run test:e2e
+      - name: Upload Playwright output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+      - name: Record job timing
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: node -e "$CI_TIMING_JS" -- report e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-timing-e2e
+          path: ${{ runner.temp }}/ci-timing-e2e.json
+          retention-days: 1
+          overwrite: true
+
+  e2e-soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TEST_DATABASE_URL: postgresql://homebar:homebar@127.0.0.1:5433/homebar_test
+      APP_SIGNING_SECRET: "0000000000000000000000000000000000000000000000000000000000000001" # CI-only dummy
+      COHOST_ALLOWLIST: cohost@example.com
+      E2E_WORKERS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Start test database
+        run: docker compose up -d --wait postgres_test
+      - name: Read Playwright version
+        id: playwright
+        run: echo "version=$(node -p 'require("./node_modules/@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - name: Install Chromium
+        if: steps.browsers.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
+      - name: Install Chromium system dependencies
+        run: npx playwright install-deps chromium
+      - name: Create media directory
+        run: echo "LOCAL_MEDIA_DIR=$(mktemp -d "$RUNNER_TEMP/media.XXXXXX")" >> "$GITHUB_ENV"
+      - name: Soak tests
+        run: node -e "$CI_TIMING_JS" -- run e2e:soak npm run test:e2e:soak
+      - name: Upload Playwright output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e-soak
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+      - name: Record job timing
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: node -e "$CI_TIMING_JS" -- report e2e-soak
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-timing-e2e-soak
+          path: ${{ runner.temp }}/ci-timing-e2e-soak.json
+          retention-days: 1
+          overwrite: true
+
+  timing-summary:
+    needs: [static, unit, integration, e2e, e2e-soak]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Informational only: it never fails on an upstream failure, so the failing job stays obvious.
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: ci-timing-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/timings
+      - name: Write timing table
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node -e "$CI_TIMING_JS" -- summary
