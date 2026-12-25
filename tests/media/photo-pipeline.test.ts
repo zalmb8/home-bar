@@ -88,7 +88,7 @@ function ftyp(major: string, ...compatible: string[]): Buffer {
 const fakeTimeouts = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 /** Polls until `done` holds. A job waiting for a slot shows up as a pending (faked) queue timer. */
 const until = (done: () => boolean) =>
-  vi.waitFor(() => expect(done()).toBe(true), { interval: 1, timeout: 10_000 });
+  vi.waitFor(() => expect(done()).toBe(true), { interval: 1, timeout: 4_000 });
 
 afterEach(() => {
   vi.useRealTimers();
@@ -481,9 +481,10 @@ describe("large progressive and interlaced input (#22)", () => {
     const probe = withSharpSlot(async () => void (probed = true));
     expect(probed).toBe(false);
     await new Promise((resolve) => setImmediate(resolve));
-    expect(probed).toBe(beside);
+    const probedWhileHeld = probed;
     done();
     await Promise.all([held, upload, probe]);
+    expect(probedWhileHeld).toBe(beside);
     expect(getActiveSharpSlotCount()).toBe(0);
     return beside;
   }
