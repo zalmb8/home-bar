@@ -60,7 +60,10 @@ async function addPhoto(cocktailId: string, hue: number) {
 
 type CocktailOptions = { inStock?: boolean; photo?: boolean; hue?: number };
 
-/** Seeds one Cocktail per name, each with its own ingredient, in one INSERT per table. */
+/**
+ * Seeds one Cocktail per name, each with its own ingredient. The ingredients, cocktails and recipe_items
+ * are bulk-inserted in one INSERT per table; optional photos are then added one Cocktail at a time.
+ */
 export async function seedCocktailsBulk(names: string[], options: CocktailOptions = {}) {
   const { inStock = true, photo = true, hue = 30 } = options;
   const rows = names.map((name) => {
