@@ -900,6 +900,8 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
     expect((await profile(claims.sub))!.avatarHash16).toBe(HASH_A);
     expect(await outbox()).toHaveLength(0);
     expect(logs.join("\n")).toContain("oidc_avatar_swap_skipped");
+    // A check that could not be made is not reported as a missing upload (#134).
+    expect(logs.join("\n")).toContain('"reason":"upload_check_failed"');
   });
 
   it("still signs in when the row lock times out, leaving the avatar alone", async () => {

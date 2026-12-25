@@ -639,6 +639,36 @@ describe("client abort", () => {
     }
   });
 
+  it("cancels a read still waiting on storage, without logging a storage failure (#67)", async () => {
+    const controller = new AbortController();
+    const request = requestFor(`/api/v1/media/cocktails/${eligible.photoId}/display`, {
+      cookie: [await guestPass()],
+      signal: controller.signal,
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    let received: AbortSignal | undefined;
+    const pending = handleCocktailPhotoMediaRequest(
+      request,
+      { photoId: eligible.photoId, variant: "display" },
+      {
+        blobStore: {
+          ...getMediaBlobStore(),
+          getStream: (_key, opts) =>
+            new Promise<never>((_resolve, reject) => {
+              received = opts?.signal;
+              received?.addEventListener("abort", () => reject(received!.reason), { once: true });
+            }),
+        },
+      },
+    );
+    await vi.waitFor(() => expect(received).toBeDefined());
+    controller.abort();
+    await pending;
+    expect(received!.aborted).toBe(true);
+    expect(log).not.toHaveBeenCalled();
+    log.mockRestore();
+  });
+
   it("removes its abort listener once the object is delivered", async () => {
     const source = new PassThrough();
     const controller = new AbortController();
