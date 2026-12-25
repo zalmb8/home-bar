@@ -205,7 +205,7 @@ E2E_BASE_URL=http://127.0.0.1:3100 SOAK_REALTIME_MINUTES=480 \
 # Run the rest whether the soak passed or failed.
 # Expect "false 0 true": not killed for memory, never restarted, still running.
 docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}} {{.State.Running}}' home-bar-soak
-# Removing the container deletes its log, so save it first; a failed save keeps the container.
+# Removing the container deletes its log, so save it first. A failed save keeps the container.
 soak_log="$(mktemp)"
 docker logs home-bar-soak > "$soak_log" 2>&1 && docker rm -f home-bar-soak
 echo "Server log: $soak_log"
