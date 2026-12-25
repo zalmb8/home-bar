@@ -93,7 +93,11 @@ async function cocktail(
   return id;
 }
 
-/** Noise does not compress, so this is a photo near the 150 KB thumb ceiling. */
+let heavy: Promise<Buffer> | undefined;
+
+/** Noise does not compress, so this is a photo near the 150 KB thumb ceiling. Encoded once per file. */
+const heavyPhoto = () => (heavy ??= heavyWebp(480, 360));
+
 async function heavyWebp(width: number, height: number) {
   const image = sharp(randomBytes(width * height * 3), { raw: { width, height, channels: 3 } });
   for (let quality = 80; ; quality -= 5) {
@@ -110,11 +114,15 @@ async function photo(cocktailId: string, body: Buffer, order = 0) {
      VALUES ($1, $2, $3, $4, 480, 360, $5, 480, 360, $5, 480, 360, $5)`,
     [id, cocktailId, order === 0, order, body.length],
   );
+  await writeVariants(cocktailId, id, body);
+  return id;
+}
+
+async function writeVariants(cocktailId: string, id: string, body: Buffer) {
   const directory = join(process.env.LOCAL_MEDIA_DIR!, "cocktails", cocktailId, id);
   mediaDirectories.push(directory);
   await mkdir(directory, { recursive: true });
-  for (const variant of ["thumb", "detail", "display"]) await writeFile(join(directory, `${variant}.webp`), body);
-  return id;
+  await Promise.all(["thumb", "detail", "display"].map((variant) => writeFile(join(directory, `${variant}.webp`), body)));
 }
 
 /** No horizontal overflow (the body clips it, so elements are measured too) and 44px controls. */
@@ -182,7 +190,7 @@ test.describe("T27 viewer and detail", () => {
       [{ ingredientId: gin }, { ingredientId: vermouth }, { ingredientId: peel, quantity: null, unit: "garnish", required: false }],
       { description: "Equal parts, stirred.", baseSpirit: "gin", flavors: ["bitter"], tags: ["classic"] },
     );
-    const body = await heavyWebp(480, 360);
+    const body = await heavyPhoto();
     await photo(ids.negroni, body);
     await photo(ids.negroni, body, 1);
     ids.goose = await cocktail(`${LONG_WORD} Martini`, [{ ingredientId: vodka }], { tags: [LONG_WORD.slice(0, 50)] });
@@ -331,9 +339,14 @@ test.describe("T27 viewer and detail", () => {
     const problems = watchProblems(page);
     await guest(context);
     await page.goto("/");
-    let hold = 1000;
+    // RSC responses stay pending from stall() to release(), so the taps in the first two steps land before the server answers.
+    let release = () => {};
+    let held = Promise.resolve();
+    const stall = () => {
+      held = new Promise((resolve) => (release = resolve));
+    };
     await page.route("**/*", async (route) => {
-      if (route.request().headers()["rsc"]) await new Promise((resolve) => setTimeout(resolve, hold));
+      if (route.request().headers()["rsc"]) await held;
       // A superseded navigation is aborted by the page, so there may be nothing left to continue.
       await route.continue().catch(() => {});
     });
@@ -342,24 +355,31 @@ test.describe("T27 viewer and detail", () => {
       expect.poll(() => Object.fromEntries(new URL(page.url()).searchParams)).toEqual(expected);
 
     // Tapped before the debounce fires.
+    stall();
     await searchbox.pressSequentially("mule");
+    const tapped = page.waitForRequest((request) => request.url().includes("makeableOnly=false"));
     await page.getByRole("link", { name: "Show All Cocktails" }).click();
+    await tapped;
+    // Twice the 200ms debounce, so a search the tap failed to cancel is sent before any answer.
+    await page.waitForTimeout(400);
+    release();
     await applied({ q: "mule", makeableOnly: "false" });
     await expect(cards(page)).toHaveText(["Titos Mule"]);
 
     // Tapped and sorted while the search request is still in flight.
     await page.getByText("Filters", { exact: true }).click();
+    stall();
     const sent = page.waitForRequest((request) => request.url().includes("q=negroni"));
     await searchbox.fill("negroni");
     await sent;
     await page.getByRole("link", { name: "classic", exact: true }).click();
     await page.getByRole("combobox", { name: "Sort" }).selectOption("-createdAt");
+    release();
     await applied({ q: "negroni", makeableOnly: "false", tag: "classic", sort: "-createdAt" });
     await expect(cards(page)).toHaveText(["Negroni"]);
     await expect(searchbox).toHaveValue("negroni");
 
     // A card tapped before the debounce fires is not pulled back by the late search.
-    hold = 0;
     await searchbox.pressSequentially("x");
     await page.getByRole("link", { name: /Negroni/ }).click();
     await expect(page).toHaveURL(`${ORIGIN}/cocktails/${ids.negroni}`);
@@ -413,15 +433,33 @@ test("T28 the viewer paints within 2s on throttled 4G without shifting", async (
   test.setTimeout(120_000);
   await resetCatalog();
   const gin = await ingredient("Gin");
-  const body = await heavyWebp(480, 360);
+  const body = await heavyPhoto();
   expect(body.length).toBeGreaterThan(100 * 1024);
-  for (let index = 0; index < 24; index += 1) {
-    const id = await cocktail(`Drink ${String(index).padStart(2, "0")}`, [{ ingredientId: gin }], {
-      description: "A stirred drink over ice.",
-      baseSpirit: "gin",
-    });
-    await photo(id, body);
-  }
+  const drinks = Array.from({ length: 24 }, (_, index) => ({
+    id: uuidv7(),
+    name: `Drink ${String(index).padStart(2, "0")}`,
+    photoId: uuidv7(),
+  }));
+  const drinkIds = drinks.map((drink) => drink.id);
+  await query(
+    `INSERT INTO cocktails (id, name, description, preparation_steps, base_spirit)
+     SELECT id, name, 'A stirred drink over ice.', ARRAY['Stir with ice.', 'Strain.'], 'gin'
+     FROM unnest($1::uuid[], $2::text[]) AS drink(id, name)`,
+    [drinkIds, drinks.map((drink) => drink.name)],
+  );
+  await query(
+    `INSERT INTO recipe_items (id, cocktail_id, ingredient_id, quantity, unit, is_required, display_order)
+     SELECT id, cocktail_id, $3, 1.5, 'oz', true, 0 FROM unnest($1::uuid[], $2::uuid[]) AS item(id, cocktail_id)`,
+    [drinks.map(() => uuidv7()), drinkIds, gin],
+  );
+  await query(
+    `INSERT INTO cocktail_photos (id, cocktail_id, is_hero, display_order, thumb_width, thumb_height, thumb_byte_size,
+       detail_width, detail_height, detail_byte_size, display_width, display_height, display_byte_size)
+     SELECT id, cocktail_id, true, 0, 480, 360, $3, 480, 360, $3, 480, 360, $3
+     FROM unnest($1::uuid[], $2::uuid[]) AS photo(id, cocktail_id)`,
+    [drinks.map((drink) => drink.photoId), drinkIds, body.length],
+  );
+  await Promise.all(drinks.map((drink) => writeVariants(drink.id, drink.photoId, body)));
   await resetAccessState();
 
   const paints: number[] = [];
@@ -591,6 +629,33 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     return id;
   }
 
+  /** `Ingredient 001`..`110` (the last with a bottle) and `Cocktail 001`..`060` made from the last one. */
+  async function seedManyRows() {
+    const label = (kind: string, index: number) => name(`${kind} ${String(index + 1).padStart(3, "0")}`);
+    const ingredientIds = Array.from({ length: 110 }, () => uuidv7());
+    const cocktailIds = Array.from({ length: 60 }, () => uuidv7());
+    const last = ingredientIds.at(-1)!;
+    await query(
+      `INSERT INTO canonical_ingredients (id, name, category)
+       SELECT id, name, 'spirit' FROM unnest($1::uuid[], $2::text[]) AS ingredient(id, name)`,
+      [ingredientIds, ingredientIds.map((_, index) => label("Ingredient", index))],
+    );
+    await query("INSERT INTO stocked_bottles (id, ingredient_id, brand_name, in_stock) VALUES ($1, $2, 'Last Brand', true)", [
+      uuidv7(),
+      last,
+    ]);
+    await query(
+      `INSERT INTO cocktails (id, name, preparation_steps)
+       SELECT id, name, ARRAY['Stir'] FROM unnest($1::uuid[], $2::text[]) AS cocktail(id, name)`,
+      [cocktailIds, cocktailIds.map((_, index) => label("Cocktail", index))],
+    );
+    await query(
+      `INSERT INTO recipe_items (id, cocktail_id, ingredient_id, quantity, unit, is_required, display_order)
+       SELECT id, cocktail_id, $3, 2, 'oz', true, 0 FROM unnest($1::uuid[], $2::uuid[]) AS item(id, cocktail_id)`,
+      [cocktailIds.map(() => uuidv7()), cocktailIds, last],
+    );
+  }
+
   /** No horizontal overflow, and every visible control is a 44px touch target. */
   async function assertLayout(page: Page) {
     const report = await page.evaluate(() => {
@@ -692,6 +757,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
       .toBuffer();
     const file = (label: string) => ({ name: label, mimeType: "image/jpeg", buffer: image });
     provoke(503);
+    // A fake clock from here on, so a retry scheduled by the refusal can be run without a real wait.
+    await page.clock.install();
     await page.route("**/photos", (route) =>
       route.fulfill({
         status: 503,
@@ -701,7 +768,12 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     );
     await picker.setInputFiles(file("busy.jpg"));
     await expect(page.getByText("busy.jpg: Image processor busy — retry in 5s")).toBeVisible();
-    await page.waitForTimeout(6000);
+    // 6s in 100ms steps: the page runs between steps, so a countdown or chained retry can set its next timer.
+    for (let step = 0; step < 60; step += 1) await page.clock.runFor(100);
+    // Request events arrive in order, so once this one is seen any retry sent before it has been counted.
+    const flushed = page.waitForRequest((request) => request.url().endsWith("/robots.txt"));
+    await page.evaluate(() => fetch("/robots.txt"));
+    await flushed;
     expect(uploads).toHaveLength(1);
     await expect(page.getByLabel("Description")).toHaveValue("Unsaved words");
     await assertLayout(page);
@@ -944,12 +1016,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
   coHostTest("T32: search and paging reach past the first page", async ({ page, context }) => {
     test.setTimeout(90_000);
     await signInCoHost(context);
-    const number = (index: number) => String(index).padStart(3, "0");
-    let last = "";
-    for (let index = 1; index <= 110; index++) {
-      last = (await seedIngredient(`Ingredient ${number(index)}`, index === 110 ? [{ brand: "Last Brand" }] : [])).id;
-    }
-    for (let index = 1; index <= 60; index++) await seedCocktail(`Cocktail ${number(index)}`, last);
+    await seedManyRows();
 
     // Clearing a search on a freshly loaded page brings the full list back.
     for (const [path, label, term, cards] of [
