@@ -1,0 +1,52 @@
+// VER-001: the headers src/middleware.ts puts on every matched response.
+import { NextRequest } from "next/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { middleware } from "../../src/middleware";
+
+const HSTS = "max-age=31536000; includeSubDomains";
+
+function run(pathname = "/", headers: Record<string, string> = {}) {
+  return middleware(new NextRequest(`http://127.0.0.1${pathname}`, { headers }));
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("middleware headers", () => {
+  it("keeps crawlers out and forbids MIME sniffing", () => {
+    const { headers } = run();
+    expect(headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(headers.get("x-content-type-options")).toBe("nosniff");
+  });
+
+  it("generates a new X-Request-Id, overwriting the client's, for the response and the route", () => {
+    const first = run("/", { "x-request-id": "req_from_client" });
+    const id = first.headers.get("x-request-id")!;
+    expect(id).toMatch(/^req_[0-9a-f]{32}$/);
+    // How Next carries an overridden request header on to the route.
+    expect(first.headers.get("x-middleware-request-x-request-id")).toBe(id);
+    expect(run().headers.get("x-request-id")).not.toBe(id);
+  });
+
+  it.each([
+    ["/", "strict-origin-when-cross-origin"],
+    ["/api/v1/cocktails", "strict-origin-when-cross-origin"],
+    ["/enter/qr", "no-referrer"],
+    ["/enter/invite", "no-referrer"],
+    ["/auth/google/callback", "no-referrer"],
+  ])("sets the Referrer-Policy for %s", (pathname, policy) => {
+    expect(run(pathname).headers.get("referrer-policy")).toBe(policy);
+  });
+
+  it("sends HSTS in production", () => {
+    vi.stubEnv("APP_ENV", "production");
+    expect(run().headers.get("strict-transport-security")).toBe(HSTS);
+  });
+
+  it.each(["development", "test"])("sends no HSTS in %s", (appEnv) => {
+    vi.stubEnv("APP_ENV", appEnv);
+    expect(run().headers.has("strict-transport-security")).toBe(false);
+  });
+});
