@@ -11,6 +11,23 @@ import { ORIGIN, query, resetAccessState, seedProfile } from "../../support/sess
 
 const mediaDirectories: string[] = [];
 
+// Each picture is encoded once per worker; every seed that needs it writes the same bytes.
+const photos = new Map<number, Promise<Buffer>>();
+let avatarFace: Promise<Buffer> | undefined;
+
+function photoBody(hue: number) {
+  let body = photos.get(hue);
+  if (!body) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
+    <rect width="480" height="360" fill="hsl(${hue},45%,22%)"/>
+    <path d="M140 90h200l-100 120z" fill="hsl(${hue},70%,55%)"/>
+    <path d="M237 205h6v80h-6zM190 285h100v8H190z" fill="#e5e5e5"/></svg>`;
+    body = sharp(Buffer.from(svg)).webp({ quality: 80 }).toBuffer();
+    photos.set(hue, body);
+  }
+  return body;
+}
+
 export async function resetPromotion() {
   await query("DELETE FROM promotion_cocktail_overrides");
   await query(
@@ -28,11 +45,7 @@ export async function resetPromotion() {
 
 async function addPhoto(cocktailId: string, hue: number) {
   const id = uuidv7();
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
-    <rect width="480" height="360" fill="hsl(${hue},45%,22%)"/>
-    <path d="M140 90h200l-100 120z" fill="hsl(${hue},70%,55%)"/>
-    <path d="M237 205h6v80h-6zM190 285h100v8H190z" fill="#e5e5e5"/></svg>`;
-  const body = await sharp(Buffer.from(svg)).webp({ quality: 80 }).toBuffer();
+  const body = await photoBody(hue);
   await query(
     `INSERT INTO cocktail_photos (id, cocktail_id, is_hero, display_order, thumb_width, thumb_height, thumb_byte_size,
        detail_width, detail_height, detail_byte_size, display_width, display_height, display_byte_size)
@@ -42,25 +55,47 @@ async function addPhoto(cocktailId: string, hue: number) {
   const directory = join(process.env.LOCAL_MEDIA_DIR!, "cocktails", cocktailId, id);
   mediaDirectories.push(directory);
   await mkdir(directory, { recursive: true });
-  for (const variant of ["thumb", "detail", "display"]) await writeFile(join(directory, `${variant}.webp`), body);
+  await Promise.all(["thumb", "detail", "display"].map((variant) => writeFile(join(directory, `${variant}.webp`), body)));
 }
 
-export async function seedCocktail(name: string, options: { inStock?: boolean; photo?: boolean; hue?: number } = {}) {
+type CocktailOptions = { inStock?: boolean; photo?: boolean; hue?: number };
+
+/**
+ * Seeds one Cocktail per name, each with its own ingredient. The ingredients, cocktails and recipe_items
+ * are bulk-inserted in one INSERT per table; optional photos are then added one Cocktail at a time.
+ */
+export async function seedCocktailsBulk(names: string[], options: CocktailOptions = {}) {
   const { inStock = true, photo = true, hue = 30 } = options;
-  const ingredientId = uuidv7();
-  const id = uuidv7();
-  await query("INSERT INTO canonical_ingredients (id, name, category, direct_in_stock) VALUES ($1, $2, 'other', $3)", [
-    ingredientId,
-    `${name} base`.slice(0, 90) + ` ${id.slice(-6)}`,
-    inStock,
-  ]);
-  await query("INSERT INTO cocktails (id, name, preparation_steps) VALUES ($1, $2, ARRAY['Stir'])", [id, name]);
+  const rows = names.map((name) => {
+    const ingredientId = uuidv7();
+    const id = uuidv7();
+    return { id, name, ingredientId, ingredientName: `${name} base`.slice(0, 90) + ` ${id.slice(-6)}` };
+  });
+  const ids = rows.map((row) => row.id);
+  const ingredientIds = rows.map((row) => row.ingredientId);
   await query(
-    "INSERT INTO recipe_items (id, cocktail_id, ingredient_id, quantity, unit, is_required, display_order) VALUES ($1,$2,$3,2,'oz',true,0)",
-    [uuidv7(), id, ingredientId],
+    `INSERT INTO canonical_ingredients (id, name, category, direct_in_stock)
+     SELECT id, name, 'other', $3::boolean FROM unnest($1::uuid[], $2::text[]) AS seed (id, name)`,
+    [ingredientIds, rows.map((row) => row.ingredientName), inStock],
   );
-  if (photo) await addPhoto(id, hue);
-  return id;
+  await query(
+    `INSERT INTO cocktails (id, name, preparation_steps)
+     SELECT id, name, ARRAY['Stir'] FROM unnest($1::uuid[], $2::text[]) AS seed (id, name)`,
+    [ids, names],
+  );
+  await query(
+    `INSERT INTO recipe_items (id, cocktail_id, ingredient_id, quantity, unit, is_required, display_order)
+     SELECT id, cocktail_id, ingredient_id, 2, 'oz', true, 0
+     FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS seed (id, cocktail_id, ingredient_id)`,
+    [rows.map(() => uuidv7()), ids, ingredientIds],
+  );
+  if (photo) for (const id of ids) await addPhoto(id, hue);
+  return ids;
+}
+
+export async function seedCocktail(name: string, options: CocktailOptions = {}) {
+  const [id] = await seedCocktailsBulk([name], options);
+  return id!;
 }
 
 export async function seedReview(cocktailId: string, author: string, comment: string, avatarHash: string | null = null) {
@@ -69,8 +104,8 @@ export async function seedReview(cocktailId: string, author: string, comment: st
     const directory = join(process.env.LOCAL_MEDIA_DIR!, "avatars", authorId);
     mediaDirectories.push(directory);
     await mkdir(directory, { recursive: true });
-    const face = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#4a7fb5" } }).webp().toBuffer();
-    await writeFile(join(directory, `${avatarHash}.webp`), face);
+    avatarFace ??= sharp({ create: { width: 64, height: 64, channels: 3, background: "#4a7fb5" } }).webp().toBuffer();
+    await writeFile(join(directory, `${avatarHash}.webp`), await avatarFace);
   }
   await query("INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars, comment) VALUES ($1,$2,$3,9,$4)", [
     uuidv7(),
