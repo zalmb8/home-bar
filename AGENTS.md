@@ -2,6 +2,17 @@
 
 These rules apply to every coding agent working in this repository, whichever tool or model runs it.
 
+## Public Repository & Privacy Hygiene
+
+This repository, its git history, and all GitHub issues, PRs, comments, and uploaded screenshots are **public**. Never write personal data, live environment details, or secrets into any of them:
+
+- **Use synthetic placeholders only** in code, tests, docs, PRs, and issues: `@example.com` / `@example.test` for emails, `.example` / `.invalid` for hosts, and synthetic images/fixtures for media tests.
+- **Never commit or paste real values** for Co-Host or guest emails, live staging/production domains, Railway project/service URLs, R2 bucket names or account IDs, client IP addresses, House Codes, Invite Links, OAuth client IDs, or API tokens (`hb_tok_*`).
+- **No local machine paths or hostnames:** use repo-relative paths in committed files, PR bodies, and issue comments (never absolute home-directory paths or `.local` hostnames).
+- **No real data in screenshots or fixtures:** never upload screenshots of a live or locally populated personal bar, real guest names/avatars, or real bottle/photo libraries to GitHub issues or PRs.
+- **Redact live verification evidence:** when checking staging or production (for example Railway headers, health checks, or logs), scrub real domains, IPs, cookies, and tokens before posting results in an issue or PR comment.
+- **Keep local artifacts out of Git:** never stage `.env.local`, `.local-media/`, backup archives, or scratch dumps.
+
 ## Issue Label Guide
 
 Give every GitHub issue you file exactly one type, one priority and one status label. Use only the labels below; don't create new ones.
