@@ -16,8 +16,12 @@ export function urlForDatabase(name: string): string {
   return url.toString();
 }
 
-async function admin(statement: string): Promise<void> {
-  const client = new pg.Client({ connectionString: urlForDatabase("postgres") });
+function adminClient(): pg.Client {
+  return new pg.Client({ connectionString: urlForDatabase("postgres"), connectionTimeoutMillis: 5_000 });
+}
+
+export async function admin(statement: string): Promise<void> {
+  const client = adminClient();
   await client.connect();
   try {
     await client.query(statement);
@@ -32,10 +36,52 @@ export interface EphemeralDb {
   drop(): Promise<void>;
 }
 
-export async function createEphemeralDb(prefix: string): Promise<EphemeralDb> {
-  const name = `${prefix}_${randomBytes(6).toString("hex")}`;
-  await admin(`CREATE DATABASE ${name}`);
+function ephemeralDb(name: string): EphemeralDb {
   return { name, url: urlForDatabase(name), drop: () => admin(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`) };
+}
+
+export async function createEphemeralDb(prefix: string): Promise<EphemeralDb> {
+  const name = assertDatabaseName(`${prefix}_${randomBytes(6).toString("hex")}`);
+  await admin(`CREATE DATABASE ${name}`);
+  return ephemeralDb(name);
+}
+
+export function assertDatabaseName(name: string): string {
+  if (!/^[a-z0-9_]+$/.test(name)) throw new Error(`unsafe database name: ${JSON.stringify(name)}`);
+  return name;
+}
+
+/**
+ * An ephemeral database with the canonical schema: a clone of the run's migrated template
+ * (integration-global-setup.ts), or migrated from scratch when there is no template.
+ */
+export async function createMigratedDb(prefix: string): Promise<EphemeralDb> {
+  assertDatabaseName(prefix);
+  const template = process.env.TEST_DB_TEMPLATE_NAME;
+  if (!template) {
+    const db = await createEphemeralDb(prefix);
+    try {
+      await provisionCanonicalSchema(db.url);
+    } catch (error) {
+      await db.drop().catch((cleanup) => console.error("cleanup drop failed", cleanup));
+      throw error;
+    }
+    return db;
+  }
+
+  assertDatabaseName(template);
+  const name = assertDatabaseName(`${prefix}_${randomBytes(6).toString("hex")}`);
+  const client = adminClient();
+  await client.connect();
+  try {
+    // Parallel workers clone one at a time; concurrent clones of one source can fail with 55006.
+    // Ending this dedicated session releases the lock.
+    await client.query("SELECT pg_advisory_lock(hashtext($1))", [template]);
+    await client.query(`CREATE DATABASE ${name} TEMPLATE ${template}`);
+  } finally {
+    await client.end();
+  }
+  return ephemeralDb(name);
 }
 
 export async function withClient<T>(url: string, work: (client: pg.Client) => Promise<T>): Promise<T> {

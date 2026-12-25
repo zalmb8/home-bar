@@ -3,7 +3,6 @@
 import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,7 +20,7 @@ import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import { authenticatePage } from "@/modules/access/page-auth";
 import * as limits from "@/modules/access/rate-limit";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 import { handle, policies } from "./support/test-routes";
 
@@ -149,7 +148,7 @@ const sessionRow = async (id: string) =>
   (await getDb().select().from(schema.userSessions).where(eq(schema.userSessions.id, id)))[0]!;
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver002_coverage");
+  database = await createMigratedDb("ver002_coverage");
   const values = {
     DATABASE_URL: database.url,
     APP_ENV: "test",
@@ -163,7 +162,6 @@ beforeAll(async () => {
   for (const [name, value] of Object.entries(values)) env(name, value);
   audit.forbid("Google client secret", values.GOOGLE_CLIENT_SECRET);
   await closeDb();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   audit.captureConsole();
   await bootstrapGuestAccessPolicy(getDb());
   await getDb()

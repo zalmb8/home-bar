@@ -1,6 +1,5 @@
 // #80: names and brands sort by ICU English whatever the database default is, and a brand that
 // SQL matched is the brand `matchedBottles` reports. PostgreSQL 16.
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -19,7 +18,7 @@ import {
   parseIngredientListQuery,
 } from "@/modules/catalog/read-service";
 import { deleteIngredient } from "@/modules/catalog/write-service";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 // Byte order would give: Eclair, Zed, apple, banana, Éclair.
 const SORTED = ["apple", "banana", "Eclair", "Éclair", "Zed"];
@@ -54,7 +53,7 @@ async function cocktail(name: string, ingredientId: string) {
 }
 
 beforeAll(async () => {
-  database = await createEphemeralDb("catalog_sort_match");
+  database = await createMigratedDb("catalog_sort_match");
   vi.stubEnv("DATABASE_URL", database.url);
   vi.stubEnv("APP_ENV", "test");
   vi.stubEnv("APP_ORIGIN", "http://127.0.0.1:3000");
@@ -64,7 +63,6 @@ beforeAll(async () => {
   vi.stubEnv("TRUSTED_PROXY_IP_HEADER", "x-forwarded-for");
   vi.stubEnv("COHOST_ALLOWLIST", "cohost@example.com");
   resetEnvForTest();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
 
   shelfId = await ingredient("Shelf");
   // One in-stock ingredient per name, so every list has the same five to order.

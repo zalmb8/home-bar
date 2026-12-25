@@ -9,7 +9,6 @@ import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import * as tar from "tar-stream";
 import { v7 as uuidv7 } from "uuid";
@@ -29,7 +28,7 @@ import {
   resetExportLockForTest,
 } from "@/modules/media/export-service";
 import { leaksIn } from "../access/support/leak-patterns";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 /** Runs right after the first projection of a snapshot, while its transaction is still open. */
 const hooks = vi.hoisted(() => ({ afterProfiles: undefined as undefined | (() => Promise<void>) }));
@@ -60,11 +59,9 @@ let mediaDir: string;
 let workDir: string;
 
 beforeAll(async () => {
-  process.env.TEST_DATABASE_URL ??= process.env.DATABASE_URL;
-  database = await createEphemeralDb("ver003_export");
+  database = await createMigratedDb("ver003_export");
   pool = new pg.Pool({ connectionString: database.url, max: 4 });
   db = drizzle(pool, { schema });
-  await migrate(db, { migrationsFolder: "./drizzle" });
   mediaDir = await mkdtemp(path.join(tmpdir(), "homebar-export-media-"));
   workDir = await mkdtemp(path.join(tmpdir(), "homebar-export-work-"));
   Object.assign(process.env, {

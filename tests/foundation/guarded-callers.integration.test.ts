@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,7 +10,7 @@ import * as schema from "@/db/schema";
 import { getCatalogExportProjection } from "@/modules/catalog/projections";
 import { createPortableBackupExportStream } from "@/modules/media/export-service";
 import { drainMediaDeletionOutbox, enqueueMediaDeletions } from "@/modules/media/outbox";
-import { createEphemeralDb, type EphemeralDb } from "./helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "./helpers/pg-fixtures";
 
 let database: EphemeralDb;
 let pool: pg.Pool;
@@ -20,7 +19,7 @@ let failBegin = false;
 let failedBegins = 0;
 
 beforeAll(async () => {
-  database = await createEphemeralDb("wave0_guarded");
+  database = await createMigratedDb("wave0_guarded");
   // One connection, so a single leaked client makes the next checkout time out.
   pool = new pg.Pool({ connectionString: database.url, max: 1, connectionTimeoutMillis: 1_000 });
   pool.on("connect", (client) => {
@@ -35,7 +34,6 @@ beforeAll(async () => {
     }) as typeof client.query;
   });
   db = drizzle(pool, { schema });
-  await migrate(db, { migrationsFolder: "./drizzle" });
 }, 60_000);
 
 beforeEach(() => {

@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { asc, eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import sharp from "sharp";
 import { v7 as uuidv7 } from "uuid";
@@ -35,7 +34,7 @@ import {
 import { drainMediaDeletionOutbox } from "@/modules/media/outbox";
 import { processAndUploadCocktailPhoto } from "@/modules/media/photo-pipeline";
 import { withSharpSlot } from "@/modules/media/semaphore";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const HOST_EMAIL = "cohost@example.com";
@@ -48,7 +47,7 @@ let hostCookie: string;
 const hostId = uuidv7();
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver004_gallery");
+  database = await createMigratedDb("ver004_gallery");
   mediaDir = await mkdtemp(path.join(tmpdir(), "hb-gallery-"));
   const values = {
     DATABASE_URL: database.url,
@@ -67,7 +66,6 @@ beforeAll(async () => {
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
   resetMediaBlobStoreForTest();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   await bootstrapGuestAccessPolicy(getDb());
   await getDb()
     .insert(schema.userProfiles)

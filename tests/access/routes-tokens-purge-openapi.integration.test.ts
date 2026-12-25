@@ -1,6 +1,5 @@
 // VER-002 T21-T24 against the real STR-011 route handlers.
 import { eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +15,7 @@ import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { getUserProfilesForExport } from "@/modules/access/projections";
 import * as limits from "@/modules/access/rate-limit";
 import { enqueueMediaDeletions, triggerOutboxDrain } from "@/modules/media/outbox";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 
 // The real drain would remove the outbox row under the assertions.
@@ -137,7 +136,7 @@ const setEnv = (name: string, value: string) => {
 };
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver002_tokens");
+  database = await createMigratedDb("ver002_tokens");
   const values = {
     DATABASE_URL: database.url,
     APP_ENV: "test",
@@ -149,7 +148,6 @@ beforeAll(async () => {
   };
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   setEnv("COHOST_ALLOWLIST", `${HOST_EMAIL},${SECOND_EMAIL}`);
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
   await profile({ id: hostId, displayName: "Host", verifiedEmail: HOST_EMAIL });

@@ -1,6 +1,5 @@
 // VER-004 T12-T15, plus T6-T9 through GET /api/v1/cocktails, on PostgreSQL 16 (STR-020).
 import { eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -41,7 +40,7 @@ import {
   parseCocktailListQuery,
   setReviewProjectionsForTest,
 } from "@/modules/catalog/read-service";
-import { createEphemeralDb, withClient, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, withClient, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const HOST_EMAIL = "cohost@example.com";
@@ -274,7 +273,7 @@ async function seedTimestamps() {
 }
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver004_read_routes");
+  database = await createMigratedDb("ver004_read_routes");
   const values = {
     DATABASE_URL: database.url,
     APP_ENV: "test",
@@ -289,7 +288,6 @@ beforeAll(async () => {
   };
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
 

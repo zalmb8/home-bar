@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 
 import { and, eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,7 +36,7 @@ import {
 import { isTransientDbError } from "@/modules/access/access-service";
 import { authenticateRequest } from "@/modules/access/auth-middleware";
 import * as limits from "@/modules/access/rate-limit";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 import { policies } from "./support/test-routes";
 
@@ -173,7 +172,7 @@ const bucketCount = async (key: string) =>
   (await getDb().select().from(schema.rateLimitBuckets).where(eq(schema.rateLimitBuckets.bucketKey, key)))[0]?.count;
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver002_routes");
+  database = await createMigratedDb("ver002_routes");
   const values = {
     DATABASE_URL: database.url,
     APP_ENV: "test",
@@ -189,7 +188,6 @@ beforeAll(async () => {
   // Codes the tests choose themselves; generated ones are read from the database and reveal responses.
   for (const code of ["VESPER-MARTINI-42", "NEGRONI-2026", "OTHER-CODE-99"]) audit.houseCode(code);
   audit.forbid("database password", "hunter2");
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
   await getDb()

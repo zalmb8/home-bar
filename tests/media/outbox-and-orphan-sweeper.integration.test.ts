@@ -7,7 +7,6 @@ import path from "node:path";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { eq, sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -32,7 +31,7 @@ import {
   startOutboxRetrySweeper,
   triggerOutboxDrain,
 } from "@/modules/media/outbox";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const { cocktailPhotos, cocktails, mediaDeletionOutbox, userProfiles } = schema;
 
@@ -46,10 +45,9 @@ let mediaDir: string;
 let store: LocalFsMediaBlobStore;
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver003_outbox");
+  database = await createMigratedDb("ver003_outbox");
   pool = new pg.Pool({ connectionString: database.url, max: 4 });
   db = drizzle(pool, { schema });
-  await migrate(db, { migrationsFolder: "./drizzle" });
   mediaDir = await mkdtemp(path.join(tmpdir(), "homebar-outbox-"));
   Object.assign(process.env, {
     APP_ENV: "test",

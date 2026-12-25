@@ -3,7 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -33,7 +32,7 @@ import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken 
 import { setCatalogWriteAdaptersForTest } from "@/modules/catalog/write-service";
 import { buildCocktailPhotoKeys } from "@/modules/media/photo-pipeline";
 import { getCocktailTotalReviewCount } from "@/modules/reviews/projections";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const HOST_EMAIL = "cohost@example.com";
@@ -244,7 +243,7 @@ async function someoneWaitsForALock() {
 }
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver004_write_routes");
+  database = await createMigratedDb("ver004_write_routes");
   mediaDir = await mkdtemp(join(tmpdir(), "ver004-write-"));
   const values = {
     DATABASE_URL: database.url,
@@ -263,7 +262,6 @@ beforeAll(async () => {
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
   resetMediaBlobStoreForTest();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
 

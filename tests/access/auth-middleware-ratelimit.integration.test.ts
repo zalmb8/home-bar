@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 
 import { eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,7 +20,7 @@ import { authenticateRequest } from "@/modules/access/auth-middleware";
 import { authenticatePage } from "@/modules/access/page-auth";
 import * as limits from "@/modules/access/rate-limit";
 import type { AuthContext, RoutePolicy } from "@/modules/access/types";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 import { handle, policies } from "./support/test-routes";
 
@@ -137,7 +136,7 @@ async function call(policy: keyof typeof policies, options?: Options) {
 const bucketRows = () => getDb().select().from(schema.rateLimitBuckets);
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver002_auth");
+  database = await createMigratedDb("ver002_auth");
   const values = {
     DATABASE_URL: database.url,
     APP_ENV: "test",
@@ -150,7 +149,6 @@ beforeAll(async () => {
   };
   for (const [name, value] of Object.entries(values)) env(name, value);
   await closeDb();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   await getDb()
     .insert(schema.userProfiles)
     .values([
