@@ -132,6 +132,7 @@ npm test
 Start the disposable tmpfs test database (`127.0.0.1:5433`, db `homebar_test`):
 ```bash
 docker compose up -d --wait postgres_test
+npm run build  # the standalone-server suites read .next/standalone
 DATABASE_URL="postgresql://homebar:homebar@127.0.0.1:5433/homebar_test" npm run test:integration
 ```
 
@@ -260,7 +261,7 @@ These guards do not make a wrong database safe:
 
 ### Offline Raw Database & Media Backup
 ```bash
-./scripts/backup-raw.sh --help
+./scripts/backup-raw.sh [--output-dir <path>] [--skip-media] [--encrypt-recipient <age-public-key>]
 ```
 
 ### OpenAPI 3.1 Specification

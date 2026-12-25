@@ -340,7 +340,7 @@ cat >"$STAGING/sql/restore.sql" <<'SQL'
 --   1. Migrate an empty database:  DATABASE_URL="$NEW_DATABASE_URL" npm run db:migrate
 --   2. From the archive root:      psql "$NEW_DATABASE_URL" --set ON_ERROR_STOP=1 -f sql/restore.sql
 --   3. Put media/ back into the media store (R2 bucket or LOCAL_MEDIA_DIR).
---   4. Start the app: it bootstraps the guest access policy (access epoch 1, new House Code).
+--   4. Start the app: it bootstraps the guest access policy (new time-based access epoch, new House Code).
 --      Then configure env vars, re-pair displays, and mint new API tokens.
 \set ON_ERROR_STOP on
 BEGIN;
