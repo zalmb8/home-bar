@@ -19,6 +19,7 @@ import {
   recordTraffic,
   resetPromotion,
   seedCocktail,
+  seedCocktailsBulk,
   seedReview,
   seedWriteToken,
   storedSettings,
@@ -508,9 +509,10 @@ test("previews the standby screen when no slide is eligible", async ({ context, 
 
 test("loads more than 100 Cocktails, and never shows a partial list as whole", async ({ context, page }) => {
   await signInCoHost(context);
-  for (let index = 0; index < 105; index++) {
-    await seedCocktail(`Drink ${String(index).padStart(3, "0")}`, { photo: false });
-  }
+  await seedCocktailsBulk(
+    Array.from({ length: 105 }, (_, index) => `Drink ${String(index).padStart(3, "0")}`),
+    { photo: false },
+  );
   let broken = true;
   let shrunk = false;
   let repeated = false;
