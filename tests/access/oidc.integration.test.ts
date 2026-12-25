@@ -1,7 +1,10 @@
 // VER-002 T8-T10 against the real STR-008 route handlers and a local OIDC provider.
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { mkdtemp, rm, utimes } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import net, { type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -14,6 +17,7 @@ import { GET as start } from "@/app/auth/google/start/route";
 import { closeDb, getDb } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
+import { getMediaBlobStore, resetMediaBlobStoreForTest, type MediaBlobStore } from "@/lib/media/blob-store";
 import { authenticateRequest } from "@/modules/access/auth-middleware";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { sha256Bytes, signGuestPassToken, signOidcTxToken, verifyOidcTxToken } from "@/modules/access/crypto";
@@ -24,7 +28,12 @@ import {
   setOidcTokenTimeoutForTest,
 } from "@/modules/access/oidc";
 import { ingestGoogleAvatar } from "@/modules/media/avatar-ingest";
-import { triggerOutboxDrain } from "@/modules/media/outbox";
+import {
+  drainMediaDeletionOutbox,
+  enqueueMediaDeletions,
+  reconcileOrphanMediaBlobs,
+  triggerOutboxDrain,
+} from "@/modules/media/outbox";
 import { createEphemeralDb, type EphemeralDb, withClient } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 import { policies } from "./support/test-routes";
@@ -232,6 +241,7 @@ function expectSessionCookie(setCookie: string | undefined) {
 // The database.
 
 let database: EphemeralDb;
+let mediaDir: string;
 
 const profile = async (sub: unknown) =>
   (await getDb().select().from(schema.userProfiles).where(eq(schema.userProfiles.googleSub, sub as string)))[0];
@@ -239,6 +249,23 @@ const sessions = () => getDb().select().from(schema.userSessions);
 const outbox = () => getDb().select().from(schema.mediaDeletionOutbox);
 const setAvatar = (sub: unknown, avatarHash16: string) =>
   getDb().update(schema.userProfiles).set({ avatarHash16 }).where(eq(schema.userProfiles.googleSub, sub as string));
+
+const avatarKey = (userId: string, hash: string) => `avatars/${userId}/${hash}.webp`;
+const putAvatar = (userId: string, hash: string) =>
+  getMediaBlobStore().put({ key: avatarKey(userId, hash), body: Buffer.from("webp"), contentType: "image/webp" });
+
+async function avatarStored(userId: string, hash: string): Promise<boolean> {
+  const found = await getMediaBlobStore().getStream(avatarKey(userId, hash));
+  found?.stream.destroy();
+  return found !== null;
+}
+
+/** Ingestion as the real one behaves: the blob is written, then its hash is returned. */
+const uploads = (hash: string) =>
+  ingest.mockImplementation(async (userId) => {
+    await putAvatar(userId, hash);
+    return { avatarHash16: hash };
+  });
 
 async function guestPass(epochOffset = 0): Promise<string> {
   const [policy] = await getDb().select().from(schema.guestAccessPolicy);
@@ -299,7 +326,10 @@ beforeAll(async () => {
   [rsa, ec] = await Promise.all([newKey("RS256"), newKey("ES256")]);
   await startProvider();
   database = await createEphemeralDb("ver002_oidc");
+  mediaDir = await mkdtemp(path.join(tmpdir(), "homebar-oidc-"));
   const values = {
+    MEDIA_STORE_MODE: "local",
+    LOCAL_MEDIA_DIR: mediaDir,
     DATABASE_URL: database.url,
     DB_STATEMENT_TIMEOUT_MS: "700",
     APP_ENV: "test",
@@ -311,6 +341,7 @@ beforeAll(async () => {
   };
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
+  resetMediaBlobStoreForTest();
   audit.forbid("Google access token", ACCESS_TOKEN);
   audit.forbid("Google refresh token", REFRESH_TOKEN);
   audit.forbid("Google client secret", CLIENT_SECRET);
@@ -350,6 +381,8 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   resetEnvForTest();
   resetOidcCachesForTest();
+  resetMediaBlobStoreForTest();
+  if (mediaDir) await rm(mediaDir, { recursive: true, force: true });
   expect(audit.captured()).toBeGreaterThan(0);
 });
 
@@ -654,7 +687,8 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
     const userId = (await profile(claims.sub))!.id;
     let openTransactions = -1;
     let checkedOut = -1;
-    ingest.mockImplementation(async () => {
+    ingest.mockImplementation(async (id) => {
+      await putAvatar(id, HASH_B);
       await new Promise((resolve) => setTimeout(resolve, 100));
       const pool = (getDb() as unknown as { $client: pg.Pool }).$client;
       checkedOut = pool.totalCount - pool.idleCount;
@@ -678,7 +712,7 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
 
   it("drains only after the session has committed", async () => {
     const claims = await returning();
-    ingest.mockResolvedValue({ avatarHash16: HASH_B });
+    uploads(HASH_B);
     const before = (await sessions()).length;
     let checkedOut = -1;
     let visible: Promise<number> | undefined;
@@ -697,7 +731,7 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
 
   it("rolls the avatar swap and outbox row back when the session insert fails", async () => {
     const claims = await returning();
-    ingest.mockResolvedValue({ avatarHash16: HASH_B });
+    uploads(HASH_B);
     const restore = await failInserts("user_sessions");
     try {
       const result = await signIn(claims);
@@ -725,7 +759,7 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
   });
 
   it("stores a first avatar without queueing anything", async () => {
-    ingest.mockResolvedValue({ avatarHash16: HASH_A });
+    uploads(HASH_A);
     const claims = person({ picture: PICTURE });
     await signIn(claims);
     expect((await profile(claims.sub))!.avatarHash16).toBe(HASH_A);
@@ -766,7 +800,8 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
 
   it("queues the hash found under the lock, not the one read earlier", async () => {
     const claims = await returning();
-    ingest.mockImplementation(async () => {
+    ingest.mockImplementation(async (id) => {
+      await putAvatar(id, HASH_B);
       await setAvatar(claims.sub, HASH_C);
       return { avatarHash16: HASH_B };
     });
@@ -776,11 +811,103 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
     expect((await outbox()).map((row) => row.objectKey)).toEqual([`avatars/${id}/${HASH_C}.webp`]);
   });
 
+  const gatedStore = (beforeDelete: () => Promise<void>): MediaBlobStore => {
+    const store = getMediaBlobStore();
+    return {
+      put: (input) => store.put(input),
+      getStream: (key) => store.getStream(key),
+      listPrefix: (prefix) => store.listPrefix(prefix),
+      delete: async (key, opts) => {
+        await beforeDelete();
+        await store.delete(key, opts);
+      },
+    };
+  };
+
+  it.each([
+    [
+      "outbox drain",
+      async (userId: string, blobStore: MediaBlobStore) => {
+        await getDb().transaction((tx) => enqueueMediaDeletions(tx, [avatarKey(userId, HASH_A)]));
+        return drainMediaDeletionOutbox({ blobStore });
+      },
+    ],
+    ["orphan sweep", (_userId: string, blobStore: MediaBlobStore) => reconcileOrphanMediaBlobs({ blobStore })],
+  ])("never commits an avatar that the %s deletes during sign-in (#48)", async (_label, remove) => {
+    const claims = await returning(HASH_B);
+    const userId = (await profile(claims.sub))!.id;
+    await putAvatar(userId, HASH_B);
+    await putAvatar(userId, HASH_A);
+    const old = new Date(Date.now() - 48 * 60 * 60_000);
+    await utimes(path.join(mediaDir, avatarKey(userId, HASH_A)), old, old);
+
+    let deletion: Promise<unknown> = Promise.resolve();
+    ingest.mockImplementation(async () => {
+      let reached = () => {};
+      const atDelete = new Promise<void>((resolve) => (reached = resolve));
+      // The delete holds the profile lock and has read the old blob's age. It runs once the
+      // sign-in's commit is waiting on that lock, which is after the upload below.
+      deletion = remove(
+        userId,
+        gatedStore(async () => {
+          reached();
+          await lockWaits(1);
+        }),
+      );
+      await atDelete;
+      await putAvatar(userId, HASH_A);
+      return { avatarHash16: HASH_A };
+    });
+
+    expect((await signIn(claims)).identity).toBeDefined();
+    await deletion;
+    expect(await avatarStored(userId, HASH_A)).toBe(false);
+    const committed = (await profile(claims.sub))!.avatarHash16!;
+    expect({ committed, stored: await avatarStored(userId, committed) }).toEqual({ committed: HASH_B, stored: true });
+    expect(logs.join("\n")).toContain("upload_not_found");
+
+    // The next sign-in uploads again, because the stored hash still differs.
+    uploads(HASH_A);
+    await signIn(claims);
+    expect((await profile(claims.sub))!.avatarHash16).toBe(HASH_A);
+    expect(await avatarStored(userId, HASH_A)).toBe(true);
+  });
+
+  it.each([
+    [
+      "fails",
+      async function* (): AsyncGenerator<never> {
+        throw new Error("503");
+      },
+    ],
+    [
+      "hangs",
+      async function* (): AsyncGenerator<never> {
+        await new Promise(() => {});
+      },
+    ],
+  ])("still signs in and keeps the avatar when checking the upload %s (#48)", async (_label, listPrefix) => {
+    const claims = await returning();
+    uploads(HASH_B);
+    const list = vi.spyOn(getMediaBlobStore(), "listPrefix").mockImplementation(listPrefix);
+    const startedAt = Date.now();
+    try {
+      expect((await signIn(claims)).identity).toBeDefined();
+    } finally {
+      list.mockRestore();
+    }
+    expect(Date.now() - startedAt).toBeLessThan(4_000);
+    expect((await profile(claims.sub))!.avatarHash16).toBe(HASH_A);
+    expect(await outbox()).toHaveLength(0);
+    expect(logs.join("\n")).toContain("oidc_avatar_swap_skipped");
+  });
+
   it("still signs in when the row lock times out, leaving the avatar alone", async () => {
     const claims = await returning();
     const before = (await sessions()).length;
     let release = async () => {};
-    ingest.mockImplementation(async () => {
+    ingest.mockImplementation(async (id) => {
+      await putAvatar(id, HASH_B);
       release = await shareLock(claims.sub);
       return { avatarHash16: HASH_B };
     });
@@ -877,7 +1004,7 @@ describe("T10: locked Bar Guests and zero raw token persistence", () => {
   });
 
   it("never persists, returns or logs a raw OAuth token or the client secret", async () => {
-    ingest.mockResolvedValue({ avatarHash16: HASH_A });
+    uploads(HASH_A);
     const flow = await begin();
     provider.idToken = await sign(claimsFor(flow.nonce, person({ picture: PICTURE })));
     const response = await run(

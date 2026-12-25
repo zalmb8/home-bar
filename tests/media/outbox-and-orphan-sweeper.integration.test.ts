@@ -123,6 +123,29 @@ function storeWith(overrides: Partial<MediaBlobStore>): MediaBlobStore {
   };
 }
 
+/** A cocktail photo in the catalog, so the sweep sees a referenced key under `cocktails/`. */
+async function referencedPhoto(): Promise<string> {
+  const cocktailId = randomUUID();
+  const photoId = randomUUID();
+  await db.insert(cocktails).values({ id: cocktailId, name: "Daiquiri", preparationSteps: ["Shake"] });
+  await db.insert(cocktailPhotos).values({
+    id: photoId,
+    cocktailId,
+    isHero: true,
+    displayOrder: 0,
+    thumbWidth: 1,
+    thumbHeight: 1,
+    thumbByteSize: 1,
+    detailWidth: 1,
+    detailHeight: 1,
+    detailByteSize: 1,
+    displayWidth: 1,
+    displayHeight: 1,
+    displayByteSize: 1,
+  });
+  return blob(`cocktails/${cocktailId}/${photoId}/thumb.webp`);
+}
+
 const failingStore = (message = "503 Service Unavailable") =>
   storeWith({ delete: vi.fn(async () => Promise.reject(new Error(message))) });
 
@@ -366,6 +389,7 @@ describe("T16 orphan reconciliation", () => {
   });
 
   it("counts a failed delete and carries on", async () => {
+    await referencedPhoto();
     const bad = await blob(photoKey(), 25 * HOUR);
     const good = await blob(photoKey(), 25 * HOUR);
     const flaky = storeWith({
@@ -374,6 +398,139 @@ describe("T16 orphan reconciliation", () => {
     expect(await reconcileOrphanMediaBlobs({ blobStore: flaky })).toMatchObject({ orphansDeleted: 1, errors: 1 });
     expect(await exists(good)).toBe(false);
   });
+});
+
+describe("sweep against an empty or wrong database (#42)", () => {
+  const refusals = (errors: { mock: { calls: unknown[][] } }) =>
+    errors.mock.calls.map(([line]) => JSON.parse(line as string) as Record<string, unknown>);
+
+  it("deletes nothing and says so when nothing is referenced", async () => {
+    const keys = [await blob(photoKey(), 48 * HOUR), await blob(avatarKey(randomUUID()), 48 * HOUR)];
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await reconcileOrphanMediaBlobs({ blobStore: store })).toMatchObject({ orphansDeleted: 0, errors: 0 });
+      for (const key of keys) expect(await exists(key)).toBe(true);
+      expect(refusals(errors)).toEqual([
+        { event: "media_orphan_sweep_refused", prefix: "cocktails/", kept: 1 },
+        { event: "media_orphan_sweep_refused", prefix: "avatars/", kept: 1 },
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("does not let one avatar reference unlock the cocktail photos", async () => {
+    const photos = [await blob(photoKey(), 48 * HOUR), await blob(photoKey(), 48 * HOUR)];
+    const hash = randomBytes(8).toString("hex");
+    const userId = await profile(hash);
+    await blob(avatarKey(userId, hash));
+    const oldAvatar = await blob(avatarKey(userId), 48 * HOUR);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await reconcileOrphanMediaBlobs({ blobStore: store })).toMatchObject({ orphansDeleted: 1 });
+      for (const key of photos) expect(await exists(key)).toBe(true);
+      expect(await exists(oldAvatar)).toBe(false);
+      expect(refusals(errors)).toEqual([{ event: "media_orphan_sweep_refused", prefix: "cocktails/", kept: 2 }]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("does not let a catalog photo unlock the avatars", async () => {
+    await referencedPhoto();
+    const avatar = await blob(avatarKey(randomUUID()), 48 * HOUR);
+    const oldPhoto = await blob(photoKey(), 48 * HOUR);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await reconcileOrphanMediaBlobs({ blobStore: store })).toMatchObject({ orphansDeleted: 1 });
+      expect(await exists(avatar)).toBe(true);
+      expect(await exists(oldPhoto)).toBe(false);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
+describe("sweep against a revived avatar (#42)", () => {
+  /** A referenced avatar, so the sweep is allowed to delete under `avatars/`. */
+  async function anotherGuest(): Promise<string> {
+    const hash = randomBytes(8).toString("hex");
+    return blob(avatarKey(await profile(hash), hash));
+  }
+
+  it("keeps an avatar that was committed after the references were read", async () => {
+    const other = await anotherGuest();
+    const userId = await profile(null);
+    const hash = randomBytes(8).toString("hex");
+    const key = await blob(avatarKey(userId, hash), 48 * HOUR);
+    const getReferencedKeys = async () => {
+      await setAvatar(userId, hash);
+      return new Set([other]);
+    };
+
+    expect(await reconcileOrphanMediaBlobs({ blobStore: store, getReferencedKeys })).toMatchObject({
+      referenced: 1,
+      orphansDeleted: 0,
+      errors: 0,
+    });
+    expect(await exists(key)).toBe(true);
+  });
+
+  it("keeps an avatar uploaded again since it was listed", async () => {
+    await anotherGuest();
+    const userId = await profile(null);
+    const key = await blob(avatarKey(userId), 48 * HOUR);
+    const reuploading = storeWith({
+      async *listPrefix(prefix) {
+        const items = [];
+        for await (const item of store.listPrefix(prefix)) items.push(item);
+        if (prefix === "avatars/") await blob(key);
+        yield* items;
+      },
+    });
+
+    expect(await reconcileOrphanMediaBlobs({ blobStore: reuploading })).toMatchObject({
+      skippedGraceWindow: 2,
+      orphansDeleted: 0,
+      errors: 0,
+    });
+    expect(await exists(key)).toBe(true);
+  });
+
+  it("deletes the avatar of a purged profile", async () => {
+    await anotherGuest();
+    const key = await blob(avatarKey(randomUUID()), 48 * HOUR);
+    expect(await reconcileOrphanMediaBlobs({ blobStore: store })).toMatchObject({ orphansDeleted: 1 });
+    expect(await exists(key)).toBe(false);
+  });
+
+  it("aborts a hung delete after 5s, holding the profile lock until then, and carries on", async () => {
+    await anotherGuest();
+    await referencedPhoto();
+    const userId = await profile(null);
+    const key = await blob(avatarKey(userId), 48 * HOUR);
+    let started!: () => void;
+    const deleting = new Promise<void>((resolve) => (started = resolve));
+    const hung = storeWith({
+      delete: (_key, opts) =>
+        new Promise<void>((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason));
+          started();
+        }),
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const sweep = reconcileOrphanMediaBlobs({ blobStore: hung });
+      await deleting;
+      await expect(
+        pool.query("SELECT id FROM user_profiles WHERE id = $1 FOR UPDATE NOWAIT", [userId]),
+      ).rejects.toMatchObject({ code: "55P03" });
+      expect(await sweep).toMatchObject({ orphansDeleted: 0, errors: 1 });
+      expect(await exists(key)).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
+  }, 15_000);
 });
 
 describe("T27 pending keys and live avatars", () => {

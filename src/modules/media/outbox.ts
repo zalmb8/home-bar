@@ -29,6 +29,8 @@ const BACKOFF_CAP_SECONDS = 3_600;
 const MAX_ERROR_LENGTH = 500;
 /** How long an avatar delete may run while its profile row is locked. */
 const AVATAR_DELETE_TIMEOUT_MS = 5_000;
+/** How long a sign-in may spend confirming its upload while the profile row is locked. */
+const AVATAR_CHECK_TIMEOUT_MS = 2_000;
 /** A sign-in may have re-uploaded an avatar this recently and not yet committed it. */
 const AVATAR_SETTLE_WINDOW_MS = 10 * 60_000;
 
@@ -101,7 +103,6 @@ export async function enqueueMediaDeletions(tx: DbTransaction, objectKeys: strin
 }
 
 type DueRow = { id: string; objectKey: string; attempts: number };
-type RowOutcome = "deleted" | "kept";
 
 const removeRow = (executor: DbExecutor, id: string) =>
   executor.delete(mediaDeletionOutbox).where(eq(mediaDeletionOutbox.id, id));
@@ -129,49 +130,81 @@ async function findLastModified(blobStore: MediaBlobStore, prefix: string, key: 
 }
 
 /**
- * Avatar keys are content-addressed, so a pending key can become live again (A → B → A). The share
- * lock holds off a concurrent profile update until this row is settled, which makes this the one
- * delete that runs inside a transaction.
+ * Whether an avatar blob is still stored. Call with the profile row locked FOR UPDATE: no avatar
+ * delete can then be running, so a true answer holds through the commit. Never throws; a store
+ * that fails or is too slow counts as not stored.
  */
+export async function isAvatarStored(userId: string, hash: string, blobStore?: MediaBlobStore): Promise<boolean> {
+  try {
+    const found = findLastModified(
+      blobStore ?? getMediaBlobStore(),
+      `avatars/${userId}/`,
+      `avatars/${userId}/${hash}.webp`,
+    );
+    return (await withDeadline(found, AbortSignal.timeout(AVATAR_CHECK_TIMEOUT_MS))) !== null;
+  } catch (error) {
+    logFailure("media_avatar_check_failed", error);
+    return false;
+  }
+}
+
+type AvatarDelete = "deleted" | "live" | "recent";
+
+/**
+ * The one way an avatar blob is deleted. Avatar keys are content-addressed, so an unwanted key can
+ * become live again (A → B → A). The share lock holds off a concurrent profile update until the
+ * caller's transaction ends. A blob written within `minAgeMs` of `now` is kept, since its profile
+ * update may still be coming.
+ */
+async function deleteAvatarUnlessLive(
+  tx: DbTransaction,
+  blobStore: MediaBlobStore,
+  [key, userId, hash]: RegExpExecArray,
+  now: Date,
+  minAgeMs: number,
+): Promise<AvatarDelete> {
+  const [profile] = await tx
+    .select({ avatarHash16: userProfiles.avatarHash16 })
+    .from(userProfiles)
+    .where(eq(userProfiles.id, userId!))
+    .for("share");
+  if (profile?.avatarHash16 === hash) return "live";
+
+  // One deadline for all store traffic, which bounds how long the lock is held.
+  const signal = AbortSignal.timeout(AVATAR_DELETE_TIMEOUT_MS);
+  const lastModified = await withDeadline(findLastModified(blobStore, `avatars/${userId}/`, key), signal);
+  if (lastModified && now.getTime() - lastModified.getTime() < minAgeMs) return "recent";
+
+  // Aborted by the signal rather than raced, so the request is over before the lock is released.
+  await blobStore.delete(key, { signal });
+  return "deleted";
+}
+
+/** Only a pool owner needs the leak-proof checkout; a caller's transaction nests as a savepoint. */
+function inTransaction<T>(executor: DbExecutor, work: (tx: DbTransaction) => Promise<T>): Promise<T> {
+  return "$client" in executor ? guardedTransaction(work, undefined, executor as DbClient) : executor.transaction(work);
+}
+
+/** Settles one outbox row in the transaction that holds the profile lock. */
 function drainAvatarRow(
   executor: DbExecutor,
   blobStore: MediaBlobStore,
   row: DueRow,
-  [, userId, hash]: RegExpExecArray,
+  avatar: RegExpExecArray,
   now: Date,
-): Promise<RowOutcome> {
-  const work = async (tx: DbTransaction): Promise<RowOutcome> => {
-    const [profile] = await tx
-      .select({ avatarHash16: userProfiles.avatarHash16 })
-      .from(userProfiles)
-      .where(eq(userProfiles.id, userId!))
-      .for("share");
-    if (profile?.avatarHash16 === hash) {
-      await removeRow(tx, row.id);
-      return "kept";
-    }
-
-    // One deadline for all store traffic, which bounds how long the lock is held.
-    const signal = AbortSignal.timeout(AVATAR_DELETE_TIMEOUT_MS);
-    const lastModified = await withDeadline(
-      findLastModified(blobStore, `avatars/${userId}/`, row.objectKey),
-      signal,
-    );
-    if (lastModified && now.getTime() - lastModified.getTime() < AVATAR_SETTLE_WINDOW_MS) {
+): Promise<AvatarDelete> {
+  return inTransaction(executor, async (tx) => {
+    const outcome = await deleteAvatarUnlessLive(tx, blobStore, avatar, now, AVATAR_SETTLE_WINDOW_MS);
+    if (outcome === "recent") {
       await tx
         .update(mediaDeletionOutbox)
         .set({ nextRetryAt: new Date(now.getTime() + AVATAR_SETTLE_WINDOW_MS) })
         .where(eq(mediaDeletionOutbox.id, row.id));
-      return "kept";
+    } else {
+      await removeRow(tx, row.id);
     }
-
-    // Aborted by the signal rather than raced, so the request is over before the lock is released.
-    await blobStore.delete(row.objectKey, { signal });
-    await removeRow(tx, row.id);
-    return "deleted";
-  };
-  // Only a pool owner needs the leak-proof checkout; a caller's transaction nests as a savepoint.
-  return "$client" in executor ? guardedTransaction(work, undefined, executor as DbClient) : executor.transaction(work);
+    return outcome;
+  });
 }
 
 /** One batch of due rows, one at a time. A failed row is backed off and the batch continues. */
@@ -333,7 +366,9 @@ async function readReferencedKeys(): Promise<Set<string>> {
 
 /**
  * Deletes unreferenced blobs at least `graceWindowMs` old. Fails closed: if the referenced keys
- * cannot be read, nothing is listed or deleted. A dry run deletes and counts no orphans.
+ * cannot be read, nothing is listed or deleted. A prefix with no referenced key at all is left
+ * untouched, because that is what an empty or wrong database looks like. A dry run deletes and
+ * counts no orphans. An avatar is checked again under its profile lock before it is deleted.
  */
 export async function reconcileOrphanMediaBlobs(opts?: {
   graceWindowMs?: number;
@@ -355,21 +390,39 @@ export async function reconcileOrphanMediaBlobs(opts?: {
   };
 
   for (const prefix of ["cocktails/", "avatars/"]) {
+    // Judged per prefix: one sign-in on an empty database must not unlock the cocktail photos.
+    const unreferencedPrefix = ![...referencedKeys].some((key) => key.startsWith(prefix));
+    let refused = 0;
     for await (const { key, lastModified } of blobStore.listPrefix(prefix)) {
       result.scanned += 1;
       if (now - lastModified.getTime() < graceWindowMs) {
         result.skippedGraceWindow += 1;
       } else if (referencedKeys.has(key)) {
         result.referenced += 1;
+      } else if (unreferencedPrefix) {
+        refused += 1;
       } else if (!opts?.dryRun) {
         try {
-          await blobStore.delete(key);
-          result.orphansDeleted += 1;
+          const avatar = AVATAR_KEY_PARTS.exec(key);
+          let outcome: AvatarDelete = "deleted";
+          if (avatar) {
+            outcome = await inTransaction(getDb(), (tx) =>
+              deleteAvatarUnlessLive(tx, blobStore, avatar, new Date(now), graceWindowMs),
+            );
+          } else {
+            await blobStore.delete(key);
+          }
+          if (outcome === "deleted") result.orphansDeleted += 1;
+          else if (outcome === "live") result.referenced += 1;
+          else result.skippedGraceWindow += 1;
         } catch (error) {
           result.errors += 1;
           logFailure("media_orphan_delete_failed", error);
         }
       }
+    }
+    if (refused > 0) {
+      console.error(JSON.stringify({ event: "media_orphan_sweep_refused", prefix, kept: refused }));
     }
   }
   return result;
