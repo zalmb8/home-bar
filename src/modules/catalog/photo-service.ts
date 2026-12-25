@@ -9,6 +9,7 @@ import type { z } from "zod";
 
 import { getDb, guardedTransaction, type DbTransaction } from "@/db";
 import { cocktailPhotos, cocktails, type CocktailPhotoRow } from "@/db/schema/catalog";
+import { getEnv } from "@/env";
 import {
   badRequest,
   fromZodError,
@@ -49,7 +50,7 @@ const MAX_FILE_BYTES = 10_485_760;
 export const MAX_UPLOAD_BODY_BYTES = MAX_FILE_BYTES + 65_536;
 const BUSY_RETRY_AFTER_SECONDS = 5;
 const ROLLBACK_WAIT_MS = 5_000;
-const UPLOAD_IDLE_TIMEOUT_MS = 15_000;
+export const UPLOAD_IDLE_TIMEOUT_MS = 15_000;
 const UPLOAD_TOTAL_TIMEOUT_MS = 120_000;
 
 /** The CTR-007 adapters and upload limits, replaceable by tests. */
@@ -63,13 +64,24 @@ export interface PhotoServiceDeps {
   uploadTotalTimeoutMs: number;
 }
 
+/** Only `APP_ENV=test` may shorten the idle limit, so a built server's test need not wait it out. */
+function liveIdleTimeoutMs(): number {
+  if (getEnv().APP_ENV !== "test") return UPLOAD_IDLE_TIMEOUT_MS;
+  const raw = process.env.TEST_PHOTO_UPLOAD_IDLE_TIMEOUT_MS ?? "";
+  const value = /^\d+$/.test(raw) ? Number(raw) : 0;
+  return value >= 50 && value <= UPLOAD_IDLE_TIMEOUT_MS ? value : UPLOAD_IDLE_TIMEOUT_MS;
+}
+
 const LIVE_DEPS: PhotoServiceDeps = {
   processAndUploadCocktailPhoto,
   rollbackUploadedPhotoKeys,
   enqueueMediaDeletions,
   triggerOutboxDrain,
   rollbackWaitMs: ROLLBACK_WAIT_MS,
-  uploadIdleTimeoutMs: UPLOAD_IDLE_TIMEOUT_MS,
+  // A getter, so the environment is read per request and never at import time.
+  get uploadIdleTimeoutMs() {
+    return liveIdleTimeoutMs();
+  },
   uploadTotalTimeoutMs: UPLOAD_TOTAL_TIMEOUT_MS,
 };
 
