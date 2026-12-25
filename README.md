@@ -164,7 +164,7 @@ npm run cli:revoke-all-api-tokens
 Deployment-level kill switches are also supported via environment variables (`COHOST_SESSION_GENERATION` and `API_TOKEN_GENERATION`): bumping either value revokes older generations immediately on restart.
 
 ### Restoring and Sharing Media Storage
-Restore the database before starting the app. A background sweep, first run 60 seconds after startup, deletes stored photos older than 24 hours that the database does not reference. Never share a media bucket or directory between environments.
+Restore the database before starting the app. Use the newest backup you have: photos added after that backup are not in the restored database, so the sweep deletes the ones older than 24 hours. If you must restore an older backup, copy the media bucket or directory first. A background sweep, first run 60 seconds after startup, deletes stored photos older than 24 hours that the database does not reference. Never share a media bucket or directory between environments.
 
 The sweep leaves `cocktails/` or `avatars/` untouched, and logs `media_orphan_sweep_refused`, when the database references nothing there. This guard cannot detect a wrong database that has some references of its own: under `cocktails/` or `avatars/`, wherever it has any, every other photo older than 24 hours is still deleted.
 
