@@ -339,7 +339,7 @@ test.describe("T27 viewer and detail", () => {
     const problems = watchProblems(page);
     await guest(context);
     await page.goto("/");
-    // RSC responses stay pending until `release`, so each tap below lands while the server has not answered.
+    // RSC responses stay pending from stall() to release(), so the taps in the first two steps land before the server answers.
     let release = () => {};
     let held = Promise.resolve();
     const stall = () => {
@@ -768,7 +768,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     );
     await picker.setInputFiles(file("busy.jpg"));
     await expect(page.getByText("busy.jpg: Image processor busy — retry in 5s")).toBeVisible();
-    await page.clock.runFor(6_000);
+    // 6s in 100ms steps: the page runs between steps, so a countdown or chained retry can set its next timer.
+    for (let step = 0; step < 60; step += 1) await page.clock.runFor(100);
     // Request events arrive in order, so once this one is seen any retry sent before it has been counted.
     const flushed = page.waitForRequest((request) => request.url().endsWith("/robots.txt"));
     await page.evaluate(() => fetch("/robots.txt"));
