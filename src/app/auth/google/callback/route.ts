@@ -28,7 +28,7 @@ import {
 } from "@/modules/access/oidc";
 import { logDbWarning } from "@/modules/access/rate-limit";
 import { ingestGoogleAvatar } from "@/modules/media/avatar-ingest";
-import { enqueueMediaDeletions, triggerOutboxDrain } from "@/modules/media/outbox";
+import { enqueueMediaDeletions, isAvatarStored, triggerOutboxDrain } from "@/modules/media/outbox";
 
 /** PostgreSQL `query_canceled`, raised when `statement_timeout` ends a lock wait. */
 function isStatementTimeout(error: unknown): boolean {
@@ -59,12 +59,18 @@ async function upsertProfile(identity: VerifiedIdentity) {
 }
 
 /** Returns true when a superseded avatar was queued for deletion. */
-async function swapAvatar(tx: DbTransaction, userId: string, hash: string): Promise<boolean> {
+async function swapAvatar(tx: DbTransaction, userId: string, hash: string, requestId: string): Promise<boolean> {
   const [locked] = await tx
     .select({ avatarHash16: userProfiles.avatarHash16 })
     .from(userProfiles)
     .where(eq(userProfiles.id, userId))
     .for("update");
+  // The upload ran without a lock, so a delete of the same key may have landed after it. Keeping
+  // the previous hash makes the next sign-in upload again.
+  if (!(await isAvatarStored(userId, hash))) {
+    console.warn(JSON.stringify({ event: "oidc_avatar_swap_skipped", reason: "upload_not_found", requestId }));
+    return false;
+  }
   await tx.update(userProfiles).set({ avatarHash16: hash, updatedAt: new Date() }).where(eq(userProfiles.id, userId));
   const old = locked?.avatarHash16;
   if (!old || old === hash) return false;
@@ -80,7 +86,7 @@ async function commitSession(userId: string, newHash: string | null, requestId: 
     if (newHash !== null) {
       try {
         // A savepoint, so a lock timeout leaves the outer transaction usable.
-        queued = await tx.transaction((savepoint) => swapAvatar(savepoint, userId, newHash));
+        queued = await tx.transaction((savepoint) => swapAvatar(savepoint, userId, newHash, requestId));
       } catch (error) {
         if (!isStatementTimeout(error)) throw error;
         logDbWarning("oidc_avatar_swap_skipped", error, requestId);
