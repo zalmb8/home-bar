@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,7 +11,7 @@ import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { verifyRollingQrToken } from "@/modules/access/crypto";
 import * as projections from "@/modules/access/projections";
 import type { AuthContext, PrincipalType } from "@/modules/access/types";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 
 const PUBLIC_KEYS = ["avatarHash16", "createdAt", "displayName", "googleSub", "id", "updatedAt"];
@@ -53,7 +52,7 @@ const context = (principalType: PrincipalType, extra: Partial<AuthContext> = {})
 const display = context("DISPLAY_SESSION", { displaySessionId: randomUUID() });
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver002_qr");
+  database = await createMigratedDb("ver002_qr");
   const env = {
     DATABASE_URL: database.url,
     APP_ENV: "test",
@@ -66,7 +65,6 @@ beforeAll(async () => {
   useAllowlist("host@example.com");
   pool = new pg.Pool({ connectionString: database.url, max: 2 });
   db = drizzle(pool, { schema, logger: { logQuery: (query) => statements.push(query) } });
-  await migrate(db, { migrationsFolder: "./drizzle" });
   await db.insert(schema.userProfiles).values([
     // Inserted out of id order, so the export ordering is observable.
     { id: guestId, googleSub: "sub-guest", displayName: "Guest", verifiedEmail: "guest@example.com" },

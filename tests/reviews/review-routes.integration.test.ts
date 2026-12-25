@@ -1,6 +1,5 @@
 // VER-005 T8-T14 against the STR-027 route handlers on PostgreSQL 16.
 import { and, eq } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -16,7 +15,7 @@ import { buildOpenApiDocument } from "@/lib/openapi/manifest";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import { getEligibleHighRaterComments } from "@/modules/reviews/projections";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const HOST_EMAIL = "cohost@example.com";
@@ -211,7 +210,7 @@ async function lockWaiters(count: number) {
 }
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver005_review_routes");
+  database = await createMigratedDb("ver005_review_routes");
   const values = {
     DATABASE_URL: database.url,
     APP_ENV: "test",
@@ -226,7 +225,6 @@ beforeAll(async () => {
   };
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
 });

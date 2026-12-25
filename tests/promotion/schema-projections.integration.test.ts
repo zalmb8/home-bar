@@ -19,7 +19,11 @@ import {
   getPromotionExportProjection,
   isCocktailExcludedFromPromotion,
 } from "@/modules/promotion/projections";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import {
+  createMigratedDb,
+  createEphemeralDb,
+  type EphemeralDb,
+} from "../foundation/helpers/pg-fixtures";
 
 const { cocktails, promotionCocktailOverrides, promotionModeSettings } = schema;
 
@@ -61,10 +65,9 @@ const readOnly = <T>(work: Parameters<typeof db.transaction<T>>[0]) =>
 const settingsRows = async () => (await pool.query("SELECT * FROM promotion_mode_settings")).rows;
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver006_promotion");
+  database = await createMigratedDb("ver006_promotion");
   pool = new pg.Pool({ connectionString: database.url, max: 4 });
   db = drizzle(pool, { schema });
-  await migrate(db, { migrationsFolder: "./drizzle" });
 }, 60_000);
 
 afterAll(async () => {

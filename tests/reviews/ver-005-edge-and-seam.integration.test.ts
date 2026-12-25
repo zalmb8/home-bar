@@ -1,6 +1,5 @@
 // VER-005 non-functional and edge checks that span all ten CTR-005 operations, against PostgreSQL 16.
 import { eq } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -20,7 +19,7 @@ import { resetEnvForTest } from "@/env";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
 import { getEligibleHighRaterComments, getReviewsExportProjection } from "@/modules/reviews/projections";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const HOST_EMAIL = "cohost@example.com";
@@ -156,7 +155,7 @@ const hideIdOf = async (authorUserId: string) =>
   (await getDb().select().from(schema.reviewHides).where(eq(schema.reviewHides.authorUserId, authorUserId)))[0]!.id;
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver005_edge_and_seam");
+  database = await createMigratedDb("ver005_edge_and_seam");
   const values = {
     DATABASE_URL: database.url,
     APP_ENV: "test",
@@ -171,7 +170,6 @@ beforeAll(async () => {
   };
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
   host = await user(HOST_EMAIL);

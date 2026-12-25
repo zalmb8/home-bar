@@ -4,7 +4,6 @@ import { format } from "node:util";
 
 import { eq } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -12,7 +11,11 @@ import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { bootstrapGuestAccessPolicy, reconcileApiTokenGeneration } from "@/modules/access/bootstrap";
 import { decryptHouseCode, verifyHouseCode } from "@/modules/access/crypto";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import {
+  createMigratedDb,
+  createEphemeralDb,
+  type EphemeralDb,
+} from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 
 // Passes through to the real function; the spy proves how the code generator draws.
@@ -116,10 +119,9 @@ async function expectViolation(statement: PromiseLike<unknown>, code: string, co
 }
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver002_schema");
+  database = await createMigratedDb("ver002_schema");
   pool = new pg.Pool({ connectionString: database.url, max: 2 });
   db = drizzle(pool, { schema });
-  await migrate(db, { migrationsFolder: "./drizzle" });
 }, 60_000);
 
 afterAll(async () => {
@@ -399,19 +401,8 @@ describe("startup hooks", () => {
     }
   }
 
-  async function migratedDb(prefix: string): Promise<EphemeralDb> {
-    const created = await createEphemeralDb(prefix);
-    const client = new pg.Pool({ connectionString: created.url, max: 1 });
-    try {
-      await migrate(drizzle(client), { migrationsFolder: "./drizzle" });
-    } finally {
-      await client.end();
-    }
-    return created;
-  }
-
   it("runs bootstrap, then reconciliation", async () => {
-    const target = await migratedDb("ver002_boot");
+    const target = await createMigratedDb("ver002_boot");
     try {
       const { logs, exitCodes } = await boot(target.url);
       expect(exitCodes).toEqual([]);
@@ -438,7 +429,7 @@ describe("startup hooks", () => {
   });
 
   it("only warns when reconciliation fails", async () => {
-    const target = await migratedDb("ver002_boot_warn");
+    const target = await createMigratedDb("ver002_boot_warn");
     try {
       const client = new pg.Client({ connectionString: target.url });
       await client.connect();

@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { createEphemeralDb, provisionCanonicalSchema, type EphemeralDb } from "./helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "./helpers/pg-fixtures";
 
 const T0 = "2026-01-02T03:04:05.000Z";
 const hash = (value: string) => createHash("sha256").update(value).digest();
@@ -35,8 +35,7 @@ function homebar(
 }
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver001_cli");
-  await provisionCanonicalSchema(database.url);
+  database = await createMigratedDb("ver001_cli");
   client = new pg.Client({ connectionString: database.url });
   await client.connect();
   await client.query(

@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { eq } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,7 +33,7 @@ import {
   reconcileOrphanMediaBlobs,
   triggerOutboxDrain,
 } from "@/modules/media/outbox";
-import { createEphemeralDb, type EphemeralDb, withClient } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb, withClient } from "../foundation/helpers/pg-fixtures";
 import { createLeakAudit } from "./support/leak-scanner";
 import { policies } from "./support/test-routes";
 
@@ -325,7 +324,7 @@ async function shareLock(sub: unknown) {
 beforeAll(async () => {
   [rsa, ec] = await Promise.all([newKey("RS256"), newKey("ES256")]);
   await startProvider();
-  database = await createEphemeralDb("ver002_oidc");
+  database = await createMigratedDb("ver002_oidc");
   mediaDir = await mkdtemp(path.join(tmpdir(), "homebar-oidc-"));
   const values = {
     MEDIA_STORE_MODE: "local",
@@ -346,7 +345,6 @@ beforeAll(async () => {
   audit.forbid("Google refresh token", REFRESH_TOKEN);
   audit.forbid("Google client secret", CLIENT_SECRET);
   audit.forbid("Google picture URL", PICTURE);
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
 });

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
@@ -25,7 +24,7 @@ import {
   type MediaStreamingDeps,
 } from "@/modules/media/media-streaming";
 import { createLeakAudit } from "../access/support/leak-scanner";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const HOST_EMAIL = "cohost@example.com";
@@ -207,7 +206,7 @@ const cleared = (cookies: string[], name: string) =>
   cookies.some((value) => value.startsWith(`${name}=;`) && value.includes("Max-Age=0"));
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver003_media");
+  database = await createMigratedDb("ver003_media");
   mediaDir = await mkdtemp(path.join(tmpdir(), "hb-media-"));
   const values = {
     DATABASE_URL: database.url,
@@ -226,7 +225,6 @@ beforeAll(async () => {
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
   resetMediaBlobStoreForTest();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());
 

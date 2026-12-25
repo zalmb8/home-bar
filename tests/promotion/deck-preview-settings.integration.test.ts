@@ -1,6 +1,5 @@
 // VER-006 T4-T11 (STR-031) and the same-second edit check (VER-005 DI-N1), against PostgreSQL 16.
 import { eq } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +17,7 @@ import { mintRollingQrToken, mintRollingQrTokensForDeck } from "@/modules/access
 import { flushThrottledWritesForTest } from "@/modules/access/rate-limit";
 import { deleteCocktail, setCatalogWriteAdaptersForTest } from "@/modules/catalog/write-service";
 import { handleDeckRequest, matchesIfNoneMatch } from "@/modules/promotion/deck-service";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 vi.mock("@/modules/access/projections", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/access/projections")>();
@@ -186,7 +185,7 @@ const storedState = async () => ({
 const slideIds = (body: { slides: { cocktailId: string }[] }) => body.slides.map((slide) => slide.cocktailId);
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver006_deck");
+  database = await createMigratedDb("ver006_deck");
   const values = {
     DATABASE_URL: database.url,
     APP_ENV: "test",
@@ -201,7 +200,6 @@ beforeAll(async () => {
   };
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
-  await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   await bootstrapGuestAccessPolicy(getDb());

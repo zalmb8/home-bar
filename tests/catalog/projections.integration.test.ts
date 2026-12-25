@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 
 import { and, asc, eq } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { alias } from "drizzle-orm/pg-core";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -18,7 +17,7 @@ import {
   ingredientEffectiveInStockSql,
 } from "@/modules/catalog/makeable";
 import * as projections from "@/modules/catalog/projections";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const { canonicalIngredients, cocktailPhotos, cocktails, recipeItems, stockedBottles } = schema;
 
@@ -99,10 +98,9 @@ async function photo(cocktailName: string, displayOrder: number, isHero: boolean
 }
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver004_projections");
+  database = await createMigratedDb("ver004_projections");
   pool = new pg.Pool({ connectionString: database.url, max: 3 });
   db = drizzle(pool, { schema });
-  await migrate(db, { migrationsFolder: "./drizzle" });
 
   for (const name of ["Vodka", "Gin"]) await ingredient(name);
   for (const name of ["Vermouth", "Lime", "Sugar", "Bitters", "Soda", "Campari"]) await ingredient(name, true);

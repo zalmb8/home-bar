@@ -34,6 +34,7 @@ export default defineConfig({
           name: "integration",
           include: ["tests/**/*.integration.test.ts"],
           environment: "node",
+          globalSetup: ["./tests/foundation/helpers/integration-global-setup.ts"],
           testTimeout: 30_000,
           hookTimeout: 60_000,
           fileParallelism: true,

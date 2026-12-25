@@ -17,9 +17,8 @@ import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { decryptHouseCode, verifyHouseCode } from "@/modules/access/crypto";
 
 import {
-  createEphemeralDb,
+  createMigratedDb,
   EXCLUDED_TABLES,
-  provisionCanonicalSchema,
   RESTORABLE_TABLES,
   withClient,
   type EphemeralDb,
@@ -213,8 +212,7 @@ beforeAll(async () => {
     await writeFile(path.join(mediaDir, key), bytes);
   }
 
-  source = await createEphemeralDb("ver001_backup");
-  await provisionCanonicalSchema(source.url);
+  source = await createMigratedDb("ver001_backup");
   await withClient(source.url, seed);
   before = await withClient(source.url, snapshot);
 
@@ -347,9 +345,8 @@ describe("T16: raw backup archive", () => {
   });
 
   it("leaves no archive or staging directory behind when the export fails", async () => {
-    const broken = await createEphemeralDb("ver001_broken");
+    const broken = await createMigratedDb("ver001_broken");
     try {
-      await provisionCanonicalSchema(broken.url);
       await withClient(broken.url, (client) => client.query("DROP TABLE promotion_cocktail_overrides"));
       const outputDir = path.join(work, "failed-out");
       const run = await backup(broken.url, ["--output-dir", outputDir, "--skip-media"], {
@@ -368,8 +365,7 @@ describe("T16: raw backup archive", () => {
 
 describe("T17: fresh-database restore", () => {
   beforeAll(async () => {
-    restored = await createEphemeralDb("homebar_restore_test");
-    await provisionCanonicalSchema(restored.url);
+    restored = await createMigratedDb("homebar_restore_test");
     // Exactly the documented command, from the archive root. A failure rejects with psql's stderr.
     await exec("psql", [restored.url, "--set", "ON_ERROR_STOP=1", "-f", "sql/restore.sql"], { cwd: extracted, timeout: 45_000 });
   }, 60_000);

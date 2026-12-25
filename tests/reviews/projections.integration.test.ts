@@ -3,7 +3,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,7 +21,7 @@ import {
   listVisibleReviews,
   type ListVisibleReviewsOptions,
 } from "@/modules/reviews/projections";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const { apiTokens, cocktails, reviewHides, reviews, userProfiles } = schema;
 
@@ -88,10 +87,9 @@ const options = (extra: Partial<ListVisibleReviewsOptions> = {}): ListVisibleRev
 });
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver005_projections");
+  database = await createMigratedDb("ver005_projections");
   pool = new pg.Pool({ connectionString: database.url, max: 3 });
   db = drizzle(pool, { schema });
-  await migrate(db, { migrationsFolder: "./drizzle" });
   // The default executor of the projections points at the same ephemeral database.
   const env = {
     APP_ENV: "test",

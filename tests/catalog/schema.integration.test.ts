@@ -3,12 +3,11 @@ import { randomUUID } from "node:crypto";
 
 import { eq, sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import * as schema from "@/db/schema";
-import { createEphemeralDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
+import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const { canonicalIngredients, cocktailPhotos, cocktails, recipeItems, stockedBottles } = schema;
 
@@ -88,10 +87,9 @@ async function orders(cocktailId: string): Promise<[string, number][]> {
 }
 
 beforeAll(async () => {
-  database = await createEphemeralDb("ver004_catalog");
+  database = await createMigratedDb("ver004_catalog");
   pool = new pg.Pool({ connectionString: database.url, max: 2 });
   db = drizzle(pool, { schema });
-  await migrate(db, { migrationsFolder: "./drizzle" });
 });
 
 afterAll(async () => {
