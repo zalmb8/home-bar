@@ -13,6 +13,7 @@ import {
   auditPromotion,
   coHost,
   decodeQr,
+  HERO_MIN_BYTES,
   instrument,
   pairDisplay,
   pairingCode,
@@ -60,6 +61,34 @@ async function openPaired(page: Page, first: string): Promise<void> {
   await page.goto("/promotion");
   await expect(slideName(page)).toHaveText(first, { timeout: 15_000 });
 }
+
+/**
+ * Moves virtual time a second at a time until `done`, pausing after each step so that the real reads and requests a
+ * timer starts can finish inside the display's own 5s and 10s timeouts.
+ */
+async function advanceUntil(page: Page, done: () => boolean | Promise<boolean>): Promise<void> {
+  for (let moved = 0; !(await done()); moved += 1_000) {
+    expect(moved, "virtual milliseconds waited").toBeLessThan(70_000);
+    await page.clock.runFor(1_000);
+    await page.waitForTimeout(25);
+  }
+}
+
+/** Advances to the display's next check-in and waits for the answer. */
+async function nextCheckIn(page: Page): Promise<void> {
+  const isDeck = (url: string) => url.endsWith("/api/v1/promotion/deck");
+  let asked = false;
+  const note = (request: { url(): string }) => {
+    asked ||= isDeck(request.url());
+  };
+  page.on("request", note);
+  const answered = page.waitForResponse((response) => isDeck(response.url()));
+  await advanceUntil(page, () => asked);
+  await answered;
+  page.off("request", note);
+}
+
+const showing = (page: Page, name: string) => async () => (await slideName(page).textContent()) === name;
 
 test.describe("T17: unpaired display", () => {
   for (const caller of ["anonymous", "Co-Host", "Guest Pass"] as const) {
@@ -144,9 +173,11 @@ test.describe("T18: live freshness on a paired display", () => {
     await setRotation({ slide: 60 });
     await pairDisplay(browser, context);
     const errors = collectErrors(page);
+    await page.clock.install();
     await openPaired(page, "Alpha Fizz");
 
     await outOfStock(alpha!);
+    await nextCheckIn(page);
     await expect(slideName(page)).toHaveText("Bravo Smash", FRESH);
     await expect(page.getByRole("heading", { name: "Alpha Fizz" })).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -158,12 +189,14 @@ test.describe("T18: live freshness on a paired display", () => {
     await seedComment(alpha!.id, "Bo Second", "Backup verdict", { ageMinutes: 5 });
     await setRotation({ slide: 60, rotate: false });
     await pairDisplay(browser, context);
+    await page.clock.install();
     await openPaired(page, "Alpha Fizz");
     await expect(activeSlide(page).getByText("Displayed verdict")).toBeVisible();
 
     const host = await coHost(browser);
     expect((await host.post(`/api/v1/reviews/${shown}/hide`, {})).status()).toBe(200);
     await host.close();
+    await nextCheckIn(page);
     await expect(page.getByText("Displayed verdict")).toHaveCount(0, FRESH);
     await expect(activeSlide(page).getByText("Backup verdict")).toBeVisible();
     await expect(slideName(page)).toHaveText("Alpha Fizz");
@@ -178,6 +211,7 @@ test.describe("T18: live freshness on a paired display", () => {
     await threeCocktails();
     await setRotation({ slide: 60 });
     await pairDisplay(browser, context);
+    await page.clock.install();
     await openPaired(page, "Alpha Fizz");
     const qr = activeSlide(page).getByTestId("qr-code");
     const before = (await qr.getAttribute("data-qr-value"))!;
@@ -188,6 +222,7 @@ test.describe("T18: live freshness on a paired display", () => {
     expect(rotated.status(), await rotated.text()).toBe(200);
     await host.close();
 
+    await nextCheckIn(page);
     await expect(qr).not.toHaveAttribute("data-qr-value", before, FRESH);
     const after = (await qr.getAttribute("data-qr-value"))!;
     expect(after).toContain(`${ORIGIN}/enter/qr?t=`);
@@ -210,6 +245,7 @@ test.describe("T18: live freshness on a paired display", () => {
     // The third comment would appear at 40s, after the check-in and before the slide ends at 60s.
     await setRotation({ slide: 60, comment: 20 });
     await pairDisplay(browser, context);
+    await page.clock.install();
     await openPaired(page, "Alpha Fizz");
     await expect(activeSlide(page).getByText("Opening verdict")).toBeVisible();
     const seen = await recordText(page);
@@ -217,16 +253,22 @@ test.describe("T18: live freshness on a paired display", () => {
     const host = await coHost(browser);
     expect((await host.post(`/api/v1/reviews/${last}/hide`, {})).status()).toBe(200);
     await host.close();
-    await page.waitForTimeout(56_000);
+    const now = () => page.evaluate(() => Date.now());
+    const until = (await now()) + 56_000;
+    await nextCheckIn(page);
+    // The new deck is stored as it is applied; only then does time move on towards the third comment.
+    await expect.poll(async () => JSON.stringify((await storedData(page)).record)).not.toContain("Doomed verdict");
+    await advanceUntil(page, async () => (await now()) >= until);
     await expect(slideName(page)).toHaveText("Alpha Fizz");
     expect(await seen()).not.toContain("Doomed verdict");
     expect(await seen()).toContain("Middle verdict");
   });
 
   test("(e) discards a preloaded next slide that becomes ineligible", async ({ browser, context, page }) => {
-    const [, bravo] = await threeCocktails();
+    const [, bravo, charlie] = await threeCocktails();
     await setRotation({ slide: 60 });
     await pairDisplay(browser, context);
+    await page.clock.install();
     await instrument(page);
     await openPaired(page, "Alpha Fizz");
     const seen = await recordText(page);
@@ -234,8 +276,11 @@ test.describe("T18: live freshness on a paired display", () => {
     await expect.poll(liveSizes).toContain(bravo!.photoBytes);
 
     await outOfStock(bravo!);
+    await nextCheckIn(page);
     await expect.poll(liveSizes, FRESH).not.toContain(bravo!.photoBytes);
     await expect(slideName(page)).toHaveText("Alpha Fizz");
+    await expect.poll(liveSizes).toContain(charlie!.photoBytes);
+    await advanceUntil(page, showing(page, "Charlie Flip"));
     await expect(slideName(page)).toHaveText("Charlie Flip", { timeout: 65_000 });
     expect(await seen()).not.toContain("Bravo Smash");
     expect((await probe(page)).peakHero).toBeLessThanOrEqual(2);
@@ -272,12 +317,14 @@ test.describe("T19: comment rotation, empty states and standby", () => {
     await seedComment(rated.id, "ada  van   lovelace", "Plain <b>text</b> only");
     await setRotation({ slide: 5 });
     await pairDisplay(browser, context);
+    await page.clock.install();
     await openPaired(page, "Alpha Fizz");
     const slide = activeSlide(page);
     await expect(slide.getByText("Be the first to rate!")).toBeVisible();
     await expect(slide.getByTestId("comment-card")).toHaveCount(0);
     await expect(slide.getByRole("listitem")).toHaveCount(6);
 
+    await advanceUntil(page, showing(page, "Bravo Smash"));
     await expect(slideName(page)).toHaveText("Bravo Smash", { timeout: 15_000 });
     await expect(slide.getByText("5.0 ★ (1)")).toBeVisible();
     await expect(slide.getByTestId("avatar-initials")).toHaveText("AL");
@@ -304,13 +351,18 @@ test.describe("T19: comment rotation, empty states and standby", () => {
     await seedCocktail("Alpha Fizz");
     await setRotation({ slide: 5 });
     await pairDisplay(browser, context);
+    await page.clock.install();
     await instrument(page);
     await openPaired(page, "Alpha Fizz");
-    await page.waitForTimeout(12_000);
+    await elapse(page, 12_000);
     expect((await probe(page)).created).toBe(1);
 
     await seedCocktail("Bravo Smash");
+    await nextCheckIn(page);
+    await expect.poll(async () => (await probe(page)).created).toBeGreaterThanOrEqual(2);
+    await advanceUntil(page, showing(page, "Bravo Smash"));
     await expect(slideName(page)).toHaveText("Bravo Smash", FRESH);
+    await advanceUntil(page, showing(page, "Alpha Fizz"));
     await expect(slideName(page)).toHaveText("Alpha Fizz", { timeout: 10_000 });
     expect((await probe(page)).peakHero).toBeLessThanOrEqual(2);
   });
@@ -557,6 +609,8 @@ test("T21: a scope error keeps everything; revocation wipes it all and shows pai
   await seedCocktail("Bravo Smash");
   await setRotation({ slide: 5 });
   const displayId = await pairDisplay(browser, context as BrowserContext);
+  // The clock goes in first, so that the instrumentation counts calls to the clock's `setInterval`.
+  await page.clock.install();
   await instrument(page);
   await openPaired(page, "Alpha Fizz");
   await expect.poll(async () => (await storedData(page)).media.length, { timeout: 20_000 }).toBe(2);
@@ -570,8 +624,11 @@ test("T21: a scope error keeps everything; revocation wipes it all and shows pai
       json: { error: { code: "FORBIDDEN_SCOPE", message: "no" } },
     });
   });
+  await nextCheckIn(page);
   await expect.poll(() => refused, FRESH).toBeGreaterThan(0);
+  await advanceUntil(page, showing(page, "Bravo Smash"));
   await expect(slideName(page)).toHaveText("Bravo Smash", { timeout: 10_000 });
+  await advanceUntil(page, showing(page, "Alpha Fizz"));
   await expect(slideName(page)).toHaveText("Alpha Fizz", { timeout: 10_000 });
   const kept = await storedData(page);
   expect(kept.record).not.toBeNull();
@@ -583,6 +640,7 @@ test("T21: a scope error keeps everything; revocation wipes it all and shows pai
   expect((await host.delete(`/api/v1/promotion/displays/${displayId}`)).status()).toBe(200);
   await host.close();
 
+  await nextCheckIn(page);
   await expect(pairingCode(page)).toHaveText(CODE, FRESH);
   await expect(page.locator("h2, blockquote, img")).toHaveCount(0);
   const wiped = await storedData(page);
@@ -595,6 +653,8 @@ test("T21: a scope error keeps everything; revocation wipes it all and shows pai
   const again = await coHost(browser);
   await again.approve((await pairingCode(page).textContent())!);
   await again.close();
+  // The claim poll is a 3s chain.
+  await page.clock.runFor(3_500);
   await expect(slideName(page)).toBeVisible({ timeout: 20_000 });
 });
 
@@ -699,6 +759,13 @@ async function decodePage(page: Page): Promise<string | null> {
   return jsQR(new Uint8ClampedArray(data), info.width, info.height)?.data ?? null;
 }
 
+/** True once the slide on screen and the next one are the only Hero Photos held, and both are decoded. */
+async function nextPhotoReady(page: Page): Promise<boolean> {
+  const heroes = Object.values((await probe(page)).live).filter((size) => size >= HERO_MIN_BYTES);
+  const pending = await page.evaluate(() => (window as unknown as { __decodes: { pending: number } }).__decodes.pending);
+  return heroes.length === 2 && pending === 0;
+}
+
 for (const [width, height] of [
   [1920, 1080],
   [1280, 720],
@@ -719,6 +786,17 @@ for (const [width, height] of [
     await setRotation({ slide: 60 });
     await pairDisplay(browser, context);
     await page.clock.install();
+    await instrument(page);
+    await page.addInitScript(() => {
+      // How many image decodes are under way: a preload is ready only once its decode has settled.
+      const real = HTMLImageElement.prototype.decode;
+      const state = { pending: 0 };
+      Object.assign(window, { __decodes: state });
+      HTMLImageElement.prototype.decode = function (this: HTMLImageElement) {
+        state.pending += 1;
+        return real.call(this).finally(() => (state.pending -= 1));
+      };
+    });
     await page.goto("/promotion");
     await expect(slideName(page)).toBeVisible({ timeout: 15_000 });
 
@@ -733,6 +811,8 @@ for (const [width, height] of [
       expect(seen.has(name), `${name} came round again`).toBe(false);
       seen.add(name);
       // The outgoing slide is gone and the crossfade has finished.
+      // The 500ms crossfade is taken straight to its end: it moves nothing, and every check below is of the settled slide.
+      await page.evaluate(() => document.getAnimations().forEach((animation) => animation.finish()));
       await expect(page.locator("article")).toHaveCount(1);
       await expect(page.locator('[data-testid^="slot-"][data-active="true"]')).toHaveCSS("opacity", "1");
       const slide = activeSlide(page);
@@ -760,7 +840,8 @@ for (const [width, height] of [
       // A photo is read in real time, under the display's own timeouts, so a long jump of the clock over a read would
       // time it out and skip that slide. Give the next photo's preload (550ms after a change) time to finish, stop
       // short of the change, and then creep up on it.
-      await page.waitForTimeout(1_200);
+      await page.clock.runFor(600);
+      await expect.poll(() => nextPhotoReady(page), { intervals: [20] }).toBe(true);
       await page.clock.runFor(55_000);
       await expect
         .poll(
@@ -768,7 +849,7 @@ for (const [width, height] of [
             await page.clock.runFor(500);
             return slideName(page).textContent();
           },
-          { intervals: [100], timeout: 15_000 },
+          { intervals: [25], timeout: 15_000 },
         )
         .not.toBe(name);
       await page.clock.runFor(600);
@@ -791,11 +872,14 @@ function pairingRequests(page: Page, path: "pairings" | "pairings/claim"): numbe
 
 test("a claim answered 401 PAIRING_CODE_INVALID brings a new code at once", async ({ page }) => {
   const claims = pairingRequests(page, "pairings/claim");
+  await page.clock.install();
   await page.goto("/promotion");
   await expect(pairingCode(page)).toHaveText(CODE);
   const first = (await pairingCode(page).textContent())!;
   // The challenge vanishes server-side, long before its 10 minutes are up.
   await query("DELETE FROM display_pairing_codes");
+  // The claim poll is a 3s chain.
+  await page.clock.runFor(3_500);
   await expect(pairingCode(page)).not.toHaveText(first, { timeout: 15_000 });
   await expect(pairingCode(page)).toHaveText(CODE);
   expect(claims).toContain(401);
@@ -903,12 +987,14 @@ test("a shell that failed to be stored is posted again on the next 200", async (
     } as ServiceWorker["postMessage"];
   });
   const posts = () => page.evaluate(() => (window as unknown as { __shell: { posts: number } }).__shell.posts);
+  await page.clock.install();
   await openPaired(page, "Alpha Fizz");
   await expect.poll(posts, { timeout: 20_000 }).toBe(1);
   expect((await storedData(page)).shell).not.toContain("/promotion");
 
   // A changed setting makes the next check-in a 200.
   await setRotation({ slide: 20 });
+  await nextCheckIn(page);
   await expect.poll(posts, FRESH).toBeGreaterThanOrEqual(2);
   await expect.poll(async () => (await storedData(page)).shell, { timeout: 30_000 }).toContain("/promotion");
 });
@@ -916,11 +1002,14 @@ test("a shell that failed to be stored is posted again on the next 200", async (
 test("a paired display keeps no token and no personal data in browser storage", async ({ browser, context, page }) => {
   const cocktail = await seedCocktail("Alpha Fizz");
   await seedComment(cocktail.id, "Ada First", "With a face", { avatar: true });
+  await page.clock.install();
   await page.goto("/promotion");
   await expect(pairingCode(page)).toHaveText(CODE, { timeout: 15_000 });
   const host = await coHost(browser);
   await host.approve((await pairingCode(page).textContent())!);
   await host.close();
+  // The claim poll is a 3s chain.
+  await page.clock.runFor(3_500);
   await expect(slideName(page)).toHaveText("Alpha Fizz", { timeout: 20_000 });
   await shellReady(page);
   await expect.poll(async () => (await storedData(page)).media.length, { timeout: 20_000 }).toBe(2);
