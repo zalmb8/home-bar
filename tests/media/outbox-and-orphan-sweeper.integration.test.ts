@@ -263,14 +263,11 @@ describe("T15 retry with backoff", () => {
     expect(delays).toEqual([30, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]);
   });
 
-  it("keeps the row with a sanitized error, skips it until due, then clears it", async () => {
+  it("keeps the row with a classified error, skips it until due, then clears it", async () => {
     const key = await blob(photoKey());
     await enqueue(key);
     const now = new Date();
-    const secret = "a1b2c3d4".repeat(8);
-    const broken = failingStore(
-      `503 SlowDown secretAccessKey=hunter2 Authorization: Bearer abc.def https://user:pw@r2.example/x ${secret} ${"x ".repeat(600)}`,
-    );
+    const broken = failingStore("503 SlowDown");
 
     expect(await drainMediaDeletionOutbox({ db, blobStore: broken, now })).toEqual({
       processed: 1,
@@ -280,9 +277,7 @@ describe("T15 retry with backoff", () => {
     const [row] = await rows();
     expect(row!.attempts).toBe(1);
     expect(row!.nextRetryAt.getTime()).toBe(now.getTime() + 30_000);
-    expect(row!.lastError).toContain("503 SlowDown");
-    expect(row!.lastError!.length).toBeLessThanOrEqual(500);
-    for (const leaked of ["hunter2", "abc.def", "user:pw", secret]) expect(row!.lastError).not.toContain(leaked);
+    expect(row!.lastError).toBe("storage operation failed");
 
     const early = new Date(now.getTime() + 10_000);
     expect(await drainMediaDeletionOutbox({ db, blobStore: store, now: early })).toMatchObject({ processed: 0 });
@@ -329,10 +324,69 @@ describe("T15 retry with backoff", () => {
     }
   });
 
-  it("redacts a URL password that contains @", async () => {
+  const leakyUser = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const leakyHost = "my-bucket.abc123.r2.cloudflarestorage.com";
+  const leakyAvatar = `avatars/${leakyUser}/0123456789abcdef.webp`;
+  const leakyMessage = [
+    `getaddrinfo ENOTFOUND ${leakyHost}`,
+    `PUT https://user:hunter2@${leakyHost}/${leakyAvatar}?X-Amz-Signature=deadbeef`,
+    `open '/var/lib/homebar/media/${leakyAvatar}'`,
+    "secretAccessKey=topsecret Authorization: Bearer abc.def AKIAIOSFODNN7EXAMPLE",
+  ].join(" ");
+  const storageError = (fields: object) => Object.assign(new Error(leakyMessage), fields);
+
+  it.each<[string, unknown, string]>([
+    ["an unclassified error", new Error(leakyMessage), "storage operation failed"],
+    ["a thrown string", leakyMessage, "storage operation failed"],
+    ["nothing", undefined, "storage operation failed"],
+    [
+      "a Node error",
+      storageError({ code: "EACCES", path: `/var/lib/homebar/media/${leakyAvatar}`, hostname: leakyHost }),
+      "storage operation failed (EACCES)",
+    ],
+    [
+      "an S3 error",
+      storageError({ name: "SlowDown", Code: "SlowDown", $metadata: { httpStatusCode: 503 } }),
+      "storage operation failed (SlowDown, HTTP 503)",
+    ],
+    ["a timeout", new DOMException(leakyMessage, "TimeoutError"), "storage operation failed (TimeoutError)"],
+    ["an abort", new DOMException(leakyMessage, "AbortError"), "storage operation failed (AbortError)"],
+    [
+      "unsafe metadata",
+      storageError({
+        name: leakyHost,
+        code: leakyAvatar,
+        Code: leakyUser,
+        $metadata: { httpStatusCode: leakyHost },
+      }),
+      "storage operation failed",
+    ],
+    [
+      "identifier-shaped metadata",
+      storageError({ name: "abc123", code: "a".repeat(49), Code: "f0123456789abcdef", $metadata: { httpStatusCode: 7 } }),
+      "storage operation failed (abc123)",
+    ],
+  ])("keeps only safe codes from %s in last_error and stderr (#147)", async (_label, failure, expected) => {
     await enqueue(await blob(photoKey()));
-    await drainMediaDeletionOutbox({ db, blobStore: failingStore("connect postgres://u:p@ss@db/x failed") });
-    expect((await rows())[0]!.lastError).toBe("connect postgres://[redacted]@db/x failed");
+    const failing = storeWith({ delete: async () => Promise.reject(failure) });
+    await drainMediaDeletionOutbox({ db, blobStore: failing });
+    expect((await rows())[0]!.lastError).toBe(expected);
+
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const listing = storeWith({
+        async *listPrefix() {
+          throw failure;
+        },
+      });
+      const opts = { requestId: "req-147", blobStore: listing };
+      await expect(checkStoredAvatar(leakyUser, "0".repeat(16), opts)).resolves.toBe("check_failed");
+      expect(errors.mock.calls).toEqual([
+        [JSON.stringify({ event: "media_avatar_check_failed", requestId: "req-147", error: expected })],
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("continues the batch past a failed row", async () => {

@@ -36,7 +36,6 @@ export const ORPHAN_SWEEP_REFUSE_MIN_COUNT = 10;
 export const ORPHAN_SWEEP_REFUSE_MAX_RATIO = 0.2;
 const BACKOFF_BASE_SECONDS = 30;
 const BACKOFF_CAP_SECONDS = 3_600;
-const MAX_ERROR_LENGTH = 500;
 /** How long an avatar delete may run while its profile row is locked. */
 export const AVATAR_DELETE_TIMEOUT_MS = 5_000;
 /** How long a sign-in may spend confirming its upload while the profile row is locked. */
@@ -57,30 +56,44 @@ export function computeNextRetryAt(attempts: number, now: Date): Date {
   return new Date(now.getTime() + delaySeconds * 1_000);
 }
 
-const ERROR_CODE = /^[0-9A-Z_]{2,32}$/;
+const DB_ERROR_CODE = /^[0-9A-Z_]{2,32}$/;
+// No ".", "/", ":" or "-", so a host name, URL, path or UUID cannot pass.
+const STORAGE_ERROR_CODE = /^[A-Za-z][A-Za-z0-9_]{1,47}$/;
+// An avatar hash, an unhyphenated UUID or an R2 account id would pass the pattern above.
+const LONG_HEX = /[0-9a-f]{16}/i;
 
-// Redacts before truncating, so a cut can never leave part of a secret that no longer matches.
+/**
+ * What may be logged or stored about a failure: a fixed classification and validated codes. The
+ * message is never kept, since it can name the bucket host or an avatar path with a user ID (#147).
+ */
 function sanitizeError(error: unknown): string {
-  const failure = error as { message?: unknown; code?: unknown; cause?: { code?: unknown } } | null | undefined;
-  const message = String(failure?.message ?? error);
-  // A failed query's message carries the SQL and its bound parameters, so only the code is kept.
-  if (error instanceof DrizzleQueryError || message.startsWith("Failed query:")) {
-    const code = failure?.cause?.code ?? failure?.code;
-    return typeof code === "string" && ERROR_CODE.test(code)
+  const failure = (error ?? {}) as {
+    message?: unknown;
+    name?: unknown;
+    code?: unknown;
+    Code?: unknown;
+    cause?: { code?: unknown };
+    $metadata?: { httpStatusCode?: unknown };
+  };
+  // A failed query's message carries the SQL and its bound parameters.
+  if (error instanceof DrizzleQueryError || String(failure.message ?? error).startsWith("Failed query:")) {
+    const code = failure.cause?.code ?? failure.code;
+    return typeof code === "string" && DB_ERROR_CODE.test(code)
       ? `database query failed (${code})`
       : "database query failed";
   }
-  return message
-    .replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/]+@/gi, "$1[redacted]@")
-    .replace(/\b(bearer|basic)\s+[^\s,;"']+/gi, "$1 [redacted]")
-    .replace(
-      /((?:secret|token|password|passwd|signature|credential|authorization|access[_-]?key(?:[_-]?id)?|x-amz-[a-z-]{1,40})["']?\s*[=:]\s*["']?)(?!(?:bearer|basic)\b)[^\s&,;"']+/gi,
-      "$1[redacted]",
-    )
-    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{12,}\b/g, "[redacted]")
-    // Long unbroken runs cover R2 keys (32 and 64 hex). Hyphenated UUIDs in object keys survive.
-    .replace(/[A-Za-z0-9+=]{32,}/g, "[redacted]")
-    .slice(0, MAX_ERROR_LENGTH);
+  const details = new Set<string>();
+  for (const value of [failure.code, failure.Code, failure.name]) {
+    // "Error" is every plain error's name and says nothing.
+    if (typeof value === "string" && value !== "Error" && STORAGE_ERROR_CODE.test(value) && !LONG_HEX.test(value)) {
+      details.add(value);
+    }
+  }
+  const status = failure.$metadata?.httpStatusCode;
+  if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) {
+    details.add(`HTTP ${status}`);
+  }
+  return details.size > 0 ? `storage operation failed (${[...details].join(", ")})` : "storage operation failed";
 }
 
 function logFailure(event: string, error: unknown, requestId?: string): void {
