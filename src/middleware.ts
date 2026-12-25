@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 // The photo upload path is left out: Next buffers and truncates the body of every matched request at
-// 10 MiB before the route runs. Its handler applies these headers itself (`handleUploadPhoto`).
+// 10 MiB before the route runs. Its handler applies these headers itself (`handleUploadPhoto`),
+// except the framing ones (#83).
 export const config = { matcher: ["/((?!api/v1/cocktails/[^/]+/photos/?$).*)"] };
 
 export function middleware(request: NextRequest) {
@@ -17,6 +18,9 @@ export function middleware(request: NextRequest) {
   response.headers.set("X-Request-Id", requestId);
   response.headers.set("X-Robots-Tag", "noindex, nofollow");
   response.headers.set("X-Content-Type-Options", "nosniff");
+  // No page is meant to be framed (clickjacking). X-Frame-Options covers browsers without CSP 2.
+  response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Content-Security-Policy", "frame-ancestors 'none'");
   response.headers.set(
     "Referrer-Policy",
     carriesEntrySecret ? "no-referrer" : "strict-origin-when-cross-origin",
