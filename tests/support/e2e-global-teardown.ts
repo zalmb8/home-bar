@@ -49,8 +49,9 @@ export default async function teardown(): Promise<void> {
   } finally {
     stopForwardingSigterm();
     // With --ui, the same process runs the setup again.
+    // If the setup has not started yet, the flag stays, so that it creates nothing when it does.
+    if (runState.preparing) runState.tearingDown = false;
     runState.preparing = undefined;
-    runState.tearingDown = false;
     delete process.env.E2E_DB_TEMPLATE_NAME;
     delete process.env.E2E_RUN_DIR;
   }

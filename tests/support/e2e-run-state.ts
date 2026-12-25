@@ -2,7 +2,7 @@
 // process, and the teardown can start while the setup is still going: on SIGINT Playwright stops
 // waiting for the setup, but does not stop it.
 export const runState: {
-  /** The creation of the run's database and directory, once it has started. */
+  /** The setup, once it has started. */
   preparing?: Promise<void>;
   /** Set when the teardown starts: the setup must create nothing more. */
   tearingDown: boolean;

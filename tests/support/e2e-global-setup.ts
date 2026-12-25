@@ -14,6 +14,13 @@ import { serverEnv } from "./server-env";
 import { disposableDatabaseUrl } from "./sessions";
 
 export default async function setup(config: FullConfig): Promise<void> {
+  // On an early SIGINT the teardown can run before Playwright has even called this.
+  if (runState.tearingDown) return;
+  runState.preparing = run(config);
+  await runState.preparing;
+}
+
+async function run(config: FullConfig): Promise<void> {
   if (EXTERNAL_SERVER) {
     // --workers on the command line overrides the config's single worker.
     if (config.workers > 1) {
@@ -30,12 +37,12 @@ export default async function setup(config: FullConfig): Promise<void> {
       throw new Error(`port ${port} is already in use; stop what is on it or set another E2E_PORT`);
     }
   }
+  if (runState.tearingDown) return;
   // The same guard the seeding helpers apply: only next to a disposable database are any created.
   const databaseUrl = disposableDatabaseUrl();
   forwardSigterm();
   ensureBuild({ ...process.env, ...serverEnv(databaseUrl) });
-  runState.preparing = prepare(config.workers);
-  await runState.preparing;
+  await prepare(config.workers);
 }
 
 async function prepare(workers: number): Promise<void> {
