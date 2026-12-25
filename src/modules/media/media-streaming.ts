@@ -19,6 +19,8 @@ import { getMediaEligibility, listMakeableCocktailsWithHeroAndKeyIngredients } f
 import { getExcludedCocktailIds, isCocktailExcludedFromPromotion } from "@/modules/promotion/projections";
 import { getAvatarReviewVisibility } from "@/modules/reviews/projections";
 
+import { logSafeMediaKey } from "./log-safe-key";
+
 export const MEDIA_ROUTE_POLICY = {
   allowedPrincipals: ["GUEST_PASS", "BAR_GUEST_AUTH_UNLOCKED", "COHOST_BROWSER", "DISPLAY_SESSION", "API_TOKEN"],
   requiredApiTokenScope: "read",
@@ -72,7 +74,7 @@ interface MediaObject {
 function logStorage(event: string, requestId: string, key: string, error?: unknown): void {
   // The name only: a storage error message can carry the bucket hostname.
   const name = error instanceof Error ? ` error=${error.name}` : "";
-  console.error(`[media] ${event} requestId=${requestId} key=${key}${name}`);
+  console.error(`[media] ${event} requestId=${requestId} key=${logSafeMediaKey(key)}${name}`);
 }
 
 /**

@@ -629,6 +629,28 @@ describe("T25 failures mid-stream", () => {
     expect((await untar(await bytesOf(retry))).at(-1)!.name).toBe("manifest.json");
   });
 
+  it("logs a failed read with the cocktail key, or the avatar key without its user ID (#190)", async () => {
+    const { host, guest, negroni } = await seedHousehold();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const store = getMediaBlobStore();
+    const real = store.getStream.bind(store);
+    for (const prefix of ["cocktails/", "avatars/"]) {
+      const spy = vi
+        .spyOn(store, "getStream")
+        .mockImplementation((key) => (key.startsWith(prefix) ? Promise.resolve(null) : real(key)));
+      // The first member can fail before any bytes are sent, so only the failed read is asserted.
+      await expect(bytesOf(await exportAs(host.cookie))).rejects.toThrow();
+      spy.mockRestore();
+    }
+
+    const lines = log.mock.calls.map(([line]) => String(line));
+    const events = lines.map((line) => JSON.parse(line) as { event: string; key: string });
+    expect(events.map(({ event }) => event)).toEqual(["export_stream_failed", "export_stream_failed"]);
+    expect(events[0]!.key).toContain(`cocktails/${negroni}/`);
+    expect(events[1]!.key).toBe("avatars/[redacted]/0123456789abcdef.webp");
+    expect(lines[1]).not.toContain(guest);
+  });
+
   it.each(["abort", "cancel"])("closes the media stream and releases the lock on client %s", async (how) => {
     await seedLargeCocktail();
     const first = await coHost();
@@ -723,6 +745,35 @@ describe("stall watchdog", () => {
     const next = await exportAs(host.cookie);
     expect(next.status).toBe(200);
     expect((await untar(await bytesOf(next))).at(-1)!.name).toBe("manifest.json");
+  });
+
+  it.each(["cocktails/", "avatars/"])("logs a stall on a %s read without any user ID (#190)", async (prefix) => {
+    const { guest, negroni } = await seedHousehold();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const store = getMediaBlobStore();
+    const real = store.getStream.bind(store);
+    vi.spyOn(store, "getStream").mockImplementation((key, opts) =>
+      key.startsWith(prefix)
+        ? new Promise<never>((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason), { once: true });
+          })
+        : real(key, opts),
+    );
+
+    const reader = await open(500);
+    await expect(
+      (async () => {
+        while (!(await reader.read()).done);
+      })(),
+    ).rejects.toThrow("export stalled");
+
+    expect(log).toHaveBeenCalledTimes(1);
+    const line = String(log.mock.calls[0]![0]);
+    const { event, key } = JSON.parse(line) as { event: string; key: string };
+    expect(event).toBe("export_stalled");
+    if (prefix === "avatars/") expect(key).toBe("avatars/[redacted]/0123456789abcdef.webp");
+    else expect(key).toContain(`cocktails/${negroni}/`);
+    expect(line).not.toContain(guest);
   });
 
   it("leaves a slow but active download alone", async () => {

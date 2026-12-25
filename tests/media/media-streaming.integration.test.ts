@@ -564,6 +564,25 @@ describe("storage failures", () => {
     expect(audit.logs.join("\n")).not.toContain("r2.cloudflarestorage.com");
   });
 
+  it.each([
+    ["object_missing", async () => null],
+    ["storage_read_failed", async () => Promise.reject(new Error("store down"))],
+  ])("logs %s without the avatar owner's user ID, keeping cocktail photo keys (#190)", async (event, getStream) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const deps = { blobStore: { ...getMediaBlobStore(), getStream } };
+    const cookie = [await guestPass()];
+    await avatar(ids.rater, { cookie, deps });
+    await photo(eligible.photoId, "thumb", { cookie, deps });
+    const lines = log.mock.calls.map(([line]) => String(line));
+    expect(lines).toEqual([
+      expect.stringContaining(`[media] ${event} `),
+      expect.stringContaining(`[media] ${event} `),
+    ]);
+    expect(lines[0]).toContain(`key=avatars/[redacted]/${HASH}.webp`);
+    expect(lines[0]).not.toContain(ids.rater);
+    expect(lines[1]).toContain(`key=${photoKey(eligible, "thumb")}`);
+  });
+
   it("maps a failing projection to a retryable 503", async () => {
     const res = await photo(eligible.photoId, "thumb", {
       cookie: [await guestPass()],
