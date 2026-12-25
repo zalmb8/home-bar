@@ -28,6 +28,12 @@ const DEFAULT_BATCH_SIZE = 50;
 const MAX_CONSECUTIVE_SWEEP_FAILURES = 3;
 /** How many keys whose delete failed the sweeper remembers between passes. */
 const MAX_REMEMBERED_FAILURES = 1_000;
+/**
+ * A prefix whose orphans are both more than this many files and more than this share of the files old
+ * enough to delete is left untouched: that is what an older or shared database looks like (#133).
+ */
+export const ORPHAN_SWEEP_REFUSE_MIN_COUNT = 10;
+export const ORPHAN_SWEEP_REFUSE_MAX_RATIO = 0.2;
 const BACKOFF_BASE_SECONDS = 30;
 const BACKOFF_CAP_SECONDS = 3_600;
 const MAX_ERROR_LENGTH = 500;
@@ -402,9 +408,11 @@ async function readReferencedKeys(signal?: AbortSignal): Promise<Set<string>> {
 /**
  * Deletes unreferenced blobs at least `graceWindowMs` old. Fails closed: if the referenced keys
  * cannot be read, nothing is listed or deleted. A prefix with no referenced key at all is left
- * untouched, because that is what an empty or wrong database looks like. A dry run deletes and
- * counts no orphans. An avatar is checked again under its profile lock before it is deleted. The
- * pass ends early after repeated delete failures, or before the next item once `signal` aborts.
+ * untouched, because that is what an empty or wrong database looks like. So is a prefix with too
+ * large a share of orphans (ORPHAN_SWEEP_REFUSE_*), so each prefix is listed in full before anything
+ * under it is deleted. A dry run deletes and counts no orphans. An avatar is checked again under its
+ * profile lock before it is deleted. The pass ends early after repeated delete failures, or before
+ * the next item once `signal` aborts.
  *
  * `failedKeys` carries failed deletes from one pass to the next, and the pass updates it. Those keys
  * are tried after all others, longest untried first, so a few that can never be deleted do not stop
@@ -479,32 +487,58 @@ export async function reconcileOrphanMediaBlobs(opts?: {
     // Judged per prefix: one sign-in on an empty database must not unlock the cocktail photos.
     const unreferencedPrefix = ![...referencedKeys].some((key) => key.startsWith(prefix));
     let refused = 0;
+    let referenced = 0;
+    const orphans: string[] = [];
     for await (const { key, lastModified } of blobStore.listPrefix(prefix)) {
+      // A stop can land while a list request is pending.
       if (ended()) break;
       result.scanned += 1;
       if (now - lastModified.getTime() < graceWindowMs) {
         result.skippedGraceWindow += 1;
       } else if (referencedKeys.has(key)) {
+        referenced += 1;
         result.referenced += 1;
       } else if (unreferencedPrefix) {
         refused += 1;
-      } else if (!opts?.dryRun) {
+      } else {
         try {
           // A stray file is refused by name, before storage is reached, so it says nothing about storage.
+          // It can never be deleted, so it does not count toward the share of orphans either.
           assertValidMediaKey(key);
+          orphans.push(key);
         } catch (error) {
+          if (opts?.dryRun) continue;
           result.errors += 1;
           logFailure("media_orphan_delete_failed", error);
-          continue;
         }
-        if (failedKeys.has(key)) retries.add(key);
-        else await deleteOrphan(key);
       }
-      // Before the next item is asked for, which can mean another list request.
-      if (ended()) break;
     }
     if (refused > 0) {
       console.error(JSON.stringify({ event: "media_orphan_sweep_refused", prefix, kept: refused }));
+    }
+    // A listing that was cut short cannot be judged.
+    if (ended()) break;
+    const eligible = orphans.length + referenced;
+    if (orphans.length > ORPHAN_SWEEP_REFUSE_MIN_COUNT && orphans.length / eligible > ORPHAN_SWEEP_REFUSE_MAX_RATIO) {
+      console.error(
+        JSON.stringify({
+          event: "media_orphan_sweep_refused",
+          prefix,
+          reason: "too large a share is unreferenced; keeping unreferenced files for an operator to investigate",
+          orphans: orphans.length,
+          eligible,
+          referenced,
+          minCount: ORPHAN_SWEEP_REFUSE_MIN_COUNT,
+          maxRatio: ORPHAN_SWEEP_REFUSE_MAX_RATIO,
+        }),
+      );
+      continue;
+    }
+    if (opts?.dryRun) continue;
+    for (const key of orphans) {
+      if (ended()) break;
+      if (failedKeys.has(key)) retries.add(key);
+      else await deleteOrphan(key);
     }
     if (ended()) break;
   }
