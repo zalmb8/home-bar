@@ -162,11 +162,12 @@ async function cocktail(name: string) {
   return id;
 }
 
-async function photo(cocktailId: string, displayOrder: number, bytes: number) {
+/** Stores a photo's three derivatives and returns its row, for the caller to insert. */
+async function storePhoto(cocktailId: string, displayOrder: number, bytes: number) {
   const id = uuidv7();
   const size = (name: string) => bytes + name.length;
   for (const name of VARIANTS) await putBlob(`cocktails/${cocktailId}/${id}/${name}.webp`, size(name));
-  await db.insert(schema.cocktailPhotos).values({
+  return {
     id,
     cocktailId,
     displayOrder,
@@ -180,8 +181,13 @@ async function photo(cocktailId: string, displayOrder: number, bytes: number) {
     displayWidth: 2048,
     displayHeight: 1365,
     displayByteSize: size("display"),
-  });
-  return id;
+  };
+}
+
+async function photo(cocktailId: string, displayOrder: number, bytes: number) {
+  const row = await storePhoto(cocktailId, displayOrder, bytes);
+  await db.insert(schema.cocktailPhotos).values(row);
+  return row.id;
 }
 
 /** Everything CTR-007 exports, next to everything it must not. */
@@ -700,12 +706,13 @@ describe("stall watchdog", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const opened = trackStreams();
 
-    const reader = await open(200);
+    const reader = await open(60);
     await reader.read();
     expect(acquireExportLock()).toBeNull();
     // No further reads.
     await expect(reader.closed).rejects.toThrow("export stalled");
     await expect(reader.read()).rejects.toThrow("export stalled");
+    expect(opened.length).toBeGreaterThan(0);
     await vi.waitFor(() => expect(opened.every((stream) => stream.destroyed)).toBe(true));
     expect(log).toHaveBeenCalledTimes(1);
     expect(JSON.parse(log.mock.calls[0]![0] as string)).toMatchObject({
@@ -720,15 +727,15 @@ describe("stall watchdog", () => {
 
   it("leaves a slow but active download alone", async () => {
     await seedLargeCocktail(2);
-    const reader = await open(250);
+    const reader = await open(80);
     const started = Date.now();
     const chunks: Uint8Array[] = [];
     for (let next = await reader.read(); !next.done; next = await reader.read()) {
       chunks.push(next.value);
       // Well inside the timeout each time, far beyond it in total.
-      if (chunks.length <= 10) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (chunks.length <= 10) await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    expect(Date.now() - started).toBeGreaterThan(400);
+    expect(Date.now() - started).toBeGreaterThan(160);
     expect((await untar(Buffer.concat(chunks))).at(-1)!.name).toBe("manifest.json");
   });
 });
@@ -737,7 +744,13 @@ describe("memory flatness (ADR-001 512 MB)", () => {
   it("streams 150 incompressible derivatives without buffering the archive", async () => {
     const id = await cocktail("Fixture");
     // 50 photos x 3 variants x 400 KiB = 60 MiB.
-    for (let order = 0; order < 50; order += 1) await photo(id, order, 409_600);
+    // Ten photos at a time, so only a bounded number of blobs is in memory at once.
+    const rows: Awaited<ReturnType<typeof storePhoto>>[] = [];
+    for (let start = 0; start < 50; start += 10) {
+      const batch = Array.from({ length: 10 }, (_, i) => storePhoto(id, start + i, 409_600));
+      rows.push(...(await Promise.all(batch)));
+    }
+    await db.insert(schema.cocktailPhotos).values(rows);
     const host = await coHost();
     const authors = Array.from({ length: 1000 }, () => uuidv7());
     await db
@@ -762,7 +775,7 @@ describe("memory flatness (ADR-001 512 MB)", () => {
       })),
     );
     // Seeding garbage must not count as headroom for, or growth of, the export.
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, 50));
 
     const base = process.memoryUsage();
     const peak = { ...base };
