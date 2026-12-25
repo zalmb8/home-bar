@@ -1,8 +1,8 @@
 // VER-001 T16, T17 and T18.
 import { execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -17,6 +17,7 @@ import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { decryptHouseCode, verifyHouseCode } from "@/modules/access/crypto";
 
 import {
+  admin,
   createMigratedDb,
   EXCLUDED_TABLES,
   RESTORABLE_TABLES,
@@ -484,4 +485,228 @@ describe("T17: fresh-database restore", () => {
       resetEnvForTest();
     }
   });
+});
+
+describe("#10: the database password never reaches argv", () => {
+  // Every character class that needs percent-decoding or password-file escaping.
+  const password = "p@ss:w/rd \\ #?%&=+'\"$(x) é";
+  const role = `homebar_w3_backup_${randomBytes(6).toString("hex")}`;
+  let database: EphemeralDb;
+  let shims: string;
+
+  beforeAll(async () => {
+    database = await createMigratedDb("homebar_w3_backup");
+    await admin(`CREATE ROLE ${role} LOGIN PASSWORD '${password.replaceAll("'", "''")}'`);
+    await admin(`GRANT pg_read_all_data TO ${role}`);
+    shims = path.join(work, "shims");
+    await mkdir(shims);
+    for (const tool of ["psql", "pg_dump"]) {
+      const real = (await exec("sh", ["-c", `command -v ${tool}`])).stdout.trim();
+      const shim = path.join(shims, tool);
+      await writeFile(shim, `#!/bin/sh\nprintf '%s\\n' ${tool} "$@" >>"$ARGV_LOG"\nexec '${real}' "$@"\n`);
+      await chmod(shim, 0o755);
+    }
+  }, 60_000);
+
+  afterAll(async () => {
+    try {
+      await database?.drop();
+    } finally {
+      await admin(`DROP ROLE IF EXISTS ${role}`);
+    }
+  });
+
+  function roleUrl(secret: string, placement: "userinfo" | "query"): string {
+    const { host, pathname } = new URL(database.url);
+    const encoded = encodeURIComponent(secret);
+    return placement === "userinfo"
+      ? `postgresql://${role}:${encoded}@${host}${pathname}?sslmode=disable&application_name=backup%20test`
+      : `postgresql://${role}@${host}${pathname}?sslmode=disable&password=${encoded}`;
+  }
+
+  async function run(url: string, name: string) {
+    const log = path.join(work, `${name}.argv`);
+    const finished = await backup(url, ["--skip-media", "--output-dir", path.join(work, name)], {
+      PATH: `${shims}:${process.env.PATH}`,
+      ARGV_LOG: log,
+      // An ambient password must not win over the one in the URL.
+      PGPASSWORD: "ambient-wrong-password",
+      TMPDIR: path.join(work, "tmp"),
+    });
+    return { ...finished, argv: await readFile(log, "utf8") };
+  }
+
+  it.each(["userinfo", "query"] as const)(
+    "authenticates with a password from the URL %s",
+    async (placement) => {
+      const finished = await run(roleUrl(password, placement), `argv-${placement}`);
+      expect(finished.code, finished.output).toBe(0);
+      expect(finished.argv).toMatch(/^pg_dump$/m);
+      expect(finished.argv).toMatch(/^psql$/m);
+      expect(finished.argv).toContain("sslmode=disable");
+      for (const secret of [password, encodeURIComponent(password), "password="]) {
+        expect(finished.argv).not.toContain(secret);
+      }
+      expect(await readdir(path.join(work, "tmp"))).toEqual([]);
+    },
+    60_000,
+  );
+
+  it.each([
+    ["an empty userinfo password", (url: string) => url.replace("@", ":@")],
+    ["an empty password parameter", (url: string) => `${url}&password=`],
+  ])("treats %s as no password and still writes a backup", async (name, withEmpty) => {
+    const { host, pathname } = new URL(database.url);
+    const outputDir = path.join(work, `empty-${name.replaceAll(" ", "-")}`);
+    const url = withEmpty(`postgresql://${role}@${host}${pathname}?sslmode=disable`);
+    const finished = await backup(url, ["--skip-media", "--output-dir", outputDir], { PGPASSWORD: password });
+    expect(finished.code, finished.output).toBe(0);
+    expect(await readdir(outputDir)).toHaveLength(1);
+  }, 60_000);
+
+  it.each([
+    ["an IPv6 host", "postgresql://u:s3cret@[::1]:5433/db", "postgresql://u@[::1]:5433/db"],
+    ["several hosts", "postgresql://u:s3cret@h1:5432,[::1],h2:/db", "postgresql://u@h1:5432,[::1],h2:/db"],
+    ["a socket host", "postgresql://u:s3cret@%2Fnonexistent:5432/db", "postgresql://u@%2Fnonexistent:5432/db"],
+    ["an @ in a parameter", "postgresql://u:s3cret@h/db?application_name=a@b", "postgresql://u@h/db?application_name=a@b"],
+    ["a trailing &", "postgresql://u:s3cret@h/db?sslmode=disable&", "postgresql://u@h/db?sslmode=disable"],
+  ])("passes a URL with %s on to psql", async (name, url, stripped) => {
+    const bin = path.join(work, `stub-${name.replace(/\W+/g, "-")}`);
+    await mkdir(bin);
+    await writeFile(path.join(bin, "psql"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$ARGV_LOG\"\nexit 2\n");
+    await chmod(path.join(bin, "psql"), 0o755);
+    const log = path.join(bin, "argv");
+    const finished = await backup(url, ["--skip-media", "--output-dir", path.join(bin, "out")], {
+      PATH: `${bin}:${process.env.PATH}`,
+      ARGV_LOG: log,
+    });
+    expect(finished.code, finished.output).toBe(1);
+    expect((await readFile(log, "utf8")).split("\n")[0]).toBe(stripped);
+  });
+
+  it("fails with a wrong password, so the server does check it", async () => {
+    const finished = await run(roleUrl("wrong-password", "userinfo"), "argv-wrong");
+    expect(finished.code, finished.output).toBe(1);
+    expect(finished.output).toContain("could not connect");
+    expect(finished.output + finished.argv).not.toContain("wrong-password");
+  }, 60_000);
+
+  it.each([
+    ["a keyword connection string", "host=127.0.0.1 password=s3cretvalue"],
+    ["an unencoded @ in the password", "postgresql://u:s3cret@value@127.0.0.1/db"],
+    ["an unencoded / in the password", "postgresql://u:s3cret/value@127.0.0.1/db"],
+    ["an sslpassword", "postgresql://u@127.0.0.1/db?sslpassword=s3cretvalue"],
+    ["a bad percent-encoding", "postgresql://u:s3cretvalue%zz@127.0.0.1/db"],
+    ["a password with / and ?", "postgresql://u:s3cret/K?E@h/db"],
+    ["a password with @ and ?", "postgresql://u:s3cret@K?E@h/db"],
+    ["a password read as a port", "postgresql://u:s3cret/db"],
+    ["an @ in a password parameter", "postgresql://h?user=u&password=s3cret@KE"],
+  ])("rejects %s before running any client", async (_, url) => {
+    const outputDir = path.join(work, "rejected");
+    const bin = path.join(work, "tripwire");
+    const invoked = path.join(bin, "invoked");
+    await mkdir(bin, { recursive: true });
+    for (const tool of ["psql", "pg_dump"]) {
+      // Records that a client was started.
+      await writeFile(path.join(bin, tool), `#!/bin/sh\n: >'${invoked}'\nexit 1\n`);
+      await chmod(path.join(bin, tool), 0o755);
+    }
+    const finished = await backup(url, ["--skip-media", "--output-dir", outputDir], {
+      PATH: `${bin}:${process.env.PATH}`,
+    });
+    expect(finished.code, finished.output).toBe(2);
+    expect(finished.output).not.toMatch(/s3cret/);
+    expect(existsSync(invoked)).toBe(false);
+    expect(existsSync(outputDir)).toBe(false);
+  });
+});
+
+describe("#11: referenced media must be in the archive", () => {
+  let runs = 0;
+
+  async function expectNoArchive(env: Record<string, string>, code: number) {
+    const outputDir = path.join(work, `media-out-${runs++}`);
+    const finished = await backup(source.url, ["--output-dir", outputDir], { TMPDIR: path.join(work, "tmp"), ...env });
+    expect(finished.code, finished.output).toBe(code);
+    expect(existsSync(outputDir) ? await readdir(outputDir) : []).toEqual([]);
+    expect(await readdir(path.join(work, "tmp"))).toEqual([]);
+    expect(finished.output).not.toContain(id.guest);
+    return finished.output;
+  }
+
+  const local = (mediaDir: string) => ({ MEDIA_STORE_MODE: "local", LOCAL_MEDIA_DIR: mediaDir });
+
+  it("fails when LOCAL_MEDIA_DIR is missing or is a file", async () => {
+    const file = path.join(work, "not-a-directory");
+    await writeFile(file, "");
+    for (const mediaDir of [path.join(work, "mistyped"), file]) {
+      expect(await expectNoArchive(local(mediaDir), 2)).toContain("LOCAL_MEDIA_DIR does not exist");
+    }
+  });
+
+  it("accepts an empty directory only when the database refers to no media", async () => {
+    const empty = path.join(work, "empty-media");
+    await mkdir(empty);
+    expect(await expectNoArchive(local(empty), 1)).toContain("4 media file(s) referenced");
+
+    const bare = await createMigratedDb("homebar_w3_backup");
+    try {
+      const finished = await backup(bare.url, ["--output-dir", path.join(work, "bare-out")], local(empty));
+      expect(finished.code, finished.output).toBe(0);
+      expect(finished.output).toContain("0 media");
+    } finally {
+      await bare.drop();
+    }
+  }, 60_000);
+
+  it.each(Object.keys(MEDIA).map((key) => [key.replace(/[0-9a-f-]{36}/g, "<id>"), key]))(
+    "fails when %s is missing",
+    async (_, key) => {
+      const partial = path.join(work, `partial-${runs}`);
+      await cp(path.join(work, "media"), partial, { recursive: true });
+      await rm(path.join(partial, key));
+      expect(await expectNoArchive(local(partial), 1)).toContain("1 media file(s) referenced");
+    },
+    60_000,
+  );
+
+  it("archives the files behind symlinked directories and photos", async () => {
+    const original = path.join(work, "media");
+    const linked = path.join(work, "linked-media");
+    const [leaf, ...rest] = Object.keys(MEDIA);
+    await cp(original, linked, { recursive: true });
+    await rm(path.join(linked, "avatars", id.guest), { recursive: true });
+    await symlink(path.join(original, "avatars", id.guest), path.join(linked, "avatars", id.guest));
+    await rm(path.join(linked, leaf!));
+    await symlink(path.join(original, leaf!), path.join(linked, leaf!));
+
+    const outputDir = path.join(work, "linked-out");
+    const finished = await backup(source.url, ["--output-dir", outputDir], local(linked));
+    expect(finished.code, finished.output).toBe(0);
+    const unpacked = path.join(work, "linked-extracted");
+    await mkdir(unpacked);
+    await exec("tar", ["-xzf", path.join(outputDir, (await readdir(outputDir))[0]!), "-C", unpacked]);
+    // filesUnder lists regular files only, so a link in the archive would be absent.
+    expect(await filesUnder(path.join(unpacked, "media"))).toEqual([leaf, ...rest].sort());
+  }, 60_000);
+
+  it("applies the same check to a bucket sync", async () => {
+    const bin = path.join(work, "fake-aws");
+    await mkdir(bin);
+    // A sync that succeeds and downloads nothing.
+    await writeFile(path.join(bin, "aws"), "#!/bin/sh\nexit 0\n");
+    await chmod(path.join(bin, "aws"), 0o755);
+    const output = await expectNoArchive(
+      {
+        PATH: `${bin}:${process.env.PATH}`,
+        MEDIA_STORE_MODE: "r2",
+        S3_ENDPOINT: "http://127.0.0.1:1",
+        S3_BUCKET: "bucket",
+        S3_ACCESS_KEY_ID: "key",
+        S3_SECRET_ACCESS_KEY: "secret",
+      },
+      1,
+    );
+    expect(output).toContain("4 media file(s) referenced");
+  }, 60_000);
 });
