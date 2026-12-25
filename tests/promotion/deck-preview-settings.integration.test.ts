@@ -13,7 +13,7 @@ import { closeDb, getDb } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
-import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
+import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken, verifyRollingQrToken } from "@/modules/access/crypto";
 import { mintRollingQrToken, mintRollingQrTokensForDeck } from "@/modules/access/projections";
 import { flushThrottledWritesForTest } from "@/modules/access/rate-limit";
 import { deleteCocktail, setCatalogWriteAdaptersForTest } from "@/modules/catalog/write-service";
@@ -329,7 +329,8 @@ describe("T5: deck assembly", () => {
         .values({ id, cocktailId: c3.id, authorUserId: author.id, ratingHalfStars: 10, comment: "Tie", updatedAt: at(5) });
     }
 
-    const { body } = await send(deckRoute, { cookie: (await display()).cookie });
+    const viewer = await display();
+    const { body } = await send(deckRoute, { cookie: viewer.cookie });
     expect(slideIds(body)).toEqual([c2.id, c1.id, c3.id, c4.id]);
     expect(body.slides.map((s: { isPinned: boolean }) => s.isPinned)).toEqual([true, true, false, false]);
 
@@ -347,8 +348,16 @@ describe("T5: deck assembly", () => {
     });
     expect(body.slides[0].aggregateRating).toEqual({ averageRating: null, reviewCount: 0 });
     expect(body.slides[0].highRaterComments).toEqual([]);
-    for (const url of [body.standbyQrUrl, ...body.slides.map((s: { qrUrl: string }) => s.qrUrl)]) {
+    const [policy] = await getDb().select().from(schema.guestAccessPolicy);
+    const tokenPayload = (url: string) => {
       expect(url.startsWith(`${ORIGIN}/enter/qr?t=`)).toBe(true);
+      const result = verifyRollingQrToken(new URL(url).searchParams.get("t")!, policy!.accessEpoch);
+      if (!result.valid) throw new Error(`invalid Rolling QR Token: ${result.reason}`);
+      return result.payload;
+    };
+    expect(tokenPayload(body.standbyQrUrl)).toMatchObject({ cid: null, dsid: viewer.id });
+    for (const slide of body.slides as { cocktailId: string; qrUrl: string }[]) {
+      expect(tokenPayload(slide.qrUrl)).toMatchObject({ cid: slide.cocktailId, dsid: viewer.id });
     }
   });
 

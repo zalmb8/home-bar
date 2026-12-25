@@ -12,17 +12,19 @@ import {
   sha256Bytes,
   signGuestPassToken,
 } from "../../src/modules/access/crypto";
+import { ORIGIN } from "./server";
+
+export { ORIGIN };
 
 // The same fixed values playwright.config.ts gives the server, for the variables it does not require.
 Object.assign(process.env, {
   APP_ENV: "test",
-  APP_ORIGIN: "http://127.0.0.1:3000",
+  APP_ORIGIN: ORIGIN,
   GOOGLE_CLIENT_ID: "test-client",
   GOOGLE_CLIENT_SECRET: "test-secret",
   DATABASE_URL: process.env.TEST_DATABASE_URL,
 });
 
-export const ORIGIN = "http://127.0.0.1:3000";
 export const coHostEmail = () => process.env.COHOST_ALLOWLIST!.split(",")[0]!.trim().toLowerCase();
 
 const DAY_MS = 86_400_000;
