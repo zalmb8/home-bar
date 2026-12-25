@@ -1,8 +1,9 @@
 // VER-001: the headers src/middleware.ts puts on every matched response.
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { middleware } from "../../src/middleware";
+import { config, middleware } from "../../src/middleware";
 
 const HSTS = "max-age=31536000; includeSubDomains";
 
@@ -64,5 +65,30 @@ describe("middleware headers", () => {
   it.each(["development", "test"])("sends no HSTS in %s", (appEnv) => {
     vi.stubEnv("APP_ENV", appEnv);
     expect(run().headers.has("strict-transport-security")).toBe(false);
+  });
+});
+
+describe("middleware matcher", () => {
+  const matches = (url: string) => unstable_doesMiddlewareMatch({ config, url });
+
+  it.each(["/api/v1/cocktails/abc/photos", "/api/v1/cocktails/abc/photos/"])("leaves out %s", (url) => {
+    expect(matches(url)).toBe(false);
+  });
+
+  it.each([
+    "/",
+    "/gate",
+    "/admin/access",
+    "/admin/tokens",
+    "/enter/qr",
+    "/enter/invite",
+    "/auth/google/callback",
+    "/api/v1/cocktails",
+    "/api/v1/cocktails/abc",
+    "/api/v1/cocktails/abc/photos/order",
+    "/api/v1/cocktails/abc/photos/def",
+    "/api/v1/ingredients",
+  ])("matches %s", (url) => {
+    expect(matches(url)).toBe(true);
   });
 });
