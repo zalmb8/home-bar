@@ -15,7 +15,7 @@ import {
   isBlockedIpAddress,
   validateGoogleAvatarUrl,
 } from "@/modules/media/avatar-ingest";
-import { getActiveSharpSlotCount, withSharpSlot } from "@/modules/media/semaphore";
+import { getActiveSharpSlotCount, QUEUE_TIMEOUT_MS, withSharpSlot } from "@/modules/media/semaphore";
 import { progressiveJpeg, withDecoys, withScans } from "./jpeg-fixtures";
 
 const USER = "019b3001-0000-7000-8000-000000000002";
@@ -467,12 +467,22 @@ describe("limits and failures (T13)", () => {
   });
 
   it("returns null when both sharp slots stay busy past 3 s", async () => {
+    const body = await png(); // sharp runs on libuv threads, so encode before faking timers
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let free!: () => void;
     const gate = new Promise<void>((resolve) => (free = resolve));
     const held = [withSharpSlot(() => gate), withSharpSlot(() => gate)];
-    const { store, opts } = setup([{ body: await png() }]);
+    const { store, opts } = setup([{ body }]);
     try {
-      await expect(ingestGoogleAvatar(USER, URL_OK, opts)).resolves.toEqual(NONE);
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      const result = ingestGoogleAvatar(USER, URL_OK, opts);
+      // The fetch is mocked and needs no I/O, so one real turn of the event loop reaches the queue.
+      await new Promise(setImmediate);
+      const lastDelay = timers.mock.calls.at(-1)?.[1];
+      timers.mockRestore();
+      expect(lastDelay).toBe(QUEUE_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(QUEUE_TIMEOUT_MS);
+      await expect(result).resolves.toEqual(NONE);
     } finally {
       free();
       await Promise.all(held);
@@ -480,7 +490,7 @@ describe("limits and failures (T13)", () => {
     expect(store.puts).toHaveLength(0);
     expect(logged()).toContain("reason=image_pipeline_busy");
     expect(getActiveSharpSlotCount()).toBe(0);
-  }, 10_000);
+  });
 
   it.each(["dns", "headers", "body"])("gives up after 5 s when the %s stalls", async (stall) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
