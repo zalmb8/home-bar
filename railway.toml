@@ -6,3 +6,6 @@ dockerfilePath = "Dockerfile"
 # Railway's release-phase hook: applies SQL migrations before the new version takes traffic.
 preDeployCommand = ["node dist/scripts/migrate.js"]
 healthcheckPath = "/api/health"
+# Seconds between SIGTERM and SIGKILL (Railway defaults to 0). Must exceed the ~9s shutdown
+# sequence in src/instrumentation.ts.
+drainingSeconds = 15
