@@ -126,6 +126,7 @@ describe("T15: auth revoke-all-api-tokens", () => {
   it.concurrent("exits 1 without echoing the connection string when the database is unreachable", async () => {
     const run = await homebar(["auth", "revoke-all-api-tokens", "--json"], "postgresql://u:cli-pw-sentinel@127.0.0.1:1/x");
     expect(run.code).toBe(1);
+    expect(run.stderr).toContain("database operation failed");
     expect(run.stdout + run.stderr).not.toContain("cli-pw-sentinel");
     expect(run.stdout + run.stderr).not.toMatch(/postgres(ql)?:\/\//);
   });
