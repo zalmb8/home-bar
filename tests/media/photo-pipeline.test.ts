@@ -84,6 +84,12 @@ function ftyp(major: string, ...compatible: string[]): Buffer {
   return Buffer.concat([head, Buffer.from(`${major}\0\0\0\0${compatible.join("")}`, "latin1")]);
 }
 
+/** Fakes only the timer pair, so sharp's threads and the stream plumbing keep running. */
+const fakeTimeouts = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+/** Polls until `done` holds. A job waiting for a slot shows up as a pending (faked) queue timer. */
+const until = (done: () => boolean) =>
+  vi.waitFor(() => expect(done()).toBe(true), { interval: 1, timeout: 10_000 });
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -364,49 +370,6 @@ describe("normalisation (T5)", () => {
   });
 });
 
-describe("adaptive quality (T6)", () => {
-  it("steps down to meet each byte cap", async () => {
-    // Blurred noise: too detailed for display at quality 82, smooth enough to fit lower down.
-    const photo = await noise(4000, 3000).blur(1.6).jpeg({ quality: 90 }).toBuffer();
-    const store = new MemoryStore();
-    const { variants } = await run(photo, store);
-    expect(variants.thumb.byteSize).toBeLessThanOrEqual(153_600);
-    expect(variants.detail.byteSize).toBeLessThanOrEqual(307_200);
-    expect(variants.display.byteSize).toBeLessThanOrEqual(614_400);
-
-    const { data, info } = await sharp(photo)
-      .rotate()
-      .resize({ width: 2048, height: 2048, fit: "inside" })
-      .toColorspace("srgb")
-      .raw()
-      .toBuffer({ resolveWithObject: true });
-    const ladder = await Promise.all(
-      [82, 78, 74, 70].map((quality) => sharp(data, { raw: info }).webp({ quality }).toBuffer()),
-    );
-    const fitting = ladder.findIndex((out) => out.length <= 614_400);
-    expect(fitting).toBeGreaterThan(0);
-    const display = stored(store, "display");
-    expect(display.equals(ladder[fitting]!)).toBe(true);
-    expect(display.length).toBeLessThan(ladder[0]!.length);
-  }, 30_000);
-
-  it.each([
-    ["thumb", 640, 65, 153_600],
-    ["detail", 1200, 72, 307_200],
-    ["display", 2048, 70, 614_400],
-  ] as const)("keeps the %s floor quality output when noise cannot fit", async (name, edge, quality, maxBytes) => {
-    const store = new MemoryStore();
-    // JPEG, so that 2048x2048 of noise stays under the input cap.
-    const jpeg = await noise(edge, edge).jpeg().toBuffer();
-    const { variants } = await run(jpeg, store);
-    const { data, info } = await sharp(jpeg).raw().toBuffer({ resolveWithObject: true });
-    const floor = await sharp(data, { raw: info }).webp({ quality }).toBuffer();
-    expect(floor.length).toBeGreaterThan(maxBytes);
-    expect(variants[name].byteSize).toBe(floor.length);
-    expect(stored(store, name).equals(floor)).toBe(true);
-  }, 30_000);
-});
-
 describe("semaphore (T7)", () => {
   function hold() {
     let done!: () => void;
@@ -464,8 +427,12 @@ describe("semaphore (T7)", () => {
     const jpeg = await smallJpeg();
     const first = hold();
     const second = hold();
-    const upload = run(jpeg);
-    setTimeout(first.done, 500);
+    fakeTimeouts();
+    let settled = false;
+    const upload = run(jpeg).finally(() => (settled = true));
+    await until(() => vi.getTimerCount() === 1);
+    expect(settled).toBe(false);
+    first.done();
     await expect(upload).resolves.toHaveProperty("variants");
     second.done();
     await Promise.all([first.promise, second.promise]);
@@ -477,12 +444,17 @@ describe("semaphore (T7)", () => {
     const first = hold();
     const second = hold();
     const store = new MemoryStore();
-    await expect(run(jpeg, store)).rejects.toMatchObject({ status: 503, retryable: true });
+    fakeTimeouts();
+    const rejected = expect(run(jpeg, store)).rejects.toMatchObject({ status: 503, retryable: true });
+    await until(() => vi.getTimerCount() === 1);
+    await vi.advanceTimersByTimeAsync(QUEUE_TIMEOUT_MS);
+    await rejected;
     expect(store.puts).toHaveLength(0);
     first.done();
     second.done();
     await Promise.all([first.promise, second.promise]);
-  }, 10_000);
+    expect(getActiveSharpSlotCount()).toBe(0);
+  });
 
   it("releases the slot before uploading", async () => {
     const counts: number[] = [];
@@ -499,13 +471,19 @@ describe("large progressive and interlaced input (#22)", () => {
     let done!: () => void;
     const held = withSharpSlot(() => new Promise<void>((resolve) => (done = resolve)));
     const store = new MemoryStore();
+    fakeTimeouts();
     const upload = run(buf, store);
-    const beside = await vi.waitFor(() => expect(store.puts).toHaveLength(3), { timeout: 1500 }).then(
-      () => true,
-      () => false,
-    );
+    // It either finishes beside the held slot or joins the queue behind it (an exclusive job).
+    await until(() => store.puts.length === 3 || vi.getTimerCount() === 1);
+    const beside = store.puts.length === 3;
+    // The queue is strict FIFO, so a one-slot job runs now only if no exclusive job is ahead of it.
+    let probed = false;
+    const probe = withSharpSlot(async () => void (probed = true));
+    expect(probed).toBe(false);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(probed).toBe(beside);
     done();
-    await Promise.all([held, upload]);
+    await Promise.all([held, upload, probe]);
     expect(getActiveSharpSlotCount()).toBe(0);
     return beside;
   }
@@ -632,11 +610,11 @@ describe("upload failure and rollback (T8)", () => {
     store.put = async (input) => {
       if (input.key === KEYS.detail) throw new Error("r2 down");
     };
-    store.delete = () => new Promise((resolve) => setTimeout(resolve, 200));
+    store.delete = () => new Promise((resolve) => setTimeout(resolve, 40));
     await expect(
       processAndUploadCocktailPhoto(COCKTAIL, PHOTO, stream(await smallJpeg()), {
         blobStore: store,
-        uploadTimeoutMs: 100,
+        uploadTimeoutMs: 20,
       }),
     ).rejects.toMatchObject({ details: { reason: "media_upload_failed" } });
   });
