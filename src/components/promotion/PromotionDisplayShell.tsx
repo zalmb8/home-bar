@@ -160,20 +160,22 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
   const comment = slide.highRaterComments[slot.commentIndex] ?? slide.highRaterComments[0];
   const avatar = comment?.authorAvatarUrl ? slot.avatars[comment.authorAvatarUrl] : undefined;
   // Past 40 characters a name can wrap to three lines, so it drops a type size and the description and
-  // comment give up a line each (issue #114).
+  // comment give up lines (issue #114). Past 80 it drops again, to stay within three lines in wide
+  // sans-serif fonts such as DejaVu Sans, the usual Linux fallback.
   const longName = slide.name.length > 40;
-  // The description and comment give up lines as the name and badges grow: names past 80 characters take
-  // three lines, and more than 80 characters of badges take a second or third row.
+  const hugeName = slide.name.length > 80;
+  // More than 80 characters of badges is a rough sign of extra rows; shorter lists can wrap too.
   const manyBadges = slide.keyIngredients.slice(0, 6).join("").length > 80;
-  const crowded = !longName && slide.name.length > 30 && manyBadges;
+  // Past 30 characters such a name can itself take three lines there, so it steps down too.
+  const crowdedName = !longName && manyBadges && slide.name.length > 30;
   const descriptionClamp = longName
     ? "line-clamp-2"
-    : crowded
+    : manyBadges
       ? "landscape:line-clamp-2 portrait:line-clamp-3"
       : "line-clamp-3";
   const commentClamp = longName
-    ? `${slide.name.length > 80 && manyBadges ? "landscape:line-clamp-1" : "landscape:line-clamp-2"} portrait:line-clamp-4`
-    : crowded
+    ? `${manyBadges ? "landscape:line-clamp-1" : "landscape:line-clamp-2"} portrait:line-clamp-4`
+    : manyBadges
       ? "landscape:line-clamp-2 portrait:line-clamp-3"
       : "line-clamp-3";
 
@@ -188,9 +190,13 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
       <div className="flex min-w-0 shrink-0 flex-col gap-[1.5vh] p-[4vmin] landscape:min-h-0 landscape:flex-1 landscape:shrink">
         <h2
           className={`line-clamp-3 shrink-0 leading-tight font-semibold break-words ${
-            longName
-              ? "portrait:text-3xl portrait:lg:text-5xl landscape:text-[length:calc(var(--u)*4.2)]"
-              : "portrait:text-4xl portrait:lg:text-6xl landscape:text-[length:calc(var(--u)*5.556)]"
+            hugeName
+              ? "portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3)]"
+              : longName
+                ? "portrait:text-3xl portrait:lg:text-5xl landscape:text-[length:calc(var(--u)*4.2)]"
+                : crowdedName
+                  ? "portrait:text-4xl portrait:lg:text-6xl landscape:text-[length:calc(var(--u)*4.2)]"
+                  : "portrait:text-4xl portrait:lg:text-6xl landscape:text-[length:calc(var(--u)*5.556)]"
           }`}
         >
           {slide.name}
