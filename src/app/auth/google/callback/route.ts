@@ -1,6 +1,6 @@
 // CTR-001 callback: verify, upsert the profile, copy the avatar outside any transaction, then commit
 // the avatar swap and the session together.
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { v7 as uuidv7 } from "uuid";
 
 import type { DbTransaction } from "@/db";
@@ -26,7 +26,7 @@ import {
   sanitizeReturnTo,
   type VerifiedIdentity,
 } from "@/modules/access/oidc";
-import { logDbWarning } from "@/modules/access/rate-limit";
+import { logDbWarning, refuseOidcRequest } from "@/modules/access/rate-limit";
 import { ingestGoogleAvatar } from "@/modules/media/avatar-ingest";
 import { checkStoredAvatar, enqueueMediaDeletions, triggerOutboxDrain } from "@/modules/media/outbox";
 
@@ -80,8 +80,16 @@ async function swapAvatar(tx: DbTransaction, userId: string, hash: string, reque
   return true;
 }
 
-/** Step C. `newHash` is null unless the stored avatar should change. */
-async function commitSession(userId: string, newHash: string | null, requestId: string) {
+/**
+ * Step C. `newHash` is null unless the stored avatar should change. `priorToken` is the identity cookie
+ * this browser presented: its session is replaced, whoever it belongs to. Other devices keep theirs.
+ */
+async function commitSession(
+  userId: string,
+  newHash: string | null,
+  priorToken: string | undefined,
+  requestId: string,
+) {
   const rawToken = generateOpaqueToken();
   const enqueued = await guardedTransaction(async (tx) => {
     let queued = false;
@@ -104,12 +112,19 @@ async function commitSession(userId: string, newHash: string | null, requestId: 
       expiresAt: new Date(now.getTime() + COOKIE_IDENTITY_TTL_SECONDS * 1000),
       lastSeenAt: now,
     });
+    // After the insert, which locks the profile row first: the same order a profile purge takes.
+    if (priorToken) {
+      await tx
+        .update(userSessions)
+        .set({ revokedAt: now })
+        .where(and(eq(userSessions.tokenHash, sha256Bytes(priorToken)), isNull(userSessions.revokedAt)));
+    }
     return queued;
   });
   return { rawToken, enqueued };
 }
 
-async function signIn(identity: VerifiedIdentity, requestId: string): Promise<string> {
+async function signIn(identity: VerifiedIdentity, priorToken: string | undefined, requestId: string): Promise<string> {
   const { id: userId, avatarHash16: existingAvatarHash16 } = await upsertProfile(identity);
 
   // Step B: no transaction or lock is held during the avatar's network and storage work.
@@ -128,13 +143,16 @@ async function signIn(identity: VerifiedIdentity, requestId: string): Promise<st
   // back over whatever a concurrent sign-in may have committed since.
   const newHash = ingested !== null && ingested !== existingAvatarHash16 ? ingested : null;
 
-  const { rawToken, enqueued } = await commitSession(userId, newHash, requestId);
+  const { rawToken, enqueued } = await commitSession(userId, newHash, priorToken, requestId);
   if (enqueued) triggerOutboxDrain();
   return rawToken;
 }
 
 export async function GET(request: Request): Promise<Response> {
   const requestId = getRequestId(request);
+  const refusal = refuseOidcRequest("oidc_callback", request, requestId);
+  // The transaction cookie and the code are left unspent, so the same URL works after the wait.
+  if (refusal) return refusal;
   const env = getEnv();
   const headers = buildEntryRedirectHeaders(requestId);
   headers.append("Set-Cookie", serializeClearCookie(COOKIE_OIDC_TX, env));
@@ -145,7 +163,8 @@ export async function GET(request: Request): Promise<Response> {
 
   const query = new URL(request.url).searchParams;
   const cookieHeader = request.headers.get("cookie");
-  const token = parseCookies(cookieHeader).get(COOKIE_OIDC_TX);
+  const cookies = parseCookies(cookieHeader);
+  const token = cookies.get(COOKIE_OIDC_TX);
   const transaction = token === undefined ? undefined : verifyOidcTxToken(token);
   // An expired transaction is still authentic, so its destination is usable for the retry.
   const returnTo = sanitizeReturnTo(transaction?.payload?.returnTo);
@@ -161,7 +180,7 @@ export async function GET(request: Request): Promise<Response> {
     if (!code) throw new OidcError("expired", "code_missing");
 
     const identity = await redeemAuthorizationCode({ code, codeVerifier, nonce });
-    const sessionToken = await signIn(identity, requestId);
+    const sessionToken = await signIn(identity, cookies.get(COOKIE_IDENTITY), requestId);
     headers.append(
       "Set-Cookie",
       serializeSetCookie(COOKIE_IDENTITY, sessionToken, COOKIE_IDENTITY_TTL_SECONDS, env),

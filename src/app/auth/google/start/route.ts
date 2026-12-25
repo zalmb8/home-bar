@@ -11,9 +11,12 @@ import {
   OidcError,
   sanitizeReturnTo,
 } from "@/modules/access/oidc";
+import { refuseOidcRequest } from "@/modules/access/rate-limit";
 
 export async function GET(request: Request): Promise<Response> {
   const requestId = getRequestId(request);
+  const refusal = refuseOidcRequest("oidc_start", request, requestId);
+  if (refusal) return refusal;
   const headers = buildEntryRedirectHeaders(requestId);
   const returnTo = sanitizeReturnTo(new URL(request.url).searchParams.get("returnTo"));
   try {
