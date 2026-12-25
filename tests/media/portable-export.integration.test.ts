@@ -712,6 +712,7 @@ describe("stall watchdog", () => {
     // No further reads.
     await expect(reader.closed).rejects.toThrow("export stalled");
     await expect(reader.read()).rejects.toThrow("export stalled");
+    expect(opened.length).toBeGreaterThan(0);
     await vi.waitFor(() => expect(opened.every((stream) => stream.destroyed)).toBe(true));
     expect(log).toHaveBeenCalledTimes(1);
     expect(JSON.parse(log.mock.calls[0]![0] as string)).toMatchObject({
