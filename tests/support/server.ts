@@ -6,4 +6,13 @@ export const EXTERNAL_SERVER = Boolean(process.env.E2E_BASE_URL);
 
 export const LOCAL_PORT = port;
 
-export const ORIGIN = new URL(process.env.E2E_BASE_URL || `http://127.0.0.1:${port}`).origin;
+function originOf(address: string): string {
+  const url = URL.canParse(address) ? new URL(address) : undefined;
+  // Without a scheme, "localhost:3100" parses too, as the protocol "localhost:" with the origin "null".
+  if (url?.protocol !== "http:" && url?.protocol !== "https:") {
+    throw new Error(`E2E_BASE_URL must be an http or https address, such as http://127.0.0.1:3100, not "${address}"`);
+  }
+  return url.origin;
+}
+
+export const ORIGIN = originOf(process.env.E2E_BASE_URL || `http://127.0.0.1:${port}`);

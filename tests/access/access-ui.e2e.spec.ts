@@ -114,7 +114,7 @@ function leakScan() {
       return found;
     }
     const log = readFileSync(logFile, "utf8");
-    if (!log) found.push("the server log is empty, so it was not captured");
+    if (!log.includes("Ready in")) found.push("the server log has no startup line, so it was not captured");
     for (const label of leaksIn(log, { houseCodes })) found.push(`server log: ${label}`);
     return found;
   }
