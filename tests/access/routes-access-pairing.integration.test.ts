@@ -33,6 +33,7 @@ import {
   signRollingQrToken,
   verifyGuestPassToken,
 } from "@/modules/access/crypto";
+import * as accessCrypto from "@/modules/access/crypto";
 import { isTransientDbError } from "@/modules/access/access-service";
 import { authenticateRequest } from "@/modules/access/auth-middleware";
 import * as limits from "@/modules/access/rate-limit";
@@ -456,6 +457,56 @@ describe("House Code unlock", () => {
     expect(burst.filter((r) => r.code === "HOUSE_CODE_INVALID")).toHaveLength(10);
     expect((await unlockWith("NEGRONI-2026", { ip: "2001:db8:38:1:ffff::9" })).status).toBe(429);
     expect((await unlockWith("NEGRONI-2026", { ip: "2001:db8:38:2::1" })).status).toBe(200);
+  });
+
+  describe("global scrypt cap (#46 RES-N1)", () => {
+    const CAP = 3;
+    const real = accessCrypto.verifyHouseCode;
+
+    /** Holds every scrypt call until `release`, then runs the real one. */
+    function holdScrypt() {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const spy = vi.spyOn(accessCrypto, "verifyHouseCode").mockImplementation(async (code, hash) => {
+        await gate;
+        return real(code, hash);
+      });
+      return { spy, release };
+    }
+
+    it("refuses the request past the cap without counting it, then frees the slots", async () => {
+      const { spy, release } = holdScrypt();
+      const held = ["NEGRONI-2026", "WRONG-CODE", "NEGRONI-2026"].map((code) => unlockWith(code, { ip: nextIp() }));
+      const ip = nextIp();
+      try {
+        await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(CAP), { timeout: 10_000 });
+        const refused = await unlockWith("WRONG-CODE", { ip });
+        expect([refused.status, refused.code]).toEqual([503, "SERVICE_UNAVAILABLE"]);
+        expect(refused.headers.get("retry-after")).toBe("1");
+        expect(spy).toHaveBeenCalledTimes(CAP);
+        expect((await bucketCount(`hc:${ip}`)) ?? 0).toBe(0);
+        // Invalid input is refused before a slot is asked for.
+        expect((await unlockWith("", { ip })).status).toBe(422);
+      } finally {
+        release();
+        spy.mockRestore();
+      }
+      expect((await Promise.all(held)).map((r) => r.status)).toEqual([200, 401, 200]);
+      const next = await Promise.all(Array.from({ length: CAP }, () => unlockWith("NEGRONI-2026", { ip: nextIp() })));
+      expect(next.map((r) => r.status)).toEqual([200, 200, 200]);
+    });
+
+    it("frees the slots when scrypt fails", async () => {
+      const spy = vi.spyOn(accessCrypto, "verifyHouseCode").mockRejectedValue(new Error("scrypt failed"));
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      for (let i = 0; i <= CAP; i++) {
+        expect((await unlockWith("NEGRONI-2026", { ip: nextIp() })).status).toBe(500);
+      }
+      expect(spy).toHaveBeenCalledTimes(CAP + 1);
+      spy.mockRestore();
+      error.mockRestore();
+      expect((await unlockWith("NEGRONI-2026", { ip: nextIp() })).status).toBe(200);
+    });
   });
 
   it("rejects API Tokens and a sole display session", async () => {
