@@ -27,6 +27,7 @@ import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import {
   generateApiToken,
   generateOpaqueToken,
+  hashHouseCode,
   sha256Bytes,
   signGuestPassToken,
   signInviteLinkToken,
@@ -186,7 +187,7 @@ beforeAll(async () => {
   for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   resetEnvForTest();
   // Codes the tests choose themselves; generated ones are read from the database and reveal responses.
-  for (const code of ["VESPER-42", "NEGRONI-2026", "OTHER-99"]) audit.houseCode(code);
+  for (const code of ["VESPER-MARTINI-42", "NEGRONI-2026", "OTHER-CODE-99"]) audit.houseCode(code);
   audit.forbid("database password", "hunter2");
   await migrate(getDb(), { migrationsFolder: "./drizzle" });
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -321,17 +322,21 @@ describe("T17 entry redirects", () => {
 describe("T18 House Code", () => {
   const rotateWith = (options: Options) => post(rotate, "/api/v1/access/house-code", options);
 
-  it("requires confirmation and a 6..64 character code", async () => {
+  it("requires confirmation and a 12..64 character code", async () => {
     const host = await session(hostId);
     const cookie = [host.cookie];
-    for (const body of [{}, { houseCode: "VESPER-42" }, { confirmEpochRotation: "true" }]) {
+    for (const body of [{}, { houseCode: "VESPER-MARTINI-42" }, { confirmEpochRotation: "true" }]) {
       const res = await rotateWith({ cookie, body });
       expect([res.status, res.code]).toEqual([409, "CONFIRMATION_REQUIRED"]);
       expect(res.body.error.details.requiredField).toBe("confirmEpochRotation");
     }
-    for (const houseCode of ["   ", "abcde", "x".repeat(65)]) {
+    for (const houseCode of ["   ", "abcde", `  ${"x".repeat(11)}  `, "x".repeat(65)]) {
       const res = await rotateWith({ cookie, body: { houseCode, confirmEpochRotation: true } });
       expect([res.status, res.code]).toEqual([422, "VALIDATION_ERROR"]);
+    }
+    for (const houseCode of ["x".repeat(12), "x".repeat(64)]) {
+      const res = await rotateWith({ cookie, body: { houseCode, confirmEpochRotation: true } });
+      expect([res.status, res.body.houseCode]).toEqual([200, houseCode.toUpperCase()]);
     }
   });
 
@@ -346,19 +351,19 @@ describe("T18 House Code", () => {
     const options = {
       cookie: [host.cookie],
       headers: { "idempotency-key": "rotate-1" },
-      body: { houseCode: " vesper-42 ", confirmEpochRotation: true },
+      body: { houseCode: " vesper-martini-42 ", confirmEpochRotation: true },
     };
 
     const first = await rotateWith(options);
     expect(first.status).toBe(200);
-    expect(first.body).toMatchObject({ houseCode: "VESPER-42", accessEpoch: before + 1 });
+    expect(first.body).toMatchObject({ houseCode: "VESPER-MARTINI-42", accessEpoch: before + 1 });
     const replay = await rotateWith(options);
     expect(replay.status).toBe(200);
     expect(replay.body).toEqual({ ...first.body, houseCode: null });
     expect(await epoch()).toBe(before + 1);
     const stored = await getDb().select().from(schema.idempotencyKeys);
     expect(JSON.stringify(stored).toUpperCase()).not.toContain("VESPER");
-    const conflict = await rotateWith({ ...options, body: { houseCode: "OTHER-99", confirmEpochRotation: true } });
+    const conflict = await rotateWith({ ...options, body: { houseCode: "OTHER-CODE-99", confirmEpochRotation: true } });
     expect(conflict.code).toBe("IDEMPOTENCY_KEY_CONFLICT");
 
     const stale = await send(getSession, "/api/v1/auth/session", { cookie: [oldPass] });
@@ -367,7 +372,7 @@ describe("T18 House Code", () => {
       expect(res.headers.get("location")).toBe("/gate?error=entry_invalid");
     }
     const view = await send(getHouseCode, "/api/v1/access/house-code", { cookie: [host.cookie] });
-    expect(view.body).toMatchObject({ houseCode: "VESPER-42", accessEpoch: before + 1 });
+    expect(view.body).toMatchObject({ houseCode: "VESPER-MARTINI-42", accessEpoch: before + 1 });
     expect((await send(getHouseCode, "/api/v1/access/house-code", { headers: admin.headers })).status).toBe(200);
     expect((await enter("qr", await qr(tv.id))).headers.get("location")).toBe("/");
     const asDisplay = await authenticateRequest(request("/api/v1/test", { cookie: [tv.cookie] }), policies.media);
@@ -420,6 +425,17 @@ describe("House Code unlock", () => {
     const kept = await unlockWith("NEGRONI-2026", { cookie: [host.cookie] });
     expect(kept.body).toMatchObject({ preservedCoHostSession: true, guestPassExpiresAt: null });
     expect(kept.cookie("hb_guest_pass")).toBeUndefined();
+  });
+
+  it("still unlocks with a code set before the 12 character minimum (#128)", async () => {
+    const [saved] = await getDb().select().from(schema.guestAccessPolicy);
+    const setHash = (houseCodeHash: string) => getDb().update(schema.guestAccessPolicy).set({ houseCodeHash });
+    await setHash(await hashHouseCode("GIMLET"));
+    try {
+      expect((await unlockWith("gimlet", { ip: nextIp() })).status).toBe(200);
+    } finally {
+      await setHash(saved!.houseCodeHash);
+    }
   });
 
   it("validates length and blocks after 10 failures, even for parallel guesses", async () => {

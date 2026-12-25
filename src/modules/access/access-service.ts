@@ -51,6 +51,7 @@ import {
   verifyRollingQrToken,
   type GuestPassPayload,
 } from "./crypto";
+import { HOUSE_CODE_LENGTH } from "./house-code";
 import { guardedTransaction, withIdempotencyKey } from "./idempotency";
 import {
   checkDbBucket,
@@ -316,9 +317,10 @@ export function validateNewHouseCode(raw: string | null | undefined): string | u
   if (raw === null || raw === undefined) return undefined;
   const canonical = canonicalizeHouseCode(raw);
   const length = Array.from(canonical).length;
-  if (length < 6 || length > 64) {
+  const { min, max } = HOUSE_CODE_LENGTH;
+  if (length < min || length > max) {
     throw validationError([
-      { field: "houseCode", code: "out_of_range", message: "houseCode must be between 6 and 64 characters" },
+      { field: "houseCode", code: "out_of_range", message: `houseCode must be between ${min} and ${max} characters` },
     ]);
   }
   return canonical;

@@ -382,8 +382,12 @@ test.describe("T26: Co-Host administration", () => {
     const custom = page.getByLabel("Custom House Code (optional)");
     const rotate = page.getByRole("button", { name: "Rotate House Code" });
     await custom.fill("        ");
-    await expect(page.getByText("Leave blank to auto-generate, or enter 6–64 characters")).toBeVisible();
+    await expect(page.getByText("Leave blank to auto-generate, or enter 12–64 characters")).toBeVisible();
     await expect(rotate).toBeDisabled();
+    await custom.fill("x".repeat(11));
+    await expect(rotate).toBeDisabled();
+    await custom.fill("x".repeat(12));
+    await expect(rotate).toBeEnabled();
     await custom.fill("");
 
     await rotate.click();
