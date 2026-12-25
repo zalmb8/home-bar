@@ -852,6 +852,111 @@ describe("sweep against failing storage (#134)", () => {
   });
 });
 
+describe("keys that keep failing do not starve the rest (#134)", () => {
+  /** The sweeper on fake timers; each call to `pass` runs the next scheduled one. */
+  async function sweeping(
+    sweep: ReturnType<typeof memorySweep>,
+    work: (pass: () => Promise<{ attempted: string[] }>) => Promise<void>,
+  ) {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.useFakeTimers();
+    const stop = startOrphanMediaSweeper({ intervalMs: HOUR, ...sweep });
+    try {
+      let delayMs = MINUTE;
+      await work(async () => {
+        sweep.deleteBlob.mockClear();
+        await vi.advanceTimersByTimeAsync(delayMs);
+        delayMs = HOUR;
+        return { attempted: sweep.deleteBlob.mock.calls.map(([key]) => key) };
+      });
+    } finally {
+      stop();
+      vi.useRealTimers();
+      errors.mockRestore();
+      info.mockRestore();
+    }
+  }
+
+  /** Deletes fail for the keys in `bad` and remove every other orphan from the listing. */
+  function lasting(count: number) {
+    const bad = new Set<string>();
+    const sweep = memorySweep(count, async (key) => {
+      if (bad.has(key)) throw new Error("EACCES");
+      sweep.orphans.splice(sweep.orphans.indexOf(key), 1);
+    });
+    return { bad, sweep };
+  }
+
+  it("reaches a healthy orphan behind three lasting failures, and still tries those", async () => {
+    const { bad, sweep } = lasting(4);
+    const [a, b, c, healthy] = [...sweep.orphans] as [string, string, string, string];
+    for (const key of [a, b, c]) bad.add(key);
+    await sweeping(sweep, async (pass) => {
+      expect((await pass()).attempted).toEqual([a, b, c]);
+      expect((await pass()).attempted).toEqual([healthy, a, b, c]);
+      expect(sweep.orphans).toEqual([a, b, c]);
+      expect(vi.mocked(console.info).mock.calls.at(-1)![0]).toContain('"errors":3');
+    });
+  });
+
+  it("gets past two such groups", async () => {
+    const { bad, sweep } = lasting(7);
+    for (const key of sweep.orphans.slice(0, 6)) bad.add(key);
+    await sweeping(sweep, async (pass) => {
+      for (let i = 0; i < 3; i += 1) await pass();
+      expect(sweep.orphans).toHaveLength(6);
+    });
+  });
+
+  it("keeps ending early on every pass while storage is down for every key", async () => {
+    const { bad, sweep } = lasting(10);
+    for (const key of sweep.orphans) bad.add(key);
+    await sweeping(sweep, async (pass) => {
+      for (let i = 0; i < 8; i += 1) expect((await pass()).attempted).toHaveLength(3);
+      // And once it is back, everything remembered from the outage is deleted.
+      bad.clear();
+      await pass();
+      expect(sweep.orphans).toEqual([]);
+    });
+  });
+
+  it("takes turns, so keys remembered from an outage are not stuck behind lasting failures", async () => {
+    const { bad, sweep } = lasting(6);
+    const all = [...sweep.orphans];
+    for (const key of all) bad.add(key);
+    await sweeping(sweep, async (pass) => {
+      await pass();
+      await pass();
+      // Storage is back, except for the first three.
+      for (const key of all.slice(3)) bad.delete(key);
+      await pass();
+      await pass();
+      expect(sweep.orphans).toEqual(all.slice(0, 3));
+    });
+  });
+
+  it("asks for no further page after the last allowed failure", async () => {
+    const orphans = [photoKey(), photoKey(), photoKey()];
+    const blobStore = storeWith({
+      delete: async () => Promise.reject(new Error("503")),
+      async *listPrefix(prefix) {
+        if (prefix !== "cocktails/") return;
+        for (const key of orphans) yield { key, lastModified: new Date(0), sizeBytes: 1 };
+        throw new Error("next page failed");
+      },
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        reconcileOrphanMediaBlobs({ blobStore, getReferencedKeys: async () => new Set([photoKey()]) }),
+      ).resolves.toMatchObject({ errors: 3 });
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
 describe("stopping the orphan sweeper ends a running pass (#134)", () => {
   it("deletes nothing after the item in hand", async () => {
     let stop = () => {};

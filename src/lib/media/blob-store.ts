@@ -210,6 +210,7 @@ export class R2MediaBlobStore implements MediaBlobStore {
         { abortSignal: opts?.signal },
       );
       for (const object of page.Contents ?? []) {
+        opts?.signal?.throwIfAborted();
         // The sweeper ages objects by lastModified, so never invent one.
         if (object.Key === undefined || object.LastModified === undefined) continue;
         yield { key: object.Key, lastModified: object.LastModified, sizeBytes: object.Size ?? 0 };

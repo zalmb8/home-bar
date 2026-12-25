@@ -26,6 +26,8 @@ export interface OrphanSweepResult {
 const DEFAULT_BATCH_SIZE = 50;
 /** An orphan sweep pass ends after this many failed deletes in a row; storage is likely down. */
 const MAX_CONSECUTIVE_SWEEP_FAILURES = 3;
+/** How many keys whose delete failed the sweeper remembers between passes. */
+const MAX_REMEMBERED_FAILURES = 1_000;
 const BACKOFF_BASE_SECONDS = 30;
 const BACKOFF_CAP_SECONDS = 3_600;
 const MAX_ERROR_LENGTH = 500;
@@ -351,6 +353,7 @@ export function startOrphanMediaSweeper(opts?: {
   getReferencedKeys?: () => Promise<Set<string>>;
 }): () => void {
   const stopping = new AbortController();
+  const failedKeys = new Set<string>();
   const stopChain = startChain(
     "media_orphan_sweep_failed",
     async () => {
@@ -359,6 +362,7 @@ export function startOrphanMediaSweeper(opts?: {
         blobStore: opts?.blobStore,
         getReferencedKeys: opts?.getReferencedKeys,
         signal: stopping.signal,
+        failedKeys,
       });
       if (result.orphansDeleted > 0 || result.errors > 0) {
         console.info(JSON.stringify({ event: "media_orphan_sweep", ...result }));
@@ -397,6 +401,11 @@ async function readReferencedKeys(signal?: AbortSignal): Promise<Set<string>> {
  * untouched, because that is what an empty or wrong database looks like. A dry run deletes and
  * counts no orphans. An avatar is checked again under its profile lock before it is deleted. The
  * pass ends early after repeated delete failures, or before the next item once `signal` aborts.
+ *
+ * `failedKeys` carries failed deletes from one pass to the next, and the pass updates it. Those keys
+ * are tried after all others, longest untried first, so a few that can never be deleted do not stop
+ * the pass before it reaches the rest. Their failures count toward the early end only while no
+ * delete has worked in this pass, which keeps a pass short when storage is down altogether.
  */
 export async function reconcileOrphanMediaBlobs(opts?: {
   graceWindowMs?: number;
@@ -405,6 +414,7 @@ export async function reconcileOrphanMediaBlobs(opts?: {
   blobStore?: MediaBlobStore;
   getReferencedKeys?: () => Promise<Set<string>>;
   signal?: AbortSignal;
+  failedKeys?: Set<string>;
 }): Promise<OrphanSweepResult> {
   const result: OrphanSweepResult = {
     scanned: 0,
@@ -425,15 +435,45 @@ export async function reconcileOrphanMediaBlobs(opts?: {
   const blobStore = opts?.blobStore ?? getMediaBlobStore();
   const graceWindowMs = opts?.graceWindowMs ?? ORPHAN_GRACE_WINDOW_MS;
   const now = (opts?.now ?? new Date()).getTime();
+  const failedKeys = opts?.failedKeys ?? new Set<string>();
+  const retries = new Set<string>();
   let consecutiveFailures = 0;
   const ended = () => signal?.aborted === true || consecutiveFailures >= MAX_CONSECUTIVE_SWEEP_FAILURES;
+
+  // Call only when not ended(), with no await in between: an avatar delete takes the pool.
+  const deleteOrphan = async (key: string): Promise<void> => {
+    try {
+      const avatar = AVATAR_KEY_PARTS.exec(key);
+      let outcome: AvatarDelete = "deleted";
+      if (avatar) {
+        outcome = await inTransaction(getDb(), (tx) =>
+          deleteAvatarUnlessLive(tx, blobStore, avatar, new Date(now), graceWindowMs),
+        );
+      } else {
+        await blobStore.delete(key);
+      }
+      failedKeys.delete(key);
+      // "live" never reached the store, so it says nothing about whether the store is back.
+      if (outcome !== "live") consecutiveFailures = 0;
+      if (outcome === "deleted") result.orphansDeleted += 1;
+      else if (outcome === "live") result.referenced += 1;
+      else result.skippedGraceWindow += 1;
+    } catch (error) {
+      result.errors += 1;
+      if (!retries.has(key) || result.orphansDeleted === 0) consecutiveFailures += 1;
+      // Re-adding moves the key to the back of the queue; the oldest is forgotten when it is full.
+      failedKeys.delete(key);
+      failedKeys.add(key);
+      if (failedKeys.size > MAX_REMEMBERED_FAILURES) failedKeys.delete(failedKeys.values().next().value!);
+      logFailure("media_orphan_delete_failed", error);
+    }
+  };
 
   for (const prefix of ["cocktails/", "avatars/"]) {
     // Judged per prefix: one sign-in on an empty database must not unlock the cocktail photos.
     const unreferencedPrefix = ![...referencedKeys].some((key) => key.startsWith(prefix));
     let refused = 0;
     for await (const { key, lastModified } of blobStore.listPrefix(prefix)) {
-      // No await between this and the getDb() below.
       if (ended()) break;
       result.scanned += 1;
       if (now - lastModified.getTime() < graceWindowMs) {
@@ -443,32 +483,21 @@ export async function reconcileOrphanMediaBlobs(opts?: {
       } else if (unreferencedPrefix) {
         refused += 1;
       } else if (!opts?.dryRun) {
-        try {
-          const avatar = AVATAR_KEY_PARTS.exec(key);
-          let outcome: AvatarDelete = "deleted";
-          if (avatar) {
-            outcome = await inTransaction(getDb(), (tx) =>
-              deleteAvatarUnlessLive(tx, blobStore, avatar, new Date(now), graceWindowMs),
-            );
-          } else {
-            await blobStore.delete(key);
-          }
-          // "live" never reached the store, so it says nothing about whether the store is back.
-          if (outcome !== "live") consecutiveFailures = 0;
-          if (outcome === "deleted") result.orphansDeleted += 1;
-          else if (outcome === "live") result.referenced += 1;
-          else result.skippedGraceWindow += 1;
-        } catch (error) {
-          result.errors += 1;
-          consecutiveFailures += 1;
-          logFailure("media_orphan_delete_failed", error);
-        }
+        if (failedKeys.has(key)) retries.add(key);
+        else await deleteOrphan(key);
       }
+      // Before the next item is asked for, which can mean another list request.
+      if (ended()) break;
     }
     if (refused > 0) {
       console.error(JSON.stringify({ event: "media_orphan_sweep_refused", prefix, kept: refused }));
     }
     if (ended()) break;
+  }
+  // A copy, because a failure reorders the set.
+  for (const key of [...failedKeys]) {
+    if (ended()) break;
+    if (retries.has(key)) await deleteOrphan(key);
   }
   if (consecutiveFailures >= MAX_CONSECUTIVE_SWEEP_FAILURES) {
     console.error(JSON.stringify({ event: "media_orphan_sweep_aborted", consecutiveFailures }));

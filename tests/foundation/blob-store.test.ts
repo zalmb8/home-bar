@@ -218,6 +218,28 @@ describe("T12: key safety and mocked R2 behavior", () => {
   });
 });
 
+describe("R2 listing aborted between two objects (#67)", () => {
+  it("rejects instead of ending as if the listing were complete", async () => {
+    const lastModified = new Date("2026-01-01T00:00:00Z");
+    const send = vi.fn(async () => ({
+      Contents: [COCKTAIL_KEY, AVATAR_KEY].map((Key) => ({ Key, LastModified: lastModified, Size: 1 })),
+      IsTruncated: false,
+    }));
+    const r2 = new R2MediaBlobStore({
+      bucket: "b",
+      endpoint: "unused",
+      accessKeyId: "a",
+      secretAccessKey: "s",
+      client: { send } as unknown as S3Client,
+    });
+    const controller = new AbortController();
+    const items = r2.listPrefix("", { signal: controller.signal })[Symbol.asyncIterator]();
+    expect((await items.next()).done).toBe(false);
+    controller.abort();
+    await expect(items.next()).rejects.toBe(controller.signal.reason);
+  });
+});
+
 describe("R2 cancellation against a storage server that stalls (#67)", () => {
   /** A real S3 client, so what is asserted is that the HTTP request itself is torn down. */
   async function stalled(respond: (res: import("node:http").ServerResponse) => void = () => {}) {
