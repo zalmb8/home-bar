@@ -222,15 +222,29 @@ test.describe("T22", () => {
     let expiredQrs = 0;
     let codesRead = 0;
     let previous = (await sample()).name;
+    const heroesLoaded = () =>
+      page.waitForFunction(
+        () => {
+          const sizes = Object.values((window as unknown as { __probe: { live: Record<string, number> } }).__probe.live);
+          return sizes.filter((size) => size >= 2_000).length === 2;
+        },
+        undefined,
+        { timeout: 20_000 },
+      );
 
     while (transitions < 2_000 || checkIns < 960 || buckets.size < 23) {
       // Past the crossfade: the retired slot is gone and the next hero is loading.
       await advance(600);
-      await page.waitForFunction(() => {
-        const sizes = Object.values((window as unknown as { __probe: { live: Record<string, number> } }).__probe.live);
-        return sizes.filter((size) => size >= 2_000).length === 2;
-      });
-      const steady = await sample();
+      await heroesLoaded();
+      let steady = await sample();
+      // A check-in during that step can drop the slide on screen, which starts a crossfade at once. Step
+      // past it, so this sample and the later ones, on a timer that restarted, see one slot.
+      // `previous` stays as it was: the end-of-slide wait below has to see a change from it.
+      if (steady.name !== previous) {
+        await advance(600);
+        await heroesLoaded();
+        steady = await sample();
+      }
       for (const value of steady.qrs) {
         codesRead += 1;
         const bucket = Number(new URL(value).searchParams.get("t")!.split(".")[0]);
