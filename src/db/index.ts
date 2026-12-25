@@ -3,6 +3,7 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import pg from "pg";
 
 import { getEnv } from "@/env";
+import { loggableErrorCode } from "@/lib/http/errors";
 import * as schema from "./schema";
 
 export type DbClient = NodePgDatabase<typeof schema>;
@@ -33,9 +34,8 @@ function connect(): Connection {
   // pg-pool listens only while a client is idle. Without this, a connection that drops while
   // checked out (the timeout above does that) is an unhandled 'error' event.
   pool.on("connect", (client) => {
-    client.on("error", (error: Error & { code?: string }) => {
-      const code = error.code && /^[0-9A-Z_]{2,32}$/.test(error.code) ? error.code : "unknown";
-      console.error(`[db] client connection error (${code})`);
+    client.on("error", (error: Error) => {
+      console.error(`[db] client connection error (${loggableErrorCode(error) ?? "unknown"})`);
     });
   });
   // Without a listener, a dropped idle connection crashes the process. The client listener above
@@ -72,6 +72,10 @@ export const db: DbClient = new Proxy({} as DbClient, {
  * Drizzle 0.45 issues BEGIN outside its try block, so a failed BEGIN on a pool never releases the
  * client. Checking the client out here makes the release unconditional. The pool's release hook
  * discards a client that is left busy or inside a transaction.
+ *
+ * A callback that never settles would still hold the slot after PostgreSQL ended its session, so a
+ * connection error also ends the wait. The late callback keeps only the dead client, which the pool
+ * has removed: its queries fail.
  */
 export async function guardedTransaction<T>(
   work: (tx: DbTransaction) => Promise<T>,
@@ -80,9 +84,18 @@ export async function guardedTransaction<T>(
 ): Promise<T> {
   const pool = (database as unknown as { $client: pg.Pool }).$client;
   const client = await pool.connect();
+  let onError!: (cause: Error) => void;
+  const connectionLost = new Promise<never>((_resolve, reject) => {
+    // Deferred, so a transaction that is failing on a query of its own rejects first with that error.
+    // pg's wording for a dead client, so callers answer 503; the cause keeps the SQLSTATE.
+    onError = (cause) =>
+      void setImmediate(reject, new Error("Client has encountered a connection error and is not queryable", { cause }));
+    client.on("error", onError);
+  });
   try {
-    return await drizzle(client, { schema }).transaction(work, config);
+    return await Promise.race([drizzle(client, { schema }).transaction(work, config), connectionLost]);
   } finally {
+    client.off("error", onError);
     client.release();
   }
 }
