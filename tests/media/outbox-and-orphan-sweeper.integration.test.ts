@@ -16,6 +16,7 @@ import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
 import {
   getMediaBlobStore,
+  assertValidMediaKey,
   LocalFsMediaBlobStore,
   R2MediaBlobStore,
   resetMediaBlobStoreForTest,
@@ -846,6 +847,85 @@ describe("sweep against failing storage (#134)", () => {
         orphansDeleted: 3,
         errors: 6,
       });
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
+describe("stray files and the early end of a pass (#134)", () => {
+  it("does not take stray files for failing storage", async () => {
+    const stray = ["a", "b", "c"].map((folder) => `cocktails/${folder}/.DS_Store`);
+    const healthy = photoKey();
+    // Like the real stores, a name that is not a media key is refused.
+    const remove = vi.fn(async (key: string) => assertValidMediaKey(key));
+    const blobStore = storeWith({
+      delete: remove,
+      async *listPrefix(prefix) {
+        if (prefix !== "cocktails/") return;
+        for (const key of [...stray, healthy]) yield { key, lastModified: new Date(0), sizeBytes: 1 };
+      },
+    });
+    const failedKeys = new Set<string>();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        reconcileOrphanMediaBlobs({ blobStore, failedKeys, getReferencedKeys: async () => new Set([photoKey()]) }),
+      ).resolves.toMatchObject({ orphansDeleted: 1, errors: 3 });
+      expect(remove.mock.calls).toEqual([[healthy]]);
+      expect(failedKeys.size).toBe(0);
+      expect(errors.mock.calls.map(([line]) => (JSON.parse(line as string) as { event: string }).event)).toEqual(
+        Array(3).fill("media_orphan_delete_failed"),
+      );
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("deletes nothing when stopped while a list request is pending", async () => {
+    const stopping = new AbortController();
+    const remove = vi.fn(async () => {});
+    const blobStore = storeWith({
+      delete: remove,
+      async *listPrefix() {
+        // The stop lands before the answer to the list request does.
+        stopping.abort();
+        yield { key: photoKey(), lastModified: new Date(0), sizeBytes: 1 };
+      },
+    });
+
+    await expect(
+      reconcileOrphanMediaBlobs({
+        blobStore,
+        signal: stopping.signal,
+        getReferencedKeys: async () => new Set([photoKey()]),
+      }),
+    ).resolves.toMatchObject({ scanned: 0, orphansDeleted: 0 });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("does not let an avatar found to be live restart the failure count", async () => {
+    const hash = randomBytes(8).toString("hex");
+    const live = avatarKey(await profile(hash), hash);
+    const photos = [photoKey(), photoKey()];
+    const avatars = [avatarKey(randomUUID()), avatarKey(randomUUID())];
+    const remove = vi.fn(async (_key: string) => Promise.reject(new Error("503")));
+    const blobStore = storeWith({
+      delete: remove,
+      async *listPrefix(prefix) {
+        const keys = prefix === "cocktails/" ? photos : prefix === "avatars/" ? [live, ...avatars] : [];
+        for (const key of keys) yield { key, lastModified: new Date(0), sizeBytes: 1 };
+      },
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // Read before the profile took the live avatar.
+      const getReferencedKeys = async () => new Set([photoKey(), avatarKey(randomUUID())]);
+      await expect(reconcileOrphanMediaBlobs({ blobStore, getReferencedKeys })).resolves.toMatchObject({
+        referenced: 1,
+        errors: 3,
+      });
+      expect(remove.mock.calls.map(([key]) => key)).toEqual([...photos, avatars[0]]);
     } finally {
       errors.mockRestore();
     }

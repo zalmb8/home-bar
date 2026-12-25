@@ -483,6 +483,14 @@ export async function reconcileOrphanMediaBlobs(opts?: {
       } else if (unreferencedPrefix) {
         refused += 1;
       } else if (!opts?.dryRun) {
+        try {
+          // A stray file is refused by name, before storage is reached, so it says nothing about storage.
+          assertValidMediaKey(key);
+        } catch (error) {
+          result.errors += 1;
+          logFailure("media_orphan_delete_failed", error);
+          continue;
+        }
         if (failedKeys.has(key)) retries.add(key);
         else await deleteOrphan(key);
       }
