@@ -231,9 +231,15 @@ npm run cli:revoke-all-api-tokens
 Deployment-level kill switches are also supported via environment variables (`COHOST_SESSION_GENERATION` and `API_TOKEN_GENERATION`): bumping either value revokes older generations immediately on restart.
 
 ### Restoring and Sharing Media Storage
-Restore the database before starting the app. Use the newest backup you have: photos added after that backup are not in the restored database, so the sweep deletes the ones older than 24 hours. If you must restore an older backup, copy the media bucket or directory first. A background sweep, first run 60 seconds after startup, deletes stored photos older than 24 hours that the database does not reference. Never share a media bucket or directory between environments.
+Restore the database before starting the app. Use the newest backup you have: photos added after that backup are not in the restored database, so the sweep can delete the ones older than 24 hours. If you must restore an older backup, copy the media bucket or directory first. A background sweep, first run 60 seconds after startup, deletes stored photos older than 24 hours that the database does not reference. Never share a media bucket or directory between environments.
 
-The sweep leaves `cocktails/` or `avatars/` untouched, and logs `media_orphan_sweep_refused`, when the database references nothing there. This guard cannot detect a wrong database that has some references of its own: under `cocktails/` or `avatars/`, wherever it has any, every other photo older than 24 hours is still deleted.
+The sweep judges `cocktails/` and `avatars/` separately. It deletes nothing under one, and logs `media_orphan_sweep_refused`, when the database references nothing there, or when the unreferenced files are both more than 10 and more than 20% of the files there that are at least 24 hours old. These are files, not photos: each cocktail photo is stored as three.
+
+These guards do not make a wrong database safe:
+
+- A database missing only a few photos is still not caught. At most 10 unreferenced files, or at most 20% of the old files, are deleted as usual.
+- A refusal is not permanent. Referenced files that pass 24 hours old can bring the unreferenced share down to 20% or less, and the next sweep then deletes the unreferenced files. Act on the log line promptly: copy the media bucket or directory, then restore the right database.
+- While the sweep refuses, real orphans stay in storage too, such as a leftover avatar of a purged guest. If the database is correct, delete them by hand.
 
 ### Offline Raw Database & Media Backup
 ```bash

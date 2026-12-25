@@ -133,7 +133,7 @@ function storeWith(overrides: Partial<MediaBlobStore>): MediaBlobStore {
 async function referencedPhoto(): Promise<string> {
   const cocktailId = randomUUID();
   const photoId = randomUUID();
-  await db.insert(cocktails).values({ id: cocktailId, name: "Daiquiri", preparationSteps: ["Shake"] });
+  await db.insert(cocktails).values({ id: cocktailId, name: `Daiquiri ${cocktailId}`, preparationSteps: ["Shake"] });
   await db.insert(cocktailPhotos).values({
     id: photoId,
     cocktailId,
@@ -454,6 +454,179 @@ describe("sweep against an empty or wrong database (#42)", () => {
     } finally {
       errors.mockRestore();
     }
+  });
+});
+
+describe("proportional sweep refusal (#133)", () => {
+  const OLD = 48 * HOUR;
+
+  /** Every JSON line written to stderr while `work` ran. */
+  async function logged<T>(work: () => Promise<T>): Promise<{ result: T; lines: Record<string, unknown>[] }> {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await work();
+      return { result, lines: errors.mock.calls.map(([line]) => JSON.parse(line as string) as Record<string, unknown>) };
+    } finally {
+      errors.mockRestore();
+    }
+  }
+
+  const refusal = (prefix: string, orphans: number, eligible: number) => ({
+    event: "media_orphan_sweep_refused",
+    prefix,
+    reason: expect.stringContaining("keeping unreferenced files"),
+    orphans,
+    eligible,
+    referenced: eligible - orphans,
+    minCount: 10,
+    maxRatio: 0.2,
+  });
+
+  const oldBlobs = (count: number, key: () => string) =>
+    Promise.all(Array.from({ length: count }, () => blob(key(), OLD)));
+
+  async function expectAllStored(keys: string[]): Promise<void> {
+    for (const key of keys) expect(await exists(key)).toBe(true);
+  }
+
+  async function signedInAvatar(ageMs = 0): Promise<string> {
+    const hash = randomBytes(8).toString("hex");
+    return blob(avatarKey(await profile(hash), hash), ageMs);
+  }
+
+  it("deletes nothing after an older backup is restored", async () => {
+    const restored = [];
+    for (let i = 0; i < 4; i += 1) restored.push(await referencedPhoto());
+    for (const key of restored) await utimes(path.join(mediaDir, key), new Date(0), new Date(0));
+    restored.push(await signedInAvatar(OLD));
+    const newerPhotos = await oldBlobs(11, photoKey);
+    const newerAvatars = await oldBlobs(11, () => avatarKey(randomUUID()));
+
+    const { result, lines } = await logged(() => reconcileOrphanMediaBlobs({ blobStore: store }));
+
+    expect(result).toMatchObject({ scanned: 27, referenced: 5, orphansDeleted: 0, errors: 0 });
+    await expectAllStored([...restored, ...newerPhotos, ...newerAvatars]);
+    expect(lines).toEqual([refusal("cocktails/", 11, 15), refusal("avatars/", 11, 12)]);
+  });
+
+  it("deletes nothing on a fresh database after one new photo and one sign-in", async () => {
+    const stored = [...(await oldBlobs(12, photoKey)), ...(await oldBlobs(12, () => avatarKey(randomUUID())))];
+    stored.push(await referencedPhoto(), await signedInAvatar());
+
+    const { result, lines } = await logged(() => reconcileOrphanMediaBlobs({ blobStore: store }));
+
+    // The new files are young, so nothing at least 24 hours old is referenced.
+    expect(result).toMatchObject({ skippedGraceWindow: 2, orphansDeleted: 0 });
+    await expectAllStored(stored);
+    expect(lines).toEqual([refusal("cocktails/", 12, 12), refusal("avatars/", 12, 12)]);
+  });
+
+  it("deletes nothing when another environment shares the storage", async () => {
+    const mine = [];
+    for (let i = 0; i < 20; i += 1) mine.push(await signedInAvatar(OLD));
+    const theirs = await oldBlobs(20, () => avatarKey(randomUUID()));
+    const remove = vi.fn(async () => {});
+
+    const { lines } = await logged(() => reconcileOrphanMediaBlobs({ blobStore: storeWith({ delete: remove }) }));
+
+    expect(remove).not.toHaveBeenCalled();
+    await expectAllStored([...mine, ...theirs]);
+    expect(lines).toEqual([refusal("avatars/", 20, 40)]);
+    // Neither object keys nor user ids are logged.
+    expect(JSON.stringify(lines)).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}|webp/);
+  });
+
+  /** A listing held in memory: unreferenced and referenced files, old or young, under one prefix. */
+  function listing(counts: { orphans: number; referenced: number; young?: number }, prefix = "cocktails/") {
+    const key = () => (prefix === "cocktails/" ? photoKey() : avatarKey(randomUUID()));
+    const make = (count: number) => Array.from({ length: count }, key);
+    const orphans = make(counts.orphans);
+    const referenced = make(counts.referenced);
+    const young = make(counts.young ?? 0);
+    const remove = vi.fn<(key: string) => Promise<void>>(async () => {});
+    const blobStore = storeWith({
+      delete: remove,
+      async *listPrefix(asked) {
+        if (asked !== prefix) return;
+        for (const item of [...orphans, ...referenced]) yield { key: item, lastModified: new Date(0), sizeBytes: 1 };
+        for (const item of young) yield { key: item, lastModified: new Date(), sizeBytes: 1 };
+      },
+    });
+    // Young files are referenced too: they must not count toward the share either way.
+    const getReferencedKeys = async () => new Set([...referenced, ...young]);
+    return { orphans, remove, blobStore, getReferencedKeys };
+  }
+
+  it.each([
+    { name: "at most 10 orphans, however large their share", orphans: 3, referenced: 1 },
+    { name: "more than 10 orphans that are a small share", orphans: 15, referenced: 85 },
+    { name: "exactly 10 orphans", orphans: 10, referenced: 1 },
+    { name: "exactly 20%", orphans: 11, referenced: 44 },
+  ])("sweeps $name", async ({ orphans, referenced }) => {
+    // An avatar with no profile row is deletable, so this covers the locked delete too.
+    for (const prefix of ["cocktails/", "avatars/"]) {
+      const sweep = listing({ orphans, referenced }, prefix);
+      const { result, lines } = await logged(() => reconcileOrphanMediaBlobs(sweep));
+      expect(result).toMatchObject({ orphansDeleted: orphans, referenced, errors: 0 });
+      expect(sweep.remove.mock.calls.map(([key]) => key)).toEqual(sweep.orphans);
+      expect(lines).toEqual([]);
+    }
+  });
+
+  it.each([
+    { name: "11 orphans", orphans: 11, referenced: 1 },
+    { name: "just over 20%", orphans: 11, referenced: 43 },
+    { name: "over 20% of the old files, though not of all files", orphans: 11, referenced: 40, young: 20 },
+  ])("refuses $name", async (counts) => {
+    for (const dryRun of [true, false]) {
+      const sweep = listing(counts);
+      const { result, lines } = await logged(() => reconcileOrphanMediaBlobs({ ...sweep, dryRun }));
+      expect(result).toMatchObject({ orphansDeleted: 0, errors: 0 });
+      expect(sweep.remove).not.toHaveBeenCalled();
+      expect(lines).toEqual([refusal("cocktails/", counts.orphans, counts.orphans + counts.referenced)]);
+    }
+  });
+
+  it("does not count stray files that could never be deleted", async () => {
+    const orphans = Array.from({ length: 10 }, photoKey);
+    const kept = photoKey();
+    const stray = "cocktails/a/.DS_Store";
+    const remove = vi.fn<(key: string) => Promise<void>>(async () => {});
+    const blobStore = storeWith({
+      delete: remove,
+      async *listPrefix(prefix) {
+        if (prefix !== "cocktails/") return;
+        for (const key of [stray, ...orphans, kept]) yield { key, lastModified: new Date(0), sizeBytes: 1 };
+      },
+    });
+
+    const { result } = await logged(() =>
+      reconcileOrphanMediaBlobs({ blobStore, getReferencedKeys: async () => new Set([kept]) }),
+    );
+
+    expect(result).toMatchObject({ orphansDeleted: 10, errors: 1 });
+  });
+
+  it.each([
+    { refused: "cocktails/", swept: "avatars/" },
+    { refused: "avatars/", swept: "cocktails/" },
+  ])("still sweeps $swept when $refused is refused", async ({ refused, swept }) => {
+    const many = listing({ orphans: 11, referenced: 1 }, refused);
+    const few = listing({ orphans: 2, referenced: 1 }, swept);
+    const remove = vi.fn<(key: string) => Promise<void>>(async () => {});
+    const blobStore = storeWith({
+      delete: remove,
+      async *listPrefix(prefix) {
+        yield* (prefix === refused ? many : few).blobStore.listPrefix(prefix);
+      },
+    });
+    const getReferencedKeys = async () =>
+      new Set([...(await many.getReferencedKeys()), ...(await few.getReferencedKeys())]);
+
+    const { lines } = await logged(() => reconcileOrphanMediaBlobs({ blobStore, getReferencedKeys }));
+
+    expect(remove.mock.calls.map(([key]) => key)).toEqual(few.orphans);
+    expect(lines).toEqual([refusal(refused, 11, 12)]);
   });
 });
 
@@ -1052,24 +1225,20 @@ describe("keys that keep failing do not starve the rest (#134)", () => {
     });
   });
 
-  it("asks for no further page after the last allowed failure", async () => {
-    const orphans = [photoKey(), photoKey(), photoKey()];
+  it("deletes nothing under a prefix whose listing fails part way", async () => {
+    const remove = vi.fn(async () => {});
     const blobStore = storeWith({
-      delete: async () => Promise.reject(new Error("503")),
+      delete: remove,
       async *listPrefix(prefix) {
         if (prefix !== "cocktails/") return;
-        for (const key of orphans) yield { key, lastModified: new Date(0), sizeBytes: 1 };
+        yield { key: photoKey(), lastModified: new Date(0), sizeBytes: 1 };
         throw new Error("next page failed");
       },
     });
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      await expect(
-        reconcileOrphanMediaBlobs({ blobStore, getReferencedKeys: async () => new Set([photoKey()]) }),
-      ).resolves.toMatchObject({ errors: 3 });
-    } finally {
-      errors.mockRestore();
-    }
+    await expect(
+      reconcileOrphanMediaBlobs({ blobStore, getReferencedKeys: async () => new Set([photoKey()]) }),
+    ).rejects.toThrow("next page failed");
+    expect(remove).not.toHaveBeenCalled();
   });
 });
 
