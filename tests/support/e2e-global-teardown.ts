@@ -11,9 +11,10 @@ async function dropDatabases(templateName: string): Promise<void> {
   const errors: unknown[] = [];
   let workerNames: string[] = [];
   try {
+    if (!/^[0-9a-f]{8}$/.test(runId)) throw new Error(`unexpected template name: ${templateName}`);
     workerNames = await withClient(urlForDatabase("postgres"), async (client) => {
-      const sql = "SELECT datname FROM pg_database WHERE datname LIKE $1";
-      const { rows } = await client.query<{ datname: string }>(sql, [`homebar_e2e_w%_${runId}%_test`]);
+      const sql = "SELECT datname FROM pg_database WHERE datname ~ $1";
+      const { rows } = await client.query<{ datname: string }>(sql, [`^homebar_e2e_w[0-9]+_${runId}[0-9a-f]{8}_test$`]);
       return rows.map((row) => row.datname);
     });
   } catch (error) {
@@ -47,5 +48,10 @@ export default async function teardown(): Promise<void> {
     }
   } finally {
     stopForwardingSigterm();
+    // With --ui, the same process runs the setup again.
+    runState.preparing = undefined;
+    runState.tearingDown = false;
+    delete process.env.E2E_DB_TEMPLATE_NAME;
+    delete process.env.E2E_RUN_DIR;
   }
 }

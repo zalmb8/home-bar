@@ -4,14 +4,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
-import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test as base, type WorkerInfo } from "@playwright/test";
 
 import { ROOT, SERVER } from "../../scripts/e2e-build.mjs";
 import { cloneDatabase } from "../foundation/helpers/pg-fixtures";
-import { EXTERNAL_SERVER, LOCAL_PORT, ORIGIN } from "./server";
+import { EXTERNAL_SERVER, LOCAL_PORT, ORIGIN, portIsTaken } from "./server";
 import { serverEnv } from "./server-env";
 import { closeSeedDb } from "./sessions";
 
@@ -21,17 +20,6 @@ export type * from "@playwright/test";
 const READY_TIMEOUT_MS = 60_000;
 // The server gives itself 9s to shut down (src/instrumentation.ts).
 const STOP_TIMEOUT_MS = 10_000;
-
-function portIsTaken(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = connect({ port, host: "127.0.0.1" });
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(true);
-    });
-    socket.once("error", () => resolve(false));
-  });
-}
 
 const hasExited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
 

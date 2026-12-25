@@ -1,4 +1,5 @@
 // Where the server under test listens. Shared by playwright.config.ts and the e2e specs.
+import { connect } from "node:net";
 
 /** Set when the tests run against a server started separately, not one Playwright starts. */
 export const EXTERNAL_SERVER = Boolean(process.env.E2E_BASE_URL);
@@ -27,3 +28,15 @@ function originOf(address: string): string {
 }
 
 export const ORIGIN = originOf(process.env.E2E_BASE_URL || `http://127.0.0.1:${LOCAL_PORT}`);
+
+/** Whether something already listens on this loopback port. */
+export function portIsTaken(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ port, host: "127.0.0.1" });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}

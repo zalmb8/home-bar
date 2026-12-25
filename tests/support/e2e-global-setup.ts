@@ -9,7 +9,7 @@ import type { FullConfig } from "@playwright/test";
 import { ensureBuild } from "../../scripts/e2e-build.mjs";
 import { admin, assertDatabaseName, provisionCanonicalSchema, urlForDatabase } from "../foundation/helpers/pg-fixtures";
 import { forwardSigterm, runState } from "./e2e-run-state";
-import { EXTERNAL_SERVER, LOCAL_PORT } from "./server";
+import { EXTERNAL_SERVER, LOCAL_PORT, portIsTaken } from "./server";
 import { serverEnv } from "./server-env";
 import { disposableDatabaseUrl } from "./sessions";
 
@@ -23,6 +23,12 @@ export default async function setup(config: FullConfig): Promise<void> {
   }
   if (Number(LOCAL_PORT) + config.workers - 1 > 65_535) {
     throw new Error(`E2E_PORT ${LOCAL_PORT} leaves no room for the ports of ${config.workers} workers`);
+  }
+  // Before the build, so that a taken port fails the run at once and only once.
+  for (let port = Number(LOCAL_PORT); port < Number(LOCAL_PORT) + config.workers; port++) {
+    if (await portIsTaken(port)) {
+      throw new Error(`port ${port} is already in use; stop what is on it or set another E2E_PORT`);
+    }
   }
   // The same guard the seeding helpers apply: only next to a disposable database are any created.
   const databaseUrl = disposableDatabaseUrl();
