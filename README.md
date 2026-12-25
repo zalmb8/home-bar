@@ -149,6 +149,7 @@ export LOCAL_MEDIA_DIR="$(mktemp -d)"
 npx playwright test tests/access/access-ui.e2e.spec.ts --project=mobile-360
 
 # Default fast suite (mobile-360 + display-1080p)
+# For one project, use npx playwright test --project=<name>; a --project passed to this script adds to its two.
 npm run test:e2e
 
 # Soaks only (display-soak): the T22 8-hour virtual-clock soak, plus the real-time soak if opted in
