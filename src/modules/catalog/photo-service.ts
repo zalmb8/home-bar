@@ -554,7 +554,7 @@ async function parseJson<T>(request: Request, schema: z.ZodType<T>): Promise<T> 
  * The upload path bypasses `src/middleware.ts`, so this supplies its request id and headers.
  * A client-sent X-Request-Id is replaced before anything reads it.
  */
-async function withMiddlewareDefaults(
+export async function withMiddlewareDefaults(
   request: Request,
   handle: (request: Request) => Promise<Response>,
 ): Promise<Response> {
@@ -567,6 +567,8 @@ async function withMiddlewareDefaults(
   response.headers.set("X-Robots-Tag", "noindex, nofollow");
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Content-Security-Policy", "frame-ancestors 'none'");
   if (process.env.APP_ENV === "production") {
     response.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }
