@@ -25,15 +25,24 @@ src/
 │   └── api/v1/                      # Gated JSON API + /api/v1/openapi.json (OpenAPI 3.1)
 ├── components/
 │   ├── shell/AppHeader.tsx          # Shared admin navigation, logout, draft cleanup registry
-│   └── access/                      # Interactive gate & admin client components
+│   ├── access/                      # Interactive gate & admin client components
+│   ├── catalog/                     # Cocktail browsing UI; admin cocktail & inventory managers
+│   ├── media/                       # Export backup client
+│   ├── promotion/                   # Display pairing screen & slideshow shell, promotion settings
+│   └── reviews/                     # Cocktail review section & form, moderation dashboard
+├── db/                              # DB pool (index.ts) and Drizzle schemas (schema/)
 ├── modules/
-│   ├── access/                      # Schema, HKDF crypto, OIDC, auth middleware, rate limits,
+│   ├── access/                      # HKDF crypto, OIDC, auth middleware, rate limits,
 │   │                                # idempotency, pairing, API tokens, guest purge, OpenAPI
-│   ├── media/                       # Blob store adapters (local/R2), Sharp+libheif photo pipeline,
+│   ├── media/                       # Sharp+libheif photo pipeline,
 │   │                                # SSRF-safe Google avatar ingest, transactional deletion outbox
-│   ├── catalog/                     # Catalog & inventory Drizzle schema, makeable & brand search projections
-│   └── reviews/                     # Reviews & retained moderation hides schema and projections
-├── lib/                             # Env validation, DB pool, error envelopes, headers, OpenAPI manifest
+│   ├── catalog/                     # Catalog & inventory services, makeable & brand search projections
+│   ├── reviews/                     # Review & retained moderation hide services and projections
+│   └── promotion/                   # Promotion deck service & projections, display offline store
+│                                    # and polling client, OpenAPI
+├── lib/                             # Error envelopes, headers, OpenAPI manifest,
+│                                    # blob store adapters (local/R2)
+├── env.ts                           # Environment variable validation
 └── instrumentation.ts               # Fail-fast startup checks, bootstrap, background sweepers
 drizzle/                             # Sequential SQL migrations managed by drizzle-kit
 scripts/                             # Emergency revocation CLI, migration runner, raw backup script
@@ -144,7 +153,7 @@ npm run test:e2e
 ```
 
 ### Database Schema Migrations
-After modifying any Drizzle schema under `src/modules/*/schema.ts`:
+After modifying any Drizzle schema under `src/db/schema/`:
 ```bash
 npm run db:generate
 npm run db:migrate
