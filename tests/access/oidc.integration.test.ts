@@ -864,6 +864,7 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
     expect(await avatarStored(userId, HASH_A)).toBe(false);
     const committed = (await profile(claims.sub))!.avatarHash16!;
     expect({ committed, stored: await avatarStored(userId, committed) }).toEqual({ committed: HASH_B, stored: true });
+    expect(logs.join("\n")).toContain("upload_not_found");
 
     // The next sign-in uploads again, because the stored hash still differs.
     uploads(HASH_A);
@@ -905,7 +906,8 @@ describe("T9: out-of-transaction avatar handoff and the single-writer commit", (
     const claims = await returning();
     const before = (await sessions()).length;
     let release = async () => {};
-    ingest.mockImplementation(async () => {
+    ingest.mockImplementation(async (id) => {
+      await putAvatar(id, HASH_B);
       release = await shareLock(claims.sub);
       return { avatarHash16: HASH_B };
     });
