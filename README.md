@@ -40,8 +40,9 @@ src/
 │   ├── reviews/                     # Review & retained moderation hide services and projections
 │   └── promotion/                   # Promotion deck service & projections, display offline store
 │                                    # and polling client, OpenAPI
-├── lib/                             # Env validation, error envelopes, headers, OpenAPI manifest,
+├── lib/                             # Error envelopes, headers, OpenAPI manifest,
 │                                    # blob store adapters (local/R2)
+├── env.ts                           # Environment variable validation
 └── instrumentation.ts               # Fail-fast startup checks, bootstrap, background sweepers
 drizzle/                             # Sequential SQL migrations managed by drizzle-kit
 scripts/                             # Emergency revocation CLI, migration runner, raw backup script
