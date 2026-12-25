@@ -45,6 +45,8 @@ import {
 
 export const MAX_GALLERY_PHOTOS = 20;
 export const MAX_IN_FLIGHT_UPLOADS = 4;
+/** So one caller's slow bodies cannot hold every slot. */
+export const MAX_IN_FLIGHT_UPLOADS_PER_ACTOR = 2;
 const MAX_FILE_BYTES = 10_485_760;
 /** Room for the boundaries, part headers and text fields around the file. */
 export const MAX_UPLOAD_BODY_BYTES = MAX_FILE_BYTES + 65_536;
@@ -423,22 +425,30 @@ export async function deleteCocktailPhoto(
 // ---------------------------------------------------------------------------
 
 let inFlightUploads = 0;
+/** Holds only actors with an upload in flight, so it never outgrows the global cap. */
+const inFlightByActor = new Map<string, number>();
 
 export const getInFlightUploadCount = (): number => inFlightUploads;
+export const getInFlightUploadActorCount = (): number => inFlightByActor.size;
 
 /** Caps how many upload bodies are held in memory at once; refuses rather than queues. */
-async function withUploadSlot<T>(work: () => Promise<T>): Promise<T> {
-  if (inFlightUploads >= MAX_IN_FLIGHT_UPLOADS) {
+async function withUploadSlot<T>(actorKey: string, work: () => Promise<T>): Promise<T> {
+  const held = inFlightByActor.get(actorKey) ?? 0;
+  if (inFlightUploads >= MAX_IN_FLIGHT_UPLOADS || held >= MAX_IN_FLIGHT_UPLOADS_PER_ACTOR) {
     throw serviceUnavailable(BUSY_RETRY_AFTER_SECONDS, {
       reason: "photo_upload_busy",
       retryAfterSeconds: BUSY_RETRY_AFTER_SECONDS,
     });
   }
   inFlightUploads += 1;
+  inFlightByActor.set(actorKey, held + 1);
   try {
     return await work();
   } finally {
     inFlightUploads -= 1;
+    const remaining = inFlightByActor.get(actorKey)! - 1;
+    if (remaining === 0) inFlightByActor.delete(actorKey);
+    else inFlightByActor.set(actorKey, remaining);
   }
 }
 
@@ -588,9 +598,10 @@ export function handleUploadPhoto(
         throw unsupportedMediaType("The request must be multipart/form-data.");
       }
       // Held until the response is ready, because the file stays in memory that long.
-      const { statusCode, body } = await withUploadSlot(async () => {
+      const actorKey = actorOf(auth).key;
+      const { statusCode, body } = await withUploadSlot(actorKey, async () => {
         const { metadata, file } = await readUploadForm(request, deps);
-        const idempotency = { actorKey: actorOf(auth).key, key: request.headers.get("idempotency-key") };
+        const idempotency = { actorKey, key: request.headers.get("idempotency-key") };
         return uploadCocktailPhoto({ cocktailId, file, idempotency, ...metadata }, deps);
       });
       return { status: statusCode, body };
