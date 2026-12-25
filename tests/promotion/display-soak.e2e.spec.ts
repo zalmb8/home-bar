@@ -237,6 +237,7 @@ test.describe("T22", () => {
         const sizes = Object.values(state.__probe.live);
         if (state.__deck.pending !== 0 || sizes.filter((size) => size >= 2_000).length !== 2) return false;
         return {
+          name: document.querySelector('[data-testid^="slot-"][data-active="true"] h2')?.textContent ?? "",
           nodes: document.querySelectorAll("*").length,
           now: Date.now(),
           qrs: [...document.querySelectorAll("[data-qr-value]")].map((el) => el.getAttribute("data-qr-value")!),
@@ -262,7 +263,13 @@ test.describe("T22", () => {
     while (transitions < 2_000 || checkIns < 960 || buckets.size < 23) {
       // Past the crossfade: the retired slot is gone and the next hero is loading.
       await runFor(600);
-      const steady = await steadySample();
+      let steady = await steadySample();
+      // A check-in that drops the slide on screen advances at once, with the clock then stopped mid-crossfade
+      // and every later transition landing on this sample. One more step retires the old slot and undoes that.
+      if (steady.name !== previous) {
+        await advance(600);
+        steady = await steadySample();
+      }
       for (const value of steady.qrs) {
         codesRead += 1;
         const bucket = Number(new URL(value).searchParams.get("t")!.split(".")[0]);
