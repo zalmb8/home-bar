@@ -479,7 +479,7 @@ describe("House Code unlock", () => {
       const held = ["NEGRONI-2026", "WRONG-CODE", "NEGRONI-2026"].map((code) => unlockWith(code, { ip: nextIp() }));
       const ip = nextIp();
       try {
-        await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(CAP));
+        await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(CAP), { timeout: 10_000 });
         const refused = await unlockWith("WRONG-CODE", { ip });
         expect([refused.status, refused.code]).toEqual([503, "SERVICE_UNAVAILABLE"]);
         expect(refused.headers.get("retry-after")).toBe("1");

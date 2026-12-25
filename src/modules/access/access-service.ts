@@ -287,7 +287,7 @@ async function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
 
 let activeScrypts = 0;
 
-/** Caps scrypt across all clients. A full cap is refused, not queued, and counts as no guess. */
+/** Caps House Code verification across all clients. A full cap is refused, not queued, and counts as no guess. */
 async function withScryptSlot<T>(work: () => Promise<T>): Promise<T> {
   if (activeScrypts >= SCRYPT_CONCURRENCY_LIMIT) throw serviceUnavailable(1);
   activeScrypts++;
