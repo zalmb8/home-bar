@@ -238,6 +238,19 @@ On Linux, `mktemp -d` makes a directory that the container's user (uid 1001) pro
 ### Continuous Integration
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request, every push to `main` and on manual dispatch. It runs the `static` (typecheck and lint), `unit`, `integration`, `e2e`, `e2e:soak` and `docker` (production image build and container checks) suites in parallel jobs, and publishes each run's per-suite timing table in the GitHub Actions job summary.
 
+### Dependency Updates (Dependabot + Auto-Merge + Triage)
+Dependency updates are handled in three layers:
+
+1. **Intake** (`.github/dependabot.yml`): weekly updates for `github-actions`, `npm`, `docker` and `docker-compose`, each with a 7-day cooldown. Minor and patch updates are grouped per ecosystem, and majors are kept separate.
+2. **Routine auto-merge** (`.github/workflows/dependabot-auto-merge.yml`): enables squash auto-merge on minor and patch PRs with the token of a minimal GitHub App installed on this repository only (**Contents** and **Pull requests**: read and write). Merges made this way trigger `main` CI and the Railway `staging` deploy. Set the repository variable `DEPENDABOT_AUTO_MERGE_APP_ID` and the repository secret `DEPENDABOT_AUTO_MERGE_APP_PRIVATE_KEY`, turn on **Allow auto-merge** in the repository settings, and keep the required status checks of the `Protect main` ruleset, which auto-merge waits for. A run started by Dependabot reads only Dependabot secrets, so add the private key there too if the workflow runs on `pull_request`.
+3. **Exception triage** (`scripts/dependabot-triage-precheck.mjs`): a daily Orca Bot automation runs this as its local precheck. It wakes the bot for major bumps, failed CI, merge conflicts and stalled PRs, and otherwise skips the run.
+
+```bash
+node scripts/dependabot-triage-precheck.mjs
+```
+
+It needs an authenticated GitHub CLI (`gh`) and exits `0` when a PR needs triage, `1` when none does and `2` when the check itself failed. `--repo <owner/name>` checks a repository other than the current one, and `--stale-hours <n>` (or `DEPENDABOT_TRIAGE_STALE_HOURS`, default `3`) sets when a PR counts as stalled.
+
 ### Database Schema Migrations
 After modifying any Drizzle schema under `src/db/schema/`:
 ```bash
