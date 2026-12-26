@@ -99,7 +99,9 @@ export function useDraft<T extends object>(key: string, baseline: T, updatedAt?:
     },
     discard: () => {
       clearDraft(key);
-      setValue(initial);
+      // The current record, which may be newer than the one the form mounted with.
+      setInitial(() => baseline);
+      setValue(() => baseline);
       setBase(updatedAt);
       setRestored(false);
     },

@@ -6,7 +6,7 @@ import { buttonDanger, buttonPrimary, buttonSecondary, cardClass, errorClass, in
 import type { CocktailDetail, IngredientResource } from "@/modules/catalog/read-service";
 
 import { describe, type FieldIssue } from "./api";
-import { clearDraft, draftKeys, writeDraft } from "./draft-storage";
+import { clearDraft, draftKeys, draftWipes, writeDraft } from "./draft-storage";
 import { IngredientPicker } from "./IngredientPicker";
 import { Field, isSignedOut, RestoredBanner, useDraft, type Call } from "./shared";
 
@@ -79,13 +79,26 @@ function formOf(detail: CocktailDetail | null): Form {
   };
 }
 
+const CHIP_FIELDS = [
+  ["flavorProfiles", "pendingFlavor"],
+  ["tags", "pendingTag"],
+] as const;
+
 /** After a save: fields left alone since it was sent take the server's value, edited ones are kept. */
 function keepEdits(current: Form, submitted: Form, saved: Form): Form {
   const merged = Object.entries(current).map(([name, value]) => {
     const field = name as keyof Form;
     return [field, value === submitted[field] ? saved[field] : value];
   });
-  return Object.fromEntries(merged) as Form;
+  const kept = Object.fromEntries(merged) as Form;
+  // Pending text was sent as a chip. If its list was edited meanwhile, the kept list has to take it,
+  // or the next save would delete it.
+  for (const [list, pending] of CHIP_FIELDS) {
+    const sent = submitted[pending].trim().toLowerCase();
+    if (!sent || current[pending] !== submitted[pending] || current[list] === submitted[list]) continue;
+    if (!kept[list].includes(sent)) kept[list] = [...kept[list], sent];
+  }
+  return kept;
 }
 
 function moved<T>(list: T[], index: number, direction: 1 | -1): T[] {
@@ -285,6 +298,7 @@ export function CocktailEditorForm({
     setIssues(local);
     if (local.length > 0) return setError("Fix the highlighted fields.");
     setBusy(true);
+    const wipes = draftWipes();
     const withPending = (values: string[], pending: string) =>
       pending.trim() ? [...values, pending.trim()] : values;
     const body = {
@@ -315,7 +329,8 @@ export function CocktailEditorForm({
       return setError(isSignedOut(result) ? "Not saved. Your draft is kept." : describe(result));
     }
     // Text typed while the save was in flight stays, as an unsaved draft of the saved Cocktail.
-    const edited = JSON.stringify(latest.current) !== JSON.stringify(submitted);
+    // Not if every draft was wiped meanwhile (sign-out, role loss): nothing may be written back.
+    const edited = wipes === draftWipes() && JSON.stringify(latest.current) !== JSON.stringify(submitted);
     clearDraft(draftKey);
     if (edited) {
       const server = formOf(result.data);
@@ -347,7 +362,7 @@ export function CocktailEditorForm({
     >
       <h2 className="break-words text-xl font-semibold">{detail ? `Edit ${detail.name}` : "New Cocktail"}</h2>
       <RestoredBanner
-        restored={draft.restored}
+        restored={draft.restored && !busy}
         savedAt={draft.savedAt}
         stale={draft.stale}
         onDiscard={() => {

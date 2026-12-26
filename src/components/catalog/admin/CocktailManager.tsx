@@ -95,7 +95,10 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
             cocktailId={editing.detail?.id ?? null}
             initialPhotos={editing.detail?.photos ?? []}
             call={call}
-            onUploading={setUploading}
+            onUploading={(on) => {
+              setUploading(on);
+              if (!on) setLeaving(false);
+            }}
           />
           {leaving && uploading && (
             <ConfirmModal

@@ -1205,6 +1205,32 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     expect(await query("SELECT id FROM cocktails")).toHaveLength(1);
   });
 
+  coHostTest("STR-024: pending chips sent by a save survive an edit to their list", async ({ page, context }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Chips", gin.id);
+    await query("UPDATE cocktails SET flavor_profiles = ARRAY['bitter'], tags = ARRAY['classic'] WHERE id = $1", [id]);
+    await page.goto("/admin/cocktails");
+    await card(page, "Chips").getByRole("button", { name: "Edit" }).click();
+    await page.getByLabel("Flavor profiles (up to 10)").fill("Smoky");
+    await page.getByLabel("Tags (up to 15)").fill("winter");
+
+    const release = await hold(page, `**/api/v1/cocktails/${id}`, "PUT");
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+    await page.getByRole("button", { name: "Remove bitter" }).click();
+    await page.getByRole("button", { name: "Remove classic" }).click();
+    release();
+    await expect(page.getByText("Changes made while saving are not saved yet.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Remove smoky" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Remove winter" })).toBeVisible();
+    const resaved = page.waitForResponse((response) => response.request().method() === "PUT");
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    expect((await resaved).status()).toBe(200);
+    const [saved] = await query("SELECT flavor_profiles, tags FROM cocktails WHERE id = $1", [id]);
+    expect(saved).toEqual({ flavor_profiles: ["smoky"], tags: ["winter"] });
+  });
+
   coHostTest("STR-024: a bottle list that fails to load can be retried", async ({ page, context, provoke }) => {
     await signInCoHost(context);
     const gin = await seedIngredient("Gin", [{ brand: "Beefeater" }]);
@@ -1244,6 +1270,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await gallery.nth(1).getByRole("button", { name: "Set as Hero" }).click();
     await expect(gallery).toHaveCount(1);
 
+    // Another tab added a photo, which the refused upload's re-read shows.
+    await photo(id, body, 1);
     provoke(503);
     await page.route("**/photos", (route) =>
       route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } } }),
@@ -1251,6 +1279,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     const file = { name: "new.jpg", mimeType: "image/jpeg", buffer: Buffer.from("synthetic") };
     await page.getByLabel("Add photos").setInputFiles(file);
     await expect(page.getByText("new.jpg: Service temporarily busy — please retry")).toBeVisible();
+    await expect(gallery).toHaveCount(2);
     await page.unroute("**/photos");
 
     await hold(page, "**/photos", "POST");

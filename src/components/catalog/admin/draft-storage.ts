@@ -66,6 +66,12 @@ export function listDraftKeys(): string[] {
   }
 }
 
+let wipes = 0;
+
+/** Changes with every wipe, so work started before one knows not to write a draft back. */
+export const draftWipes = () => wipes;
+
 export function clearAllCatalogDrafts(): void {
+  wipes++;
   listDraftKeys().forEach(clearDraft);
 }

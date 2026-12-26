@@ -55,7 +55,15 @@ export function CocktailGalleryManager({
   const [uploading, setUploading] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
-  useEffect(() => () => inFlight.current?.abort(), []);
+  useEffect(
+    () => () => {
+      inFlight.current?.abort();
+      inFlight.current = null;
+    },
+    [],
+  );
+  // Bumped by each re-read, which remounts the alt text inputs with the server's values.
+  const [reread, setReread] = useState(0);
 
   if (!cocktailId) {
     return (
@@ -71,7 +79,9 @@ export function CocktailGalleryManager({
   /** Shows what the server holds now: another tab, or a cancelled upload, may have changed it. */
   async function reconcile() {
     const result = await call<CocktailDetail>(`/api/v1/cocktails/${cocktailId}`);
-    if (result.ok) setPhotos(result.data.photos);
+    if (!result.ok) return;
+    setPhotos(result.data.photos);
+    setReread((count) => count + 1);
   }
 
   async function upload(files: File[]) {
@@ -81,6 +91,7 @@ export function CocktailGalleryManager({
     setUploading(true);
     onUploading(true);
     setCancelled(false);
+    let failed = false;
     for (const file of files) {
       if (file.size > MAX_FILE_BYTES) {
         setProblems((list) => [...list, { id: nextProblem++, message: `${file.name} exceeds the 10 MB limit` }]);
@@ -98,12 +109,15 @@ export function CocktailGalleryManager({
         setProblems((list) => [...list, { id: nextProblem++, message: uploadMessage(file, result), retry }]);
         // The remaining files would be refused too, after being sent in full.
         if (refused(result)) break;
+        failed = true;
       }
     }
-    if (controller.signal.aborted) await reconcile();
+    // The gallery was left: the upload guard may now belong to another editor.
+    if (inFlight.current !== controller) return;
     inFlight.current = null;
     setUploading(false);
     onUploading(false);
+    if (controller.signal.aborted || failed) await reconcile();
     setBusy(false);
   }
 
@@ -250,7 +264,7 @@ export function CocktailGalleryManager({
               }}
             >
               <input
-                key={photo.altText ?? ""}
+                key={reread}
                 name="altText"
                 aria-label={`Alt text for photo ${index + 1}`}
                 placeholder="Alt text"

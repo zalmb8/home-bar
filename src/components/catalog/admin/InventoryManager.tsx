@@ -658,7 +658,10 @@ function DraftBanner({
                   aria-label={`Discard ${title}`}
                   className={buttonSecondary}
                   disabled={busy}
-                  onClick={() => onDiscard(draft)}
+                  onClick={() => {
+                    setError(null);
+                    onDiscard(draft);
+                  }}
                 >
                   Discard
                 </button>
