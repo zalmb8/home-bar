@@ -546,6 +546,103 @@ test("T20 (old QR): a Cocktail removed during an outage never brings its expired
 });
 
 /** Forwards to the real server until told to hang, when it accepts requests and never answers. */
+test("T20 (render error): an offline display shows the standby screen and recovers by itself", async ({
+  browser,
+  context,
+  page,
+}) => {
+  const alpha = await seedCocktail("Alpha Fizz");
+  await seedComment(alpha.id, "Ada First", "Boundary verdict");
+  await pairDisplay(browser, context);
+  await openPaired(page, "Alpha Fizz");
+  await shellReady(page);
+  await expect.poll(async () => (await storedData(page)).media.length, { timeout: 20_000 }).toBe(1);
+  // The boundary is only any use offline if its chunk is in the shell before it is first needed.
+  expect((await storedData(page)).shell).toContainEqual(expect.stringMatching(/\/app\/promotion\/error-[^/]+\.js$/));
+
+  await context.setOffline(true);
+  // The initials of a reviewer with no avatar are worked out during render, so this makes the next render throw.
+  await page.addInitScript(() => {
+    const real = String.prototype.toLocaleUpperCase;
+    Object.assign(window, { __broken: true });
+    String.prototype.toLocaleUpperCase = function (this: string, ...args) {
+      if ((window as unknown as { __broken: boolean }).__broken) throw new Error("Ada First broke the render");
+      return real.apply(this, args);
+    };
+  });
+  await page.reload();
+  const standby = page.getByRole("heading", { name: "Home Bar — Reconnecting..." });
+  await expect(standby).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(/Alpha Fizz|Ada First|Boundary verdict/);
+  await expect(page.locator("h2, blockquote, img")).toHaveCount(0);
+
+  await page.evaluate(() => Object.assign(window, { __broken: false }));
+  // No reload and no network: the pending retry renders the deck again.
+  await expect(slideName(page)).toHaveText("Alpha Fizz", { timeout: 30_000 });
+  await expect(standby).toHaveCount(0);
+});
+
+/** Makes the next render that calls `method` of String throw, until `mendRender`. */
+const breakRender = (page: Page, method: "toLocaleUpperCase" | "padStart") =>
+  page.evaluate((name) => {
+    const real = String.prototype[name] as (...args: unknown[]) => string;
+    const state = { broken: true };
+    Object.assign(window, { __render: state });
+    Object.assign(String.prototype, {
+      [name]: function (this: string, ...args: unknown[]) {
+        if (state.broken) throw new Error("broken render");
+        return real.apply(this, args);
+      },
+    });
+  }, method);
+const mendRender = (page: Page) =>
+  page.evaluate(() => void ((window as unknown as { __render: { broken: boolean } }).__render.broken = false));
+
+test("a display paired after the page loaded recovers from a render error without pairing again", async ({
+  browser,
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const alpha = await seedCocktail("Alpha Fizz");
+  await seedComment(alpha.id, "Ada First", "Boundary verdict");
+  await seedCocktail("Bravo Smash");
+  await setRotation({ slide: 5 });
+  await page.goto("/promotion");
+  await expect(pairingCode(page)).toHaveText(CODE);
+  const host = await coHost(browser);
+  const displayId = await host.approve((await pairingCode(page).textContent())!);
+  await expect(slideName(page)).toBeVisible({ timeout: 20_000 });
+  await expect.poll(async () => (await storedData(page)).media.length, { timeout: 20_000 }).toBe(2);
+  let pairings = 0;
+  page.on("request", (request) => {
+    if (request.url().includes("/api/v1/promotion/pairings")) pairings += 1;
+  });
+
+  // The next slide change renders the initials again.
+  await breakRender(page, "toLocaleUpperCase");
+  const standby = page.getByRole("heading", { name: "Home Bar — Reconnecting..." });
+  await expect(standby).toBeVisible({ timeout: 15_000 });
+  await mendRender(page);
+  await expect(slideName(page)).toBeVisible({ timeout: 30_000 });
+  expect(pairings).toBe(0);
+  expect((await storedData(page)).media).toHaveLength(2);
+
+  // Revoked, it is an unpaired display again, and a retry from the pairing screen stays on it.
+  await host.delete(`/api/v1/promotion/displays/${displayId}`);
+  await host.close();
+  await expect(pairingCode(page)).toHaveText(CODE, { timeout: 45_000 });
+  let decks = 0;
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/v1/promotion/deck")) decks += 1;
+  });
+  // The countdown renders again every second.
+  await breakRender(page, "padStart");
+  await expect(standby).toBeVisible();
+  await mendRender(page);
+  await expect(pairingCode(page)).toHaveText(CODE, { timeout: 30_000 });
+  expect(decks).toBe(0);
+});
+
 async function hangableProxy(): Promise<{ server: Server; origin: string; hang(): void }> {
   let hanging = false;
   const server = createServer((req, res) => {

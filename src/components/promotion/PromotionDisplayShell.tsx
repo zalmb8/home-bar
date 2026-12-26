@@ -26,8 +26,15 @@ const INITIAL_RUNTIME: DisplayClientRuntimeState = {
 
 const HOUSE_CODE_PROMPT = "Ask a host for the House Code";
 
+/**
+ * Set while this document has a paired engine. The error boundary's retry remounts the shell with the same
+ * `initialPaired`, which is stale on a display that paired after the page loaded: it would show the pairing
+ * screen, wiping the cache of a display that is still paired.
+ */
+let pairedInDocument = false;
+
 export function PromotionDisplayShell({ initialPaired }: { initialPaired: boolean }) {
-  const [engineStarted, setEngineStarted] = useState(initialPaired);
+  const [engineStarted, setEngineStarted] = useState(() => initialPaired || pairedInDocument);
   const [runtime, setRuntime] = useState(INITIAL_RUNTIME);
   const [view, setView] = useState<SlideshowView>(INITIAL_VIEW);
   const startRef = useRef<() => void>(() => {});
@@ -43,6 +50,7 @@ export function PromotionDisplayShell({ initialPaired }: { initialPaired: boolea
       revokeObjectUrls: () => slideshow.reset(),
       onStateChange: (state) => {
         if (state.runtimeStatus === "Unpaired" && !state.isBooting) {
+          pairedInDocument = false;
           unpairWipe ??= new Promise<void>((resolve) => {
             unpairWiped = resolve;
           });
@@ -71,12 +79,13 @@ export function PromotionDisplayShell({ initialPaired }: { initialPaired: boolea
       await unpairWipe;
       unpairWipe = null;
       if (disposed) return;
+      pairedInDocument = true;
       void controller.start();
       setRuntime(controller.getState());
       setEngineStarted(true);
     };
     startRef.current = () => void start();
-    if (initialPaired) void start();
+    if (initialPaired || pairedInDocument) void start();
 
     return () => {
       disposed = true;
