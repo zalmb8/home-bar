@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
 import { describe, expect, it } from "vitest";
 
-const RULE_ID = "@typescript-eslint/no-restricted-imports";
+const RULE_ID = "no-restricted-imports";
 const eslint = new ESLint({ cwd: fileURLToPath(new URL("../..", import.meta.url)) });
 
 /** Lints `code` as if it lived at `filePath`, returning only this rule's messages. */

@@ -9,7 +9,7 @@ const config = [
     // A spec that takes `test` straight from Playwright silently skips the worker's server and database fixture.
     files: ["tests/**/*.e2e.spec.ts"],
     rules: {
-      "@typescript-eslint/no-restricted-imports": [
+      "no-restricted-imports": [
         "error",
         {
           paths: [
