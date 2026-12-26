@@ -6,6 +6,8 @@
 
 Playwright (`npm run test:e2e` / `--project=mobile-360` / `--project=display-1080p`) is the authoritative automated gate for behavior, security, `scrollWidth`, and touch-target assertions.
 
+`npm run test:e2e` leaves out the soak test. Whenever you change `src/components/promotion` or `src/modules/promotion/client`, also run `npm run test:e2e:soak` (the automated 8-hour virtual-clock heap, DOM-growth and cache-ceiling soak test).
+
 Whenever you build or modify UI routes or components (`src/app/**/page.tsx`, `src/components/**`), **after Playwright passes**, also run a quick visual craft pass in Orca's built-in browser to catch issues assertions miss (contrast, truncation, awkward wrapping, modal alignment, responsive card-to-table transitions):
 
 1. Load the browser CLI reference if needed:
