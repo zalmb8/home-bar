@@ -592,3 +592,78 @@ test("keeps edits made during a save, and ignores a preview that arrives late", 
   await expect(page.getByText("Unsaved changes")).toHaveCount(0);
   expect(await storedSettings()).toMatchObject({ slide: 44, pinned: ["Negroni"] });
 });
+
+const missingRows = (page: Page) => page.getByTestId("missing-excluded-row");
+
+test("removes an excluded Cocktail deleted during page load, keeping other edits", async ({ context, page }) => {
+  await signInCoHost(context);
+  const doomed = await seedCocktail("Doomed Sour");
+  await seedCocktail("Negroni");
+  await open(page);
+  await choice(page, "Doomed Sour", "Excluded").check();
+  await saveButton(page).click();
+  await expect(saved(page)).toBeVisible();
+
+  // The settings are read first; the Cocktail is deleted before the catalog read is let through.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/v1/cocktails?*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await open(page);
+  await query("DELETE FROM cocktails WHERE id = $1", [doomed]);
+  release();
+  await expect(page.getByTestId("override-row")).toHaveCount(1);
+
+  await slideInput(page).fill("12");
+  await choice(page, "Negroni", "Pinned").check();
+  await saveButton(page).click();
+  await expect(page.getByRole("alert").filter({ hasText: "not accepted" })).toContainText("Unnamed cocktail: No such cocktail.");
+
+  // A search that matches nothing must not hide the row that blocks saving.
+  await page.getByLabel("Search cocktails").fill("zzz");
+  await expect(page.getByTestId("override-row")).toHaveCount(0);
+  const missing = missingRows(page);
+  await expect(missing).toHaveCount(1);
+  await expect(missing).toContainText("Unnamed cocktail");
+  await expect(page.getByText("Still excluded, but not found. Anything listed here may have been deleted.")).toBeVisible();
+  await expect(missing).toContainText("No such cocktail.");
+  await assertLayout(page);
+
+  await missing.getByRole("button", { name: "Remove" }).click();
+  await expect(missing).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Cocktail Overrides" })).toBeFocused();
+  await expect(page.getByText("No such cocktail.")).toHaveCount(0);
+  await expect(slideInput(page)).toHaveValue("12");
+  await expect(pinned(page)).toHaveText(["Negroni"]);
+
+  const response = page.waitForResponse((r) => r.request().method() === "PUT");
+  await saveButton(page).click();
+  expect((await response).status()).toBe(200);
+  await expect(saved(page)).toBeVisible();
+  expect(await storedSettings()).toMatchObject({ slide: 12, pinned: ["Negroni"], excluded: [] });
+});
+
+test("removes a deleted excluded Cocktail while the cocktail list cannot load", async ({ context, page }) => {
+  await signInCoHost(context);
+  const doomed = await seedCocktail("Doomed Sour");
+  await open(page);
+  await choice(page, "Doomed Sour", "Excluded").check();
+  await saveButton(page).click();
+  await expect(saved(page)).toBeVisible();
+
+  await page.route("**/api/v1/cocktails?*", (route) => fail(route, 503, "SERVICE_UNAVAILABLE"));
+  await open(page);
+  await expect(page.getByText("Could not load the whole cocktail list.")).toBeVisible();
+  await query("DELETE FROM cocktails WHERE id = $1", [doomed]);
+  // Without a catalog, an excluded id is only known to be missing once a save says so.
+  await expect(missingRows(page)).toHaveCount(0);
+  await saveButton(page).click();
+  await expect(missingRows(page)).toContainText("No such cocktail.");
+  await missingRows(page).getByRole("button", { name: "Remove" }).click();
+  await expect(missingRows(page)).toHaveCount(0);
+  await saveButton(page).click();
+  await expect(saved(page)).toBeVisible();
+  expect((await storedSettings()).excluded).toEqual([]);
+});
