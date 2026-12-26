@@ -1,6 +1,5 @@
-import Link from "next/link";
-
 import { AfterLoad } from "./AfterLoad";
+import { CatalogCardLink } from "./CatalogCardLink";
 import type { CocktailCard as Card, MissingRequiredItem } from "./types";
 import { stockLabel, stockPill, tagPill } from "./styles";
 
@@ -52,7 +51,7 @@ export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
   );
   return (
     <article className="h-full min-w-0 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
-      <Link href={`/cocktails/${card.id}`} prefetch={false} className="flex h-full flex-col">
+      <CatalogCardLink href={`/cocktails/${card.id}`} className="flex h-full flex-col">
         <div className="aspect-[4/3] w-full overflow-hidden bg-neutral-900">
           {photo ? eager ? photo : <AfterLoad>{photo}</AfterLoad> : <GlassPlaceholder />}
         </div>
@@ -85,7 +84,7 @@ export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
             </p>
           )}
         </div>
-      </Link>
+      </CatalogCardLink>
     </article>
   );
 }
