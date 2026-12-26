@@ -10,7 +10,10 @@ function localPort(): string {
   // is set only in a worker process, before it loads the config or a spec.
   const port = Number(value) + Number(process.env.TEST_PARALLEL_INDEX || "0");
   if (!/^\d+$/.test(value) || Number(value) < 1 || port > 65_535) {
-    throw new Error(`E2E_PORT must be a port number with room for every worker, not "${value}"`);
+    throw new Error(
+      `E2E_PORT must be a port number with room for every worker, not "${value}" ` +
+        "(or set E2E_BASE_URL to test a server that is already running)",
+    );
   }
   return String(port);
 }
@@ -22,7 +25,10 @@ function originOf(address: string): string {
   const url = URL.canParse(address) ? new URL(address) : undefined;
   // Without a scheme, "localhost:3100" parses too, as the protocol "localhost:" with the origin "null".
   if (url?.protocol !== "http:" && url?.protocol !== "https:") {
-    throw new Error(`E2E_BASE_URL must be an http or https address, such as http://127.0.0.1:3100, not "${address}"`);
+    throw new Error(
+      `E2E_BASE_URL must be an http or https address, such as http://127.0.0.1:3100, not "${address}" ` +
+        "(or leave it unset, and set E2E_PORT for the servers Playwright starts)",
+    );
   }
   return url.origin;
 }

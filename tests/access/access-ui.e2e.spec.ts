@@ -1,6 +1,5 @@
 // VER-002 T25-T26: the gate and the Co-Host admin screens at 360x800.
-import { readFileSync } from "node:fs";
-
+import { readLiveServerLog } from "../support/e2e-external-server";
 import { expect, test as base, type APIResponse, type Page, type Request, type Response } from "../support/e2e-test";
 import { v7 as uuidv7 } from "uuid";
 
@@ -113,7 +112,14 @@ function leakScan() {
       found.push("E2E_SERVER_LOG is not set, so the server log was not scanned: name the file the server writes to");
       return found;
     }
-    const log = readFileSync(logFile, "utf8");
+    let log: string;
+    try {
+      // Only a log the server is still writing for this run is worth scanning.
+      log = await readLiveServerLog(ORIGIN, logFile);
+    } catch (error) {
+      found.push(`the server log was not scanned: ${error}`);
+      return found;
+    }
     if (!log.includes("Ready in")) found.push("the server log has no startup line, so it was not captured");
     for (const label of leaksIn(log, { houseCodes })) found.push(`server log: ${label}`);
     return found;
