@@ -1,7 +1,7 @@
 # Local development only; these credentials are not secrets.
 services:
   postgres:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: homebar
@@ -18,7 +18,7 @@ services:
       retries: 30
 
   postgres_test:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     restart: "no"
     environment:
       POSTGRES_USER: homebar
