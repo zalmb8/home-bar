@@ -21,6 +21,7 @@ const GOOGLE_DISCOVERY_URL = "https://accounts.google.com/.well-known/openid-con
 const GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"];
 const ALGORITHMS = ["RS256", "ES256"];
 const METADATA_TIMEOUT_MS = 5_000;
+const MAX_METADATA_BODY_BYTES = 1_048_576;
 const TOKEN_CONNECT_TIMEOUT_MS = 3_000;
 const TOKEN_TOTAL_TIMEOUT_MS = 8_000;
 const MAX_TOKEN_BODY_BYTES = 65_536;
@@ -28,6 +29,8 @@ const MIN_CACHE_SECONDS = 60;
 const MAX_CACHE_SECONDS = 86_400;
 const DEFAULT_CACHE_SECONDS = 3_600;
 const FORCED_REFRESH_INTERVAL_MS = 60_000;
+/** How long past its expiry cached metadata may stand in when it cannot be refetched. */
+const MAX_STALE_MS = 86_400_000;
 const LEEWAY_SECONDS = 60;
 const MAX_RETURN_TO = 512;
 
@@ -120,15 +123,37 @@ interface Cached<T> {
   expiresAt: number;
 }
 
+/** Callers that arrive while a URL is being fetched share that one request. */
+function singleflight<T>(fetcher: (url: string) => Promise<T>) {
+  const inFlight = new Map<string, Promise<T>>();
+  return {
+    has: (url: string) => inFlight.has(url),
+    clear: () => inFlight.clear(),
+    run(url: string): Promise<T> {
+      let flight = inFlight.get(url);
+      if (!flight) {
+        const started: Promise<T> = fetcher(url).finally(() => {
+          // A reset may have let a newer request take this slot.
+          if (inFlight.get(url) === started) inFlight.delete(url);
+        });
+        inFlight.set(url, (flight = started));
+      }
+      return flight;
+    },
+  };
+}
+
 let discoveryCache: Cached<OidcDiscovery> | undefined;
 let jwksCache: Cached<JSONWebKeySet> | undefined;
 let lastForcedRefreshAt = Number.NEGATIVE_INFINITY;
-let forcedRefresh: Promise<JSONWebKeySet> | undefined;
+const discoveryFlight = singleflight(refreshDiscovery);
+const jwksFlight = singleflight(refreshJwks);
 
 export function resetOidcCachesForTest(): void {
   discoveryCache = undefined;
   jwksCache = undefined;
-  forcedRefresh = undefined;
+  discoveryFlight.clear();
+  jwksFlight.clear();
   lastForcedRefreshAt = Number.NEGATIVE_INFINITY;
   tokenTotalTimeoutMs = TOKEN_TOTAL_TIMEOUT_MS;
 }
@@ -152,13 +177,42 @@ function cacheSeconds(cacheControl: string | null): number {
   return Math.min(MAX_CACHE_SECONDS, Math.max(MIN_CACHE_SECONDS, seconds));
 }
 
+/**
+ * Reads a body, cancelling the reader when `signal` aborts. A signal that only fetch holds can be
+ * garbage collected while the body stalls, so this keeps it referenced and enforces it here.
+ */
+async function readMetadataBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, label: string): Promise<string> {
+  const reader = body.getReader();
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", cancel);
+  try {
+    // An abort that came before the listener fires no event.
+    signal.throwIfAborted();
+    const decoder = new TextDecoder();
+    let text = "";
+    let size = 0;
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      size += chunk.value.byteLength;
+      if (size > MAX_METADATA_BODY_BYTES) throw new OidcError("unavailable", `${label}_too_large`);
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    // A cancelled reader reports done, which must not pass for a complete body.
+    signal.throwIfAborted();
+    return text + decoder.decode();
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+  }
+}
+
 /** One retry on a network failure, timeout or 5xx. */
 async function fetchMetadata<T>(url: string, schema: z.ZodType<T>, label: string): Promise<Cached<T>> {
   for (let attempt = 0; ; attempt += 1) {
     let retryable = true;
     try {
+      const signal = AbortSignal.timeout(METADATA_TIMEOUT_MS);
       const response = await fetch(url, {
-        signal: AbortSignal.timeout(METADATA_TIMEOUT_MS),
+        signal,
         redirect: "error",
         cache: "no-store",
       });
@@ -167,20 +221,20 @@ async function fetchMetadata<T>(url: string, schema: z.ZodType<T>, label: string
         await response.body?.cancel();
         throw new OidcError("unavailable", `${label}_http_${response.status}`);
       }
-      const text = await response.text();
+      const text = response.body ? await readMetadataBody(response.body, signal, label) : await response.text();
       retryable = false;
       const value = schema.parse(JSON.parse(text));
       return { url, value, expiresAt: Date.now() + cacheSeconds(response.headers.get("cache-control")) * 1000 };
     } catch (error) {
+      // An oversized body would be just as large the second time.
+      if (error instanceof OidcError && error.reason === `${label}_too_large`) retryable = false;
       if (retryable && attempt === 0) continue;
       throw error instanceof OidcError ? error : new OidcError("unavailable", `${label}_unavailable`);
     }
   }
 }
 
-export async function getDiscovery(): Promise<OidcDiscovery> {
-  const url = discoveryOverride ?? GOOGLE_DISCOVERY_URL;
-  if (discoveryCache?.url === url && Date.now() < discoveryCache.expiresAt) return discoveryCache.value;
+async function refreshDiscovery(url: string): Promise<OidcDiscovery> {
   const fetched = await fetchMetadata(url, discoverySchema, "discovery");
   if (!discoveryOverride && !Object.values(fetched.value).every((endpoint) => endpoint.startsWith("https://"))) {
     throw new OidcError("unavailable", "discovery_insecure_endpoint");
@@ -189,24 +243,53 @@ export async function getDiscovery(): Promise<OidcDiscovery> {
   return fetched.value;
 }
 
-async function loadJwks(url: string): Promise<JSONWebKeySet> {
+async function refreshJwks(url: string): Promise<JSONWebKeySet> {
   jwksCache = await fetchMetadata<JSONWebKeySet>(url, jwksSchema, "jwks");
   return jwksCache.value;
 }
 
-/** The key set for `kid`, forcing at most one extra refresh per minute when the key is unknown. */
-async function keySetFor(url: string, kid: string | undefined): Promise<JSONWebKeySet> {
-  const fresh = jwksCache?.url === url && Date.now() < jwksCache.expiresAt;
-  const keys = fresh ? jwksCache!.value : await loadJwks(url);
+/** After a failed refresh: the expired entry if it is still inside the stale window, else the failure. */
+function staleOrThrow<T>(cached: Cached<T> | undefined, url: string, error: unknown): T {
+  if (cached?.url !== url || Date.now() >= cached.expiresAt + MAX_STALE_MS) throw error;
+  const reason = error instanceof OidcError ? error.reason : "unknown";
+  console.warn(JSON.stringify({ level: "warn", event: "oidc_stale_metadata_used", reason }));
+  return cached.value;
+}
+
+export async function getDiscovery(): Promise<OidcDiscovery> {
+  const url = discoveryOverride ?? GOOGLE_DISCOVERY_URL;
+  if (discoveryCache?.url === url && Date.now() < discoveryCache.expiresAt) return discoveryCache.value;
+  try {
+    return await discoveryFlight.run(url);
+  } catch (error) {
+    return staleOrThrow(discoveryCache, url, error);
+  }
+}
+
+/** The cached key set, refetched once it expires. */
+async function loadJwks(url: string): Promise<JSONWebKeySet> {
+  if (jwksCache?.url === url && Date.now() < jwksCache.expiresAt) return jwksCache.value;
+  try {
+    return await jwksFlight.run(url);
+  } catch (error) {
+    return staleOrThrow(jwksCache, url, error);
+  }
+}
+
+/**
+ * The key set for `kid`, forcing at most one extra refresh per minute when the key is unknown.
+ * An unknown key has no stale fallback: neither an expired set nor a failed forced refresh answers it.
+ */
+export async function keySetFor(url: string, kid: string | undefined): Promise<JSONWebKeySet> {
+  const keys = await loadJwks(url);
   if (kid === undefined || keys.keys.some((key) => key.kid === kid)) return keys;
-  if (!forcedRefresh) {
+  // Still expired here means the refresh just failed, so another one is not attempted.
+  if (Date.now() >= jwksCache!.expiresAt) throw new OidcError("unavailable", "jwks_stale_unknown_kid");
+  if (!jwksFlight.has(url)) {
     if (Date.now() - lastForcedRefreshAt < FORCED_REFRESH_INTERVAL_MS) return keys;
     lastForcedRefreshAt = Date.now();
-    forcedRefresh = loadJwks(url).finally(() => {
-      forcedRefresh = undefined;
-    });
   }
-  return forcedRefresh;
+  return jwksFlight.run(url);
 }
 
 // PKCE and the authorization request.
