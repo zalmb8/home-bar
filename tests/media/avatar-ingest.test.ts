@@ -13,6 +13,7 @@ import {
   type HttpsTransport,
   ingestGoogleAvatar,
   isBlockedIpAddress,
+  MAX_CONCURRENT_AVATAR_DOWNLOADS,
   validateGoogleAvatarUrl,
 } from "@/modules/media/avatar-ingest";
 import { logSafeMediaKey } from "@/modules/media/log-safe-key";
@@ -639,6 +640,129 @@ describe("default HTTPS transport", () => {
     await vi.advanceTimersByTimeAsync(2000);
     await expect(result).resolves.toEqual(NONE);
     expect(logged()).toContain("reason=total_timeout");
+  });
+});
+
+describe("multi-address fallback (#32)", () => {
+  const V6 = "2607:f8b0:4005:80a::2001";
+  const connectError = (code: string) => Object.assign(new Error(code), { code });
+
+  it.each(["ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED"])("moves to the next address on %s", async (code) => {
+    const source = await png();
+    const { transport, opts } = setup([{ body: source }], { dnsLookup: dnsTo(V6, PUBLIC_IP) });
+    transport.mockRejectedValueOnce(connectError(code));
+
+    const result = await ingestGoogleAvatar(USER, URL_OK, opts);
+
+    expect(result.avatarHash16).toMatch(/^[0-9a-f]{16}$/);
+    expect(transport.mock.calls.map(([ip]) => ip)).toEqual([V6, PUBLIC_IP]);
+    expect(transport.mock.calls[1]?.[3]).toBe(transport.mock.calls[0]?.[3]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("fails once every address has failed", async () => {
+    const { transport, opts } = setup([{}], { dnsLookup: dnsTo(V6, PUBLIC_IP) });
+    transport.mockRejectedValue(connectError("ENETUNREACH"));
+    await expect(ingestGoogleAvatar(USER, URL_OK, opts)).resolves.toEqual(NONE);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(logged()).toContain("reason=fetch_failed");
+  });
+
+  it("still rejects the whole host when a later address is private", async () => {
+    const transport = await expectFailure([{}], "dns_blocked_address", { dnsLookup: dnsTo(V6, "::1") });
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it.each([404, 500])("treats status %i as final", async (status) => {
+    const transport = await expectFailure([{ status }], "http_status", { dnsLookup: dnsTo(V6, PUBLIC_IP) });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not try another address when the body fails", async () => {
+    const body = new PassThrough();
+    body.destroy(connectError("ECONNRESET"));
+    const transport = await expectFailure([{ body }], "fetch_failed", { dnsLookup: dnsTo(V6, PUBLIC_IP) });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares one 5 s budget across attempts and stops when it runs out", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const transport = vi.fn<HttpsTransport>(
+      () => new Promise((_, reject) => setTimeout(() => reject(connectError("ETIMEDOUT")), 2000)),
+    );
+    const { opts } = setup([{}], { httpsTransport: transport, dnsLookup: dnsTo(V6, V6, PUBLIC_IP, PUBLIC_IP) });
+    let settled = false;
+    const result = ingestGoogleAvatar(USER, URL_OK, opts).finally(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toEqual(NONE);
+    expect(logged()).toContain("reason=total_timeout");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("concurrent download cap (#33)", () => {
+  /** Fills every slot with a download that stays open until it is answered or failed. */
+  function fillSlots() {
+    const open: Array<{ respond: () => void; fail: () => void }> = [];
+    const transport = vi.fn<HttpsTransport>(
+      () =>
+        new Promise((resolve, reject) =>
+          open.push({
+            respond: () => resolve({ status: 404, headers: {}, body: Readable.from([]) }),
+            fail: () => reject(new Error("socket hang up")),
+          }),
+        ),
+    );
+    const held = Array.from({ length: MAX_CONCURRENT_AVATAR_DOWNLOADS }, () =>
+      ingestGoogleAvatar(USER, URL_OK, setup([{}], { httpsTransport: transport }).opts),
+    );
+    return { open, transport, held };
+  }
+
+  it.each(["respond", "fail"] as const)("refuses the extra call, then recovers after a download %ss", async (end) => {
+    expect(MAX_CONCURRENT_AVATAR_DOWNLOADS).toBe(4);
+    const source = await png();
+    const { open, held } = fillSlots();
+    try {
+      await vi.waitFor(() => expect(open).toHaveLength(MAX_CONCURRENT_AVATAR_DOWNLOADS));
+
+      const extra = setup([{ body: source }], { requestId: "req_busy" });
+      await expect(ingestGoogleAvatar(USER, URL_OK, extra.opts)).resolves.toEqual(NONE);
+      expect(extra.dnsLookup).not.toHaveBeenCalled();
+      expect(extra.transport).not.toHaveBeenCalled();
+      expect(logged()).toBe("[media] avatar ingest failed requestId=req_busy reason=too_many_downloads");
+
+      open[0]![end]();
+      await held[0];
+      const next = setup([{ body: source }]);
+      const result = await ingestGoogleAvatar(USER, URL_OK, next.opts);
+      expect(result.avatarHash16).toMatch(/^[0-9a-f]{16}$/);
+    } finally {
+      open.forEach((download) => download.fail());
+      await Promise.all(held);
+    }
+  });
+
+  it("keeps the slot while the download waits for a sharp slot", async () => {
+    let free!: () => void;
+    const gate = new Promise<void>((resolve) => (free = resolve));
+    const busy = withSharpSlot(() => gate, { exclusive: true });
+    const source = await png();
+    const waiting = Array.from({ length: MAX_CONCURRENT_AVATAR_DOWNLOADS }, () => setup([{ body: source }]));
+    const held = waiting.map(({ opts }) => ingestGoogleAvatar(USER, URL_OK, opts));
+    try {
+      await new Promise(setImmediate);
+      const extra = setup([{ body: source }]);
+      await expect(ingestGoogleAvatar(USER, URL_OK, extra.opts)).resolves.toEqual(NONE);
+      expect(extra.transport).not.toHaveBeenCalled();
+    } finally {
+      free();
+      await busy;
+      await Promise.all(held);
+    }
   });
 });
 
