@@ -421,7 +421,7 @@ jobs:
           fi
 
           docker run --rm --network "$net" --env DATABASE_URL="$database_url" \
-            "$image" node /app/dist/scripts/migrate.js
+            "$image" node /app/dist/scripts/migrate.js || { docker logs "$db"; exit 1; }
 
           # Every value is a synthetic CI dummy.
           docker run --detach --name "$app" --network "$net" \
