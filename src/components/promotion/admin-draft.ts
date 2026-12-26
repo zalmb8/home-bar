@@ -1,4 +1,5 @@
-// Pure draft state of the Co-Host Promotion Mode form (STR-034). Schema-free: it reaches the browser.
+// Draft state of the Co-Host Promotion Mode form (STR-034). Schema-free: it reaches the browser.
+import { clearDraft, DRAFT_PREFIX, readDraft, readDraftMeta, writeDraft } from "@/components/catalog/admin/draft-storage";
 import type { PromotionSettings } from "@/modules/promotion/deck-service";
 
 export interface Range {
@@ -74,3 +75,50 @@ export const bodyOf = (draft: Draft, expectedUpdatedAt?: string) => ({
   excludedCocktailIds: draft.excluded,
   ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
 });
+
+/** Unsaved settings, kept for one tab. The `hb_draft:` prefix is what sign-out sweeps. */
+export const SETTINGS_DRAFT_KEY = `${DRAFT_PREFIX}promotion:settings`;
+
+export interface StoredDraft {
+  draft: Draft;
+  savedAt?: string;
+  /** The saved settings' `updatedAt` that the edits were started from. */
+  baseUpdatedAt?: string;
+}
+
+const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === "string");
+const timestamp = (value: unknown) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : undefined);
+
+/** Only the form's own fields, or null. An id in both lists stays pinned. */
+export function parseDraft(value: unknown): Draft | null {
+  if (!value || typeof value !== "object") return null;
+  const { slideDuration, commentSeconds, rotateComments, pinned, excluded } = value as Partial<Record<keyof Draft, unknown>>;
+  if (typeof slideDuration !== "string" || typeof commentSeconds !== "string" || typeof rotateComments !== "boolean") {
+    return null;
+  }
+  if (!isIds(pinned) || !isIds(excluded)) return null;
+  const kept = [...new Set(pinned)];
+  return {
+    slideDuration,
+    commentSeconds,
+    rotateComments,
+    pinned: kept,
+    excluded: [...new Set(excluded)].filter((id) => !kept.includes(id)),
+  };
+}
+
+export function loadSettingsDraft(): StoredDraft | null {
+  const draft = parseDraft(readDraft(SETTINGS_DRAFT_KEY));
+  if (!draft) return null;
+  const meta = readDraftMeta(SETTINGS_DRAFT_KEY);
+  return { draft, savedAt: timestamp(meta?.savedAt), baseUpdatedAt: timestamp(meta?.baseUpdatedAt) };
+}
+
+/** Writes only a change, so that restoring a draft does not move the time of its last edit. */
+export function storeSettingsDraft(draft: Draft, baseUpdatedAt: string): void {
+  const stored = loadSettingsDraft();
+  if (stored && stored.baseUpdatedAt === baseUpdatedAt && sameDraft(stored.draft, draft)) return;
+  writeDraft(SETTINGS_DRAFT_KEY, draft, baseUpdatedAt);
+}
+
+export const clearSettingsDraft = () => clearDraft(SETTINGS_DRAFT_KEY);

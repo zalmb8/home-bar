@@ -584,6 +584,9 @@ test("keeps edits made during a save, and ignores a preview that arrives late", 
   await expect(saved(page)).toBeVisible();
   await expect(slideInput(page)).toHaveValue("44");
   await expect(page.getByText("Unsaved changes")).toBeVisible();
+  // The edit made during the save is kept as a draft, started from what that save wrote.
+  const current = (await (await context.request.get(SETTINGS)).json()) as { updatedAt: string };
+  expect(await storedDraft(page)).toMatchObject({ slideDuration: "44", $meta: { baseUpdatedAt: current.updatedAt } });
   await expect(slides(page)).toHaveText(["Negroni", "Aperol Spritz"]);
   deliverOld();
   await page.waitForLoadState("networkidle");
@@ -666,4 +669,134 @@ test("removes a deleted excluded Cocktail while the cocktail list cannot load", 
   await saveButton(page).click();
   await expect(saved(page)).toBeVisible();
   expect((await storedSettings()).excluded).toEqual([]);
+});
+
+// Issue #238 item 3: unsaved TV settings survive leaving the page.
+const DRAFT_KEY = "hb_draft:promotion:settings";
+const storedDraft = (page: Page) =>
+  page.evaluate((key) => JSON.parse(sessionStorage.getItem(key) ?? "null") as Record<string, unknown> | null, DRAFT_KEY);
+const restoredNote = (page: Page) => page.getByText("Restored unsaved draft");
+const staleNote = (page: Page) => page.getByText("The saved settings changed after this draft was started.");
+const discardButton = (page: Page) => page.getByRole("button", { name: "Discard draft" });
+const hostLink = (page: Page, name: string) =>
+  page.getByRole("navigation", { name: "Co-Host" }).getByRole("link", { name, exact: true });
+
+/** Leaves for another host page without saving, by the header link. */
+async function leave(page: Page) {
+  await hostLink(page, "Access").click();
+  await page.waitForURL("**/admin/access");
+  await expect(slideInput(page)).toHaveCount(0);
+}
+
+async function comeBack(page: Page) {
+  await hostLink(page, "Promotion").click();
+  await page.waitForURL(`**${PATH}`);
+  await expect(slideInput(page)).toBeVisible();
+}
+
+test("restores unsaved settings after visiting another host page, until discarded", async ({ context, page }) => {
+  await signInCoHost(context);
+  await seedCocktail("Negroni");
+  await seedCocktail("Aperol Spritz");
+  await open(page);
+  await expect(restoredNote(page)).toHaveCount(0);
+  await expect(discardButton(page)).toHaveCount(0);
+  await slideInput(page).fill("33");
+  await choice(page, "Negroni", "Pinned").check();
+  await choice(page, "Aperol Spritz", "Excluded").check();
+  await leave(page);
+  await comeBack(page);
+
+  await expect(slideInput(page)).toHaveValue("33");
+  await expect(pinned(page)).toHaveText(["Negroni"]);
+  await expect(choice(page, "Aperol Spritz", "Excluded")).toBeChecked();
+  await expect(restoredNote(page)).toBeVisible();
+  await expect(staleNote(page)).toHaveCount(0);
+  await expect(page.getByText("Unsaved changes")).toBeVisible();
+  await expect(discardButton(page)).toHaveCount(1);
+  await assertLayout(page);
+
+  await discardButton(page).click();
+  await expect(slideInput(page)).not.toHaveValue("33");
+  await expect(pinned(page)).toHaveCount(0);
+  await expect(choice(page, "Aperol Spritz", "Default")).toBeChecked();
+  await expect(restoredNote(page)).toHaveCount(0);
+  await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+  expect(await storedDraft(page)).toBeNull();
+
+  // Unsaved edits that were never restored can be discarded too, and reverting by hand keeps no draft.
+  await slideInput(page).fill("34");
+  await expect.poll(() => storedDraft(page)).toMatchObject({ slideDuration: "34" });
+  await discardButton(page).click();
+  expect(await storedDraft(page)).toBeNull();
+  const before = await slideInput(page).inputValue();
+  await slideInput(page).fill("35");
+  await slideInput(page).fill(before);
+  expect(await storedDraft(page)).toBeNull();
+  await leave(page);
+  await comeBack(page);
+  await expect(slideInput(page)).toHaveValue(before);
+  await expect(restoredNote(page)).toHaveCount(0);
+});
+
+test("warns about a restored draft the saved settings have moved past, and still answers 409", async ({
+  context,
+  page,
+}) => {
+  const { userProfileId } = await signInCoHost(context);
+  const token = await seedWriteToken(userProfileId);
+  const negroni = await seedCocktail("Negroni");
+  await open(page);
+  const conflict = page.getByRole("alert").filter({ hasText: "409 CONFLICT" });
+
+  await slideInput(page).fill("22");
+  const started = await storedDraft(page);
+  await leave(page);
+  await changeElsewhere(context, token, 40, [negroni]);
+  await comeBack(page);
+  await expect(slideInput(page)).toHaveValue("22");
+  await expect(staleNote(page)).toBeVisible();
+  // Restoring alone rewrites neither the time of the last edit nor the version it began from.
+  expect(await storedDraft(page)).toEqual(started);
+  // A second visit still remembers where the draft began.
+  await page.reload();
+  await expect(staleNote(page)).toBeVisible();
+  await assertLayout(page);
+  await saveButton(page).click();
+  await expect(conflict).toBeVisible();
+  expect(await storedSettings()).toMatchObject({ slide: 40 });
+  await conflict.getByRole("button", { name: "Reload Latest Settings" }).click();
+  await expect(conflict).toHaveCount(0);
+  await expect(slideInput(page)).toHaveValue("40");
+  await expect(restoredNote(page)).toHaveCount(0);
+  expect(await storedDraft(page)).toBeNull();
+
+  await slideInput(page).fill("23");
+  await leave(page);
+  await changeElsewhere(context, token, 50);
+  await comeBack(page);
+  await saveButton(page).click();
+  await conflict.getByRole("button", { name: "Overwrite with My Changes" }).click();
+  await expect(saved(page)).toBeVisible();
+  await expect(restoredNote(page)).toHaveCount(0);
+  expect(await storedDraft(page)).toBeNull();
+  expect(await storedSettings()).toMatchObject({ slide: 23 });
+});
+
+test("restores the draft after signing in again, and sign-out removes it", async ({ context, page }) => {
+  await signInCoHost(context);
+  await open(page);
+  await slideInput(page).fill("33");
+  await query("UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 minute'");
+  await saveButton(page).click();
+  await expect(page.getByText("Unsaved edits are kept as a draft in this tab.")).toBeVisible();
+
+  await signInCoHost(context);
+  await page.goto(PATH);
+  await expect(slideInput(page)).toHaveValue("33");
+  await expect(restoredNote(page)).toBeVisible();
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.waitForURL("**/gate");
+  expect(await storedDraft(page)).toBeNull();
 });
