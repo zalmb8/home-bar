@@ -1,7 +1,7 @@
 name: CD Smoke Verification
 
-# Railway deploys (after CI passes, with "Wait for CI"); GitHub only checks the result. No
-# deploy-capable token is stored here.
+# Railway auto-deploys staging after CI passes (with "Wait for CI"); production is promoted
+# manually in Railway. GitHub only checks the result. No deploy-capable token is stored here.
 on:
   deployment_status:
   workflow_dispatch:
