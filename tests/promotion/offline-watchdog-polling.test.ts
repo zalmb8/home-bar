@@ -25,7 +25,23 @@ async function flush(): Promise<void> {
 /** Minimal IndexedDB: one database, out-of-line keys, async callbacks. */
 function fakeIndexedDB() {
   const stores = new Map<string, Map<string, unknown>>();
+  let failingClears = 0;
+  let clearCalls = 0;
+  const deleted: string[] = [];
+  let deleteOutcome: "success" | "error" | "blocked" = "success";
   const factory = {
+    deleteDatabase(name: string) {
+      const request: Record<string, unknown> = {};
+      deleted.push(name);
+      queueMicrotask(() => {
+        if (deleteOutcome === "success") {
+          stores.clear();
+          (request.onsuccess as () => void)();
+        } else if (deleteOutcome === "error") (request.onerror as () => void)();
+        else (request.onblocked as () => void)();
+      });
+      return request;
+    },
     open() {
       const request: Record<string, unknown> = {};
       const db = {
@@ -42,7 +58,13 @@ function fakeIndexedDB() {
           tx.objectStore = () => ({
             get: (key: string) => done(structuredClone(data.get(key))),
             put: (value: unknown, key: string) => done(void data.set(key, structuredClone(value))),
-            clear: () => done(data.clear()),
+            clear: () => {
+              clearCalls += 1;
+              if (failingClears === 0) return done(data.clear());
+              failingClears -= 1;
+              queueMicrotask(() => (tx.onerror as () => void)());
+              return { result: undefined };
+            },
           });
           return tx;
         },
@@ -59,6 +81,10 @@ function fakeIndexedDB() {
     factory: factory as unknown as IDBFactory,
     record: () => stores.get("runtime")?.get("state") as PersistedPromoCacheRecord | undefined,
     keys: () => [...(stores.get("runtime")?.keys() ?? [])],
+    failClears: (count: number) => (failingClears = count),
+    setDeleteOutcome: (outcome: typeof deleteOutcome) => (deleteOutcome = outcome),
+    clearCalls: () => clearCalls,
+    deleted,
   };
 }
 
@@ -535,8 +561,10 @@ describe("T14 12-hour offline wipe", () => {
     await h.start();
     await h.time.advance(OFFLINE_CUTOFF_MS - 1_000);
     expect(h.status()).toBe("DegradedOfflineQrExpired");
+    // No poll falls in this last second, so only the 5s watchdog can trigger the wipe.
+    const polls = h.deckCalls.length;
     await h.time.advance(1_000);
-    await h.controller.evaluateNow();
+    expect(h.deckCalls).toHaveLength(polls);
     await expectWiped(h);
 
     const before = h.deckCalls.length;
@@ -569,6 +597,111 @@ describe("T14 12-hour offline wipe", () => {
     h.reply(() => ok());
     await h.checkIn();
     expect(h.status()).toBe("ActiveOnline");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Failed wipes and cold-boot media
+// ---------------------------------------------------------------------------
+
+describe("failed IndexedDB clear during a wipe", () => {
+  async function paired() {
+    const h = harness();
+    h.reply(() => ok());
+    await h.start();
+    return h;
+  }
+
+  it("retries the clear once and keeps the database when the retry works", async () => {
+    const h = await paired();
+    h.idb.failClears(1);
+    await h.store.wipeDisplayCache();
+    expect(h.idb.clearCalls()).toBe(2);
+    expect(h.idb.record()).toBeUndefined();
+    expect(h.idb.deleted).toEqual([]);
+  });
+
+  it("deletes the database when the retry also fails", async () => {
+    const h = await paired();
+    h.idb.failClears(2);
+    await h.store.wipeDisplayCache();
+    expect(h.idb.deleted).toEqual(["homebar_promo_cache"]);
+    expect(h.idb.record()).toBeUndefined();
+    await expect(h.store.loadState()).resolves.toBeNull();
+  });
+
+  it.each(["error", "blocked"] as const)("still finishes the wipe when the delete reports %s", async (outcome) => {
+    const h = await paired();
+    h.controller.stop();
+    h.idb.failClears(2);
+    h.idb.setDeleteOutcome(outcome);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const wiped = h.store.wipeDisplayCache();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(wiped).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(h.cache.has(PROMO_MEDIA_CACHE_NAME)).toBe(false);
+    expect(warn.mock.calls.map((args: unknown[]) => args[0])).toContain("[promotion] Could not delete the display state database");
+  });
+});
+
+describe("cold-boot media", () => {
+  const hero = (id: string) => `/api/v1/media/cocktails/${id}/display`;
+
+  /** A second boot over the storage a paired, then stopped, display left behind. */
+  async function rebooted(payload = deck({ heroes: 100 })) {
+    const first = harness();
+    first.reply(() => ok(payload));
+    await first.start();
+    first.controller.stop();
+    return harness({ idb: first.idb, cache: first.cache, time: first.time });
+  }
+
+  it("wipes orphaned media on an offline boot with no cached deck", async () => {
+    const h = harness();
+    const media = await h.cache.storage.open(PROMO_MEDIA_CACHE_NAME);
+    await media.put(hero("orphan"), webp());
+    await h.start();
+    expect(h.status()).toBe("OfflineCutoffWiped");
+    expect(h.cache.paths(PROMO_MEDIA_CACHE_NAME)).toEqual([]);
+  });
+
+  it("protects the cached deck's media from eviction before any check-in succeeds", async () => {
+    const h = await rebooted();
+    await h.start();
+    expect(await h.store.getCachedMediaBlob(hero("extra"))).not.toBeNull();
+    const paths = h.cache.paths(PROMO_MEDIA_CACHE_NAME);
+    expect(paths).not.toContain(hero("extra"));
+    expect(paths).toContain(hero("p0"));
+  });
+
+  it("prefetches missing media on the first 304 only", async () => {
+    const h = await rebooted(deck({ heroes: 3 }));
+    const media = await h.cache.storage.open(PROMO_MEDIA_CACHE_NAME);
+    await media.delete(hero("p1"));
+    h.reply(notModified);
+    await h.start();
+    expect(h.header(0)).toBe('"deck-a"');
+    expect(h.mediaCalls).toEqual([hero("p1")]);
+    expect(h.cache.paths(PROMO_MEDIA_CACHE_NAME)).toContain(hero("p1"));
+
+    await media.delete(hero("p2"));
+    h.reply(notModified);
+    await h.checkIn();
+    expect(h.mediaCalls).toEqual([hero("p1")]);
+  });
+
+  it("unpairs when the 304 prefetch hits a revoked session", async () => {
+    const h = await rebooted(deck({ heroes: 3 }));
+    await (await h.cache.storage.open(PROMO_MEDIA_CACHE_NAME)).delete(hero("p1"));
+    h.setMediaReply(() => failure(401, "DISPLAY_SESSION_REVOKED"));
+    h.reply(notModified);
+    await h.start();
+    expect(h.status()).toBe("Unpaired");
+    expect(h.onUnpaired).toHaveBeenCalledWith("DISPLAY_SESSION_REVOKED");
   });
 });
 

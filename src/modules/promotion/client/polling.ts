@@ -155,6 +155,8 @@ export function createPromotionPollingController(options: PromotionPollingOption
   let etag: string | null = null;
   let anchor = emptyAnchor();
   let backoffStep = 0;
+  /** Whether this run has started a media sync; until then a 304 has to. */
+  let mediaSynced = false;
   let pollTimer: unknown = null;
   let watchdogTimer: unknown = null;
   let inFlight: Promise<void> | null = null;
@@ -317,6 +319,16 @@ export function createPromotionPollingController(options: PromotionPollingOption
     schedulePoll(Math.max(jittered, retryAfterMs));
   }
 
+  function syncMedia(current: PromotionDeckPayload, run: number): void {
+    mediaSynced = true;
+    void store.syncMediaCacheForDeck(current, {
+      signal: runAbort.signal,
+      onAuthWipeRequired: (code) => {
+        if (run === runId) void handleExternalStatusCode(401, code);
+      },
+    });
+  }
+
   async function performCheckIn(run: number): Promise<void> {
     const abort = new AbortController();
     requestAbort = abort;
@@ -352,12 +364,7 @@ export function createPromotionPollingController(options: PromotionPollingOption
         emitState();
         notify(() => options.onDeckUpdated?.(next));
         if (run !== runId) return;
-        void store.syncMediaCacheForDeck(next, {
-          signal: runAbort.signal,
-          onAuthWipeRequired: (code) => {
-            if (run === runId) void handleExternalStatusCode(401, code);
-          },
-        });
+        syncMedia(next, run);
         return;
       }
       case "notModified": {
@@ -366,6 +373,8 @@ export function createPromotionPollingController(options: PromotionPollingOption
         const previous = anchor.qrTokenRemainingAtCheckInMs ?? 0;
         anchorNow(Math.floor(Math.max(0, previous - elapsedSinceCheckIn(anchor, clock))));
         completeCheckIn();
+        // A listener may have stopped the run during completeCheckIn().
+        if (run === runId && !mediaSynced) syncMedia(deck, run);
         return;
       }
       case "unpair":
@@ -401,6 +410,7 @@ export function createPromotionPollingController(options: PromotionPollingOption
     status = "Unpaired";
     booting = true;
     backoffStep = 0;
+    mediaSynced = false;
     clearDeck();
 
     const persisted = await store.loadState();
@@ -414,8 +424,12 @@ export function createPromotionPollingController(options: PromotionPollingOption
       deck = cached;
       etag = persisted.etag;
       anchor = boot.anchor;
+      store.protectDeckMedia(cached);
       setStatus(boot.bootStatus);
       notify(() => options.onDeckUpdated?.(cached));
+    } else {
+      // No deck record: any media still cached is orphaned.
+      await store.wipeMediaCache();
     }
     if (run !== runId) return;
     scheduleWatchdog();
