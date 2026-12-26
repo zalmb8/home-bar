@@ -95,10 +95,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -115,7 +115,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report static
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: ci-timing-static
@@ -127,10 +127,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -142,7 +142,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report unit
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: ci-timing-unit
@@ -158,10 +158,10 @@ jobs:
       TEST_DATABASE_URL: postgresql://homebar:homebar@127.0.0.1:5433/homebar_test
       SKIP_STARTUP_CHECKS: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -190,7 +190,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report integration
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: ci-timing-integration
@@ -207,10 +207,10 @@ jobs:
       COHOST_ALLOWLIST: cohost@example.com
       E2E_WORKERS: "2"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -222,7 +222,7 @@ jobs:
         run: echo "version=$(node -p 'require("./node_modules/@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright browsers
         id: browsers
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
@@ -240,7 +240,7 @@ jobs:
         run: docker compose logs --no-color postgres_test
       - name: Upload Playwright output
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-e2e
           path: |
@@ -254,7 +254,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: ci-timing-e2e
@@ -271,10 +271,10 @@ jobs:
       COHOST_ALLOWLIST: cohost@example.com
       E2E_WORKERS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -286,7 +286,7 @@ jobs:
         run: echo "version=$(node -p 'require("./node_modules/@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright browsers
         id: browsers
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
@@ -304,7 +304,7 @@ jobs:
         run: docker compose logs --no-color postgres_test
       - name: Upload Playwright output
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-e2e-soak
           path: |
@@ -318,7 +318,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report e2e-soak
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: ci-timing-e2e-soak
@@ -331,19 +331,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       # The build is a `uses` step, so it is timed from the steps around it rather than by `run`.
       - name: Start build timer
         run: echo "BUILD_STARTED=$(date +%s%3N)" >> "$GITHUB_ENV"
       - name: Build production image
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           load: true
@@ -389,6 +389,77 @@ jobs:
                 process.exit(1);
               });
           '
+
+          # The image boots against PostgreSQL 18: migrate.js applies the schema, then server.js, with its
+          # startup checks on, must report healthy.
+          net="home-bar-boot-$$"
+          db="$net-pg"
+          app="$net-app"
+          database_url=postgresql://homebar:homebar@pg:5432/homebar_ci
+          cleanup() {
+            docker rm --force --volumes "$app" "$db" > /dev/null 2>&1 || true
+            docker network rm "$net" > /dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker network create "$net" > /dev/null
+          docker run --detach --name "$db" --network "$net" --network-alias pg \
+            --env POSTGRES_USER=homebar --env POSTGRES_PASSWORD=homebar --env POSTGRES_DB=homebar_ci \
+            postgres:18-alpine > /dev/null
+          # Over TCP: the temporary server that initializes the database listens only on its socket.
+          ready=
+          for _ in $(seq 60); do
+            if docker exec "$db" pg_isready --host 127.0.0.1 --username homebar --dbname homebar_ci; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$ready" ]; then
+            docker logs "$db"
+            exit 1
+          fi
+
+          docker run --rm --network "$net" --env DATABASE_URL="$database_url" \
+            "$image" node /app/dist/scripts/migrate.js || { docker logs "$db"; exit 1; }
+
+          # Every value is a synthetic CI dummy.
+          docker run --detach --name "$app" --network "$net" \
+            --env DATABASE_URL="$database_url" \
+            --env APP_ORIGIN=https://bar.example.test \
+            --env APP_SIGNING_SECRET=0000000000000000000000000000000000000000000000000000000000000001 \
+            --env GOOGLE_CLIENT_ID=ci-client \
+            --env GOOGLE_CLIENT_SECRET=ci-secret \
+            --env TRUSTED_PROXY_IP_HEADER=x-real-ip \
+            --env MEDIA_STORE_MODE=local \
+            --env ALLOW_LOCAL_MEDIA_IN_PROD=true \
+            --env LOCAL_MEDIA_DIR=/tmp/media \
+            "$image" > /dev/null
+
+          status=
+          for _ in $(seq 60); do
+            status=$(docker exec "$app" curl --silent --max-time 5 --output /tmp/health.json \
+              --write-out '%{http_code}' http://127.0.0.1:3000/api/health) || true
+            if [ "$status" = 200 ]; then break; fi
+            if [ "$(docker inspect --format '{{.State.Running}}' "$app")" != true ]; then break; fi
+            sleep 1
+          done
+          if [ "$status" != 200 ]; then
+            echo "health check failed with status ${status:-none}"
+            docker exec "$app" cat /tmp/health.json || true
+            docker logs "$app"
+            exit 1
+          fi
+
+          if ! docker exec "$app" node -e '
+            const body = JSON.parse(require("node:fs").readFileSync("/tmp/health.json", "utf8"));
+            console.log(JSON.stringify(body));
+            const { status, checks } = body;
+            if (status !== "ok" || checks.postgres !== "ok" || checks.libheif !== "ok") process.exit(1);
+          '; then
+            docker logs "$app"
+            exit 1
+          fi
           VERIFY
           node -e "$CI_TIMING_JS" -- run docker:verify bash "$RUNNER_TEMP/verify-image.sh"
       - name: Record job timing
@@ -396,7 +467,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report docker
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: ci-timing-docker
@@ -411,10 +482,10 @@ jobs:
     timeout-minutes: 5
     # Informational only: it never fails on an upstream failure, so the failing job stays obvious.
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: true
         with:
           pattern: ci-timing-*
