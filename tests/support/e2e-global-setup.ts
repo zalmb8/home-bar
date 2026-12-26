@@ -8,8 +8,10 @@ import type { FullConfig } from "@playwright/test";
 
 import { ensureBuild } from "../../scripts/e2e-build.mjs";
 import { admin, assertDatabaseName, provisionCanonicalSchema, urlForDatabase } from "../foundation/helpers/pg-fixtures";
+import { assertServerUsesDatabase } from "./e2e-external-server";
 import { forwardSigterm, runState } from "./e2e-run-state";
-import { EXTERNAL_SERVER, LOCAL_PORT, portIsTaken } from "./server";
+import { sweepStaleLeftovers } from "./e2e-stale-cleanup";
+import { EXTERNAL_SERVER, LOCAL_PORT, ORIGIN, portIsTaken } from "./server";
 import { serverEnv } from "./server-env";
 import { disposableDatabaseUrl } from "./sessions";
 
@@ -30,21 +32,35 @@ async function run(config: FullConfig): Promise<void> {
     if (config.workers > 1) {
       throw new Error(`E2E_BASE_URL allows one worker, not ${config.workers}: they would share one server and database`);
     }
+    // Before the probe, so that a SIGTERM still lets it remove its rows.
+    forwardSigterm();
+    const databaseUrl = disposableDatabaseUrl();
+    await sweepStaleLeftovers(databaseUrl);
+    if (runState.tearingDown) return;
+    await assertServerUsesDatabase(ORIGIN, databaseUrl);
     return;
   }
   if (Number(LOCAL_PORT) + config.workers - 1 > 65_535) {
-    throw new Error(`E2E_PORT ${LOCAL_PORT} leaves no room for the ports of ${config.workers} workers`);
+    throw new Error(
+      `E2E_PORT ${LOCAL_PORT} leaves no room for the ports of ${config.workers} workers: lower it, ` +
+        "or set E2E_BASE_URL to test a server that is already running",
+    );
   }
   // Before the build, so that a taken port fails the run at once and only once.
   for (let port = Number(LOCAL_PORT); port < Number(LOCAL_PORT) + config.workers; port++) {
     if (await portIsTaken(port)) {
-      throw new Error(`port ${port} is already in use; stop what is on it or set another E2E_PORT`);
+      throw new Error(
+        `port ${port} is already in use; stop what is on it, set another E2E_PORT, ` +
+          "or set E2E_BASE_URL to test the server already running there",
+      );
     }
   }
   if (runState.tearingDown) return;
   // The same guard the seeding helpers apply: only next to a disposable database are any created.
   const databaseUrl = disposableDatabaseUrl();
   forwardSigterm();
+  await sweepStaleLeftovers(databaseUrl);
+  if (runState.tearingDown) return;
   ensureBuild({ ...process.env, ...serverEnv(databaseUrl) });
   await prepare(config.workers);
 }
