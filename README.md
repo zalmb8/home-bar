@@ -239,17 +239,17 @@ Railway builds `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or oth
 
    | Setting | `staging` | `production` |
    | :--- | :--- | :--- |
-   | Auto-deploy | **On**, watching `main` | **Off**: after verifying `staging`, promote with **Deploy** / **Redeploy** in the Railway UI |
+   | Auto-deploy | **On**, watching `main` | **Off**: promote with the Command Palette (`Cmd+K`) → **Deploy Latest Commit**, after confirming that the head of `main` has green CI and is the commit verified on `staging`. **Redeploy** re-runs the selected deployment's existing code. |
    | Wait for CI | **On** | Not applicable (manual promotion) |
    | App Sleeping | **On** | **Off** (always awake) |
 
-   Each environment needs its own PostgreSQL database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens; never share a database or bucket between them. Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
-4. **Service settings:** set these directly in each environment's service settings (the repository has no Railway config file):
+   Each environment needs its own PostgreSQL database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens (each R2 API token scoped to that environment's bucket only); never share a database or bucket between them. Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
+4. **Service settings and variables:** set these directly on each environment's service (the last two are service variables; the repository has no Railway config file):
 
    | Setting | Value |
    | :--- | :--- |
    | Builder | `DOCKERFILE` (`Dockerfile`) |
-   | Pre-deploy command | `node dist/scripts/migrate.js`: runs SQL migrations before traffic shifts. Required, because `/api/health` only checks `SELECT 1` and would not catch a missing migration. |
+   | Pre-deploy command | `node dist/scripts/migrate.js`: runs SQL migrations before traffic shifts. Required, because `/api/health`'s database check is only `SELECT 1` and would not catch a missing migration. |
    | Healthcheck path | `/api/health` (timeout `60s`) |
    | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15`: the graceful shutdown drain window, which must exceed the ~9s shutdown sequence in [`src/instrumentation.ts`](src/instrumentation.ts) |
    | `TRUSTED_PROXY_IP_HEADER` | `x-real-ip`: Railway's public edge overwrites `X-Real-IP` with the true client IP, whereas `X-Forwarded-For` ends with a Railway edge proxy IP |
