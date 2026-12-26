@@ -1459,6 +1459,37 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
       await expect(page).toHaveURL(`${ORIGIN}/`);
     });
 
+    test("not the entry that Back returns to after a tap it cancelled", async ({ page }) => {
+      const elsewhere = "https://accounts.example.test/";
+      await page.route(elsewhere, (route) => route.fulfill({ contentType: "text/html", body: "<p>Sign in</p>" }));
+      await page.goto(elsewhere);
+      await page.goto(detail(), { waitUntil: "networkidle" });
+      await back(page).click();
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+      await expect(cards(page)).toHaveCount(14);
+
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route(
+        (url) => url.pathname === detail(),
+        async (route) => {
+          await held;
+          await route.continue().catch(() => {});
+        },
+      );
+      const sent = page.waitForRequest((request) => new URL(request.url()).pathname === detail());
+      await link(page, "House 03").click();
+      await sent;
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+      await page.goBack();
+      // Back before the drink page arrived: this is the first entry again.
+      await expect(page).toHaveURL(`${ORIGIN}${detail()}`);
+      release();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("House 03");
+      await back(page).click();
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+    });
+
     test("not a return from another site at the history limit", async ({ page }) => {
       const elsewhere = "https://accounts.example.test/";
       await page.route(elsewhere, (route) => route.fulfill({ contentType: "text/html", body: "<p>Sign in</p>" }));
@@ -1491,7 +1522,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
     );
     const back = page.getByRole("link", { name: "← Makeable Cocktails" });
     await back.click();
-    await page.waitForTimeout(200);
+    await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);
     await back.click({ noWaitAfter: true });
     await page.waitForTimeout(2500);
     await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);

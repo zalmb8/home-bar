@@ -15,14 +15,21 @@ const historyEntries = () => (window as { navigation?: HistoryEntries }).navigat
 /** The detail path of the card just tapped. It survives a client-side navigation and nothing else. */
 let tapped: string | null = null;
 
+// Back or Forward before the page arrived cancels the tap, and may show an older entry of that page.
+const forgetTap = () => {
+  tapped = null;
+};
+
 export function markCardTap(path: string) {
   tapped = path;
+  window.addEventListener("popstate", forgetTap, { once: true });
 }
 
 /** Called when a detail page mounts, to tie a card tap to the history entry it opened. */
 export function recordArrival(path: string) {
   const fromCard = tapped === path;
-  tapped = null;
+  forgetTap();
+  window.removeEventListener("popstate", forgetTap);
   if (!fromCard) return;
   try {
     // Next's own state is kept. Should it drop the mark later, the back link goes to "/".

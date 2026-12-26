@@ -4,7 +4,7 @@ import type * as Origin from "@/components/catalog/catalog-origin";
 
 const PATH = "/cocktails/a";
 let origin: typeof Origin;
-let page: { history: { state: unknown; replaceState: (state: unknown) => void }; navigation?: unknown };
+let page: EventTarget & { history: { state: unknown; replaceState: (state: unknown) => void }; navigation?: unknown };
 
 /** `urls` is the same-origin run of history entries, the last one current. */
 const entries = (...urls: (string | null)[]) => ({
@@ -14,14 +14,14 @@ const entries = (...urls: (string | null)[]) => ({
 
 beforeEach(async () => {
   vi.resetModules();
-  page = {
+  page = Object.assign(new EventTarget(), {
     history: {
-      state: { __NA: true },
-      replaceState(state) {
+      state: { __NA: true } as unknown,
+      replaceState(state: unknown) {
         this.state = state;
       },
     },
-  };
+  });
   vi.stubGlobal("window", page);
   origin = await import("@/components/catalog/catalog-origin");
 });
@@ -75,6 +75,13 @@ describe("without the Navigation API", () => {
   it("drops a tap that opened another page", () => {
     origin.markCardTap(PATH);
     origin.recordArrival("/cocktails/b");
+    origin.recordArrival(PATH);
+    expect(origin.previousEntryIsCatalog()).toBe(false);
+  });
+
+  it("forgets a tap that Back or Forward cancelled", () => {
+    origin.markCardTap(PATH);
+    page.dispatchEvent(new Event("popstate"));
     origin.recordArrival(PATH);
     expect(origin.previousEntryIsCatalog()).toBe(false);
   });
