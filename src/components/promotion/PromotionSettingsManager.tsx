@@ -601,10 +601,14 @@ function Overrides({
   const [search, setSearch] = useState("");
   const needle = search.trim().toLocaleLowerCase();
   const shown = catalog?.filter((item) => item.name.toLocaleLowerCase().includes(needle));
+  const heading = useRef<HTMLHeadingElement>(null);
+  // Excluded ids with no row below. Without a catalog, only a failed save can say which those are.
+  const catalogIds = catalog && new Set(catalog.map((item) => item.id));
+  const missing = draft.excluded.filter((id) => (catalogIds ? !catalogIds.has(id) : Boolean(fieldErrors[cocktailKey(id)])));
 
   return (
     <section aria-labelledby="overrides-heading" className={cardClass}>
-      <h2 id="overrides-heading" className="text-lg font-semibold">
+      <h2 id="overrides-heading" ref={heading} tabIndex={-1} className="text-lg font-semibold">
         Cocktail Overrides
       </h2>
       {catalogError && (
@@ -616,6 +620,38 @@ function Overrides({
         </div>
       )}
       {!catalog && !catalogError && <p role="status">Loading cocktails…</p>}
+      {/* Outside the search, which must not hide what blocks a save. */}
+      {missing.length > 0 && (
+        <div className={`${panel} border-amber-500`}>
+          <p className="text-sm text-amber-300">
+            No longer in the cocktail list, but still excluded. It may have been deleted.
+          </p>
+          <ul aria-label="Missing excluded cocktails" className="divide-y divide-neutral-800">
+            {missing.map((id) => {
+              const error = fieldErrors[cocktailKey(id)];
+              return (
+                <li key={id} data-testid="missing-excluded-row" className="space-y-2 py-2">
+                  <div className="flex items-center gap-3">
+                    <p className="min-w-0 flex-1 font-medium wrap-anywhere">{nameOf(id, catalog)}</p>
+                    <button
+                      type="button"
+                      className={buttonSecondary}
+                      onClick={() => {
+                        // This button goes away with its row.
+                        heading.current?.focus();
+                        onChange((current) => setOverride(current, id, "default"));
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  {error && <p className={errorClass}>{error}</p>}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
       {shown && (
         <>
           <label className="block space-y-1 text-sm">
