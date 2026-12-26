@@ -24,6 +24,10 @@ function connect(): Connection {
   const pool = new pg.Pool({
     connectionString: env.DATABASE_URL,
     max: 10,
+    // #141: probes let the OS notice a silently dropped network path, which frees the slot of a
+    // connection that would otherwise wait on a dead socket.
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 3_000,
     statement_timeout: env.DB_STATEMENT_TIMEOUT_MS,
