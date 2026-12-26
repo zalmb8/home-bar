@@ -55,7 +55,7 @@
     "eslint": "^9.39.5",
     "eslint-config-next": "^15.5.31",
     "jsqr": "^1.4.0",
-    "node-addon-api": "~8.7.0",
+    "node-addon-api": "~8.9.2",
     "node-gyp": "^12.4.0",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.16",
