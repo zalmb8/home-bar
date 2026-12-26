@@ -2,6 +2,13 @@ name: Dependabot auto-merge
 
 # Enables GitHub's squash auto-merge on minor and patch Dependabot PRs. Major bumps wait for review.
 # pull_request_target runs with repository secrets, so this workflow must never check out or run PR code.
+#
+# Repository prerequisites:
+# - GitHub blocks pull_request_target by default in public repositories. Add an active Actions event policy
+#   (Settings -> Actions -> Policies) that allows pull_request_target for
+#   .github/workflows/dependabot-auto-merge.yml only, so every other workflow stays blocked.
+# - The GitHub App needs Contents, Pull requests and Workflows (read and write). Workflows is required
+#   because Dependabot's github-actions PRs edit files in .github/workflows/.
 on:
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review]
@@ -52,19 +59,21 @@ jobs:
         if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ vars.DEPENDABOT_AUTO_MERGE_APP_ID }}
+          client-id: ${{ vars.DEPENDABOT_AUTO_MERGE_APP_ID }}
           private-key: ${{ secrets.DEPENDABOT_AUTO_MERGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-pull-requests: write
+          permission-workflows: write
 
       - name: Enable auto-merge
         if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
         run: |
-          gh pr merge --auto --squash "$PR_URL"
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
           echo "Auto-merge enabled for a $UPDATE_TYPE update." >> "$GITHUB_STEP_SUMMARY"

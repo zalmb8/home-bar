@@ -3,13 +3,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// The repo has no YAML parser, so drop comments and read the block-style layout by indentation.
+// The repo has no YAML parser, so drop comment lines and read the block-style layout by indentation.
 const workflow = readFileSync(
   resolve(import.meta.dirname, "../../.github/workflows/dependabot-auto-merge.yml"),
   "utf8",
 )
-  .replace(/^[ \t]*(#.*)?\n/gm, "")
-  .replace(/[ \t]+#.*$/gm, "");
+  .replace(/^[ \t]*(#.*)?\n/gm, "");
 
 const steps = workflow.split(/^(?= {6}- )/m).slice(1);
 
@@ -47,25 +46,27 @@ describe("Dependabot auto-merge workflow", () => {
   });
 
   it("guards the job on Dependabot as both actor and PR author", () => {
-    expect(workflow).toContain(
-      "if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'\n",
+    expect(workflow).toMatch(
+      /^ {4}if: github\.actor == 'dependabot\[bot\]' && github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'$/m,
     );
   });
 
   it("enables auto-merge for patch and minor updates only", () => {
     expect(step("create-github-app-token")).toContain(eligible);
     expect(step("gh pr merge")).toContain(eligible);
-    expect(step("gh pr merge")).toContain('gh pr merge --auto --squash "$PR_URL"');
+    expect(step("gh pr merge")).toContain('gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"');
+    expect(step("gh pr merge")).toContain("HEAD_SHA: ${{ github.event.pull_request.head.sha }}");
     expect(workflow).not.toContain("semver-major");
   });
 
   it("merges with the GitHub App token, never the workflow token", () => {
     const mint = step("create-github-app-token");
-    expect(mint).toContain("app-id: ${{ vars.DEPENDABOT_AUTO_MERGE_APP_ID }}");
+    expect(mint).toContain("client-id: ${{ vars.DEPENDABOT_AUTO_MERGE_APP_ID }}");
     expect(mint).toContain("private-key: ${{ secrets.DEPENDABOT_AUTO_MERGE_APP_PRIVATE_KEY }}");
     expect(mint.match(/permission-[\w-]+: \w+/g)).toEqual([
       "permission-contents: write",
       "permission-pull-requests: write",
+      "permission-workflows: write",
     ]);
     expect(step("gh pr merge")).toContain("GH_TOKEN: ${{ steps.app-token.outputs.token }}");
     expect(step("gh pr merge")).not.toMatch(/GITHUB_TOKEN|github\.token/);
