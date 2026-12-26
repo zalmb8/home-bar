@@ -185,6 +185,10 @@ export interface OfflineStore {
   syncMediaCacheForDeck(deck: PromotionDeckPayload, opts?: MediaFetchOptions): Promise<void>;
   getCachedMediaBlob(url: string, opts?: MediaFetchOptions): Promise<Blob | null>;
   wipeDisplayCache(revokeObjectUrls?: () => void): Promise<void>;
+  /** Removes all cached media, for a boot that finds media but no deck record. */
+  wipeMediaCache(): Promise<void>;
+  /** Marks a deck restored from storage as in use, so the ceiling never evicts its media. */
+  protectDeckMedia(deck: PromotionDeckPayload): void;
 }
 
 export interface OfflineStoreDeps {
@@ -313,6 +317,46 @@ function idbRun<T>(
       fail(error);
     }
   });
+}
+
+/** Last resort when the state store cannot be cleared. */
+function idbDelete(factory: IDBFactory): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("IndexedDB delete timed out")), IDB_TIMEOUT_MS);
+    const fail = (error: unknown) => {
+      clearTimeout(timer);
+      reject(error);
+    };
+    try {
+      const request = factory.deleteDatabase(PROMO_DB_NAME);
+      request.onsuccess = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      request.onerror = () => fail(request.error);
+      // The delete stays queued and may still succeed once the other connection closes,
+      // so keep waiting until the timeout.
+      request.onblocked = () => console.warn("[promotion] Display state database delete is blocked");
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
+async function clearState(factory: IDBFactory): Promise<void> {
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      await idbRun(factory, "readwrite", (store) => store.clear());
+      return;
+    } catch (error) {
+      console.warn("[promotion] Could not clear the display state store", error);
+    }
+  }
+  try {
+    await idbDelete(factory);
+  } catch (error) {
+    console.warn("[promotion] Could not delete the display state database", error);
+  }
 }
 
 export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
@@ -486,21 +530,20 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
     await Promise.all([
       stateQueue(async () => {
         const factory = idb();
-        if (!factory) return;
-        try {
-          await idbRun(factory, "readwrite", (store) => store.clear());
-        } catch (error) {
-          console.warn("[promotion] Could not clear the display state store", error);
-        }
+        if (factory) await clearState(factory);
       }),
-      mediaQueue(async () => {
-        try {
-          await cacheStorage()?.delete(PROMO_MEDIA_CACHE_NAME);
-        } catch (error) {
-          console.warn("[promotion] Could not delete the display media cache", error);
-        }
-      }).catch((error) => console.warn("[promotion] Timed out deleting the display media cache", error)),
+      wipeMediaCache(),
     ]);
+  }
+
+  function wipeMediaCache(): Promise<void> {
+    return mediaQueue(async () => {
+      try {
+        await cacheStorage()?.delete(PROMO_MEDIA_CACHE_NAME);
+      } catch (error) {
+        console.warn("[promotion] Could not delete the display media cache", error);
+      }
+    }).catch((error) => console.warn("[promotion] Timed out deleting the display media cache", error));
   }
 
   return {
@@ -537,6 +580,10 @@ export function createOfflineStore(deps: OfflineStoreDeps = {}): OfflineStore {
     syncMediaCacheForDeck,
     getCachedMediaBlob,
     wipeDisplayCache,
+    wipeMediaCache,
+    protectDeckMedia: (deck) => {
+      allowedPaths = new Set(deckMediaUrls(deck).map(mediaPath));
+    },
   };
 }
 
