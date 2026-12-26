@@ -10,7 +10,7 @@
 export function assertTestDatabaseUrl(url, name) {
   const parsed = url && URL.canParse(url) ? new URL(url) : undefined;
   // Other schemes can take the database from somewhere else than the path (socket: reads ?db=).
-  if (!["postgres:", "postgresql:"].includes(parsed?.protocol) || !parsed.pathname.endsWith("_test")) {
+  if (!["postgres:", "postgresql:"].includes(parsed?.protocol) || !/^\/[\w-]*_test$/.test(parsed.pathname)) {
     throw new Error(`${name} must name a disposable database ending in _test`);
   }
   return url;

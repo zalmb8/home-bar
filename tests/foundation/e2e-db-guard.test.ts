@@ -37,6 +37,8 @@ describe("assertTestDatabaseUrl", () => {
     ["a trailing slash", `${SAFE}/`],
     // node-postgres takes the database from ?db= here, whatever the path says.
     ["a socket URL", "socket:/var/run/pg_test?db=homebar_prod"],
+    ["a path with no leading slash", "postgresql:_test"],
+    ["a name cut short by %00", `${UNSAFE}%00application_name%00x_test`],
   ])("refuses %s", (_case, url) => {
     expect(() => assertTestDatabaseUrl(url, "TEST_DATABASE_URL")).toThrow(REFUSED);
   });
@@ -61,7 +63,23 @@ describe("testDatabaseUrl", () => {
   });
 });
 
-describe("scripts/e2e-webserver.mjs", () => {
+describe("playwright.config.ts", () => {
+  it("refuses an unsafe TEST_DATABASE_URL at import time", async () => {
+    vi.resetModules();
+    vi.stubEnv("TEST_DATABASE_URL", UNSAFE);
+    vi.stubEnv("APP_SIGNING_SECRET", "dummy");
+    vi.stubEnv("COHOST_ALLOWLIST", "cohost@example.test");
+    vi.stubEnv("E2E_BASE_URL", "");
+    try {
+      await expect(import("../../playwright.config")).rejects.toThrow(REFUSED);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+// Longer than the child's own 20s timeout, so that a slow runner reports that one.
+describe("scripts/e2e-webserver.mjs", { timeout: 30_000 }, () => {
   let bin: string;
   let calls: string;
 
