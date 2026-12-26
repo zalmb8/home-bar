@@ -116,7 +116,9 @@ function runGh(args) {
   return execFileSync("gh", args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 60_000,
+    // Three calls and two waits stay inside Orca's 60s precheck limit.
+    timeout: 15_000,
+    killSignal: "SIGKILL",
     maxBuffer: 16 * 1024 * 1024,
   });
 }
@@ -124,12 +126,21 @@ function runGh(args) {
 async function fetchPrs(repo, gh, sleep) {
   const args = ["pr", "list", "--author", "app/dependabot", "--state", "open", "--limit", "100", "--json", PR_FIELDS];
   if (repo) args.push("--repo", repo);
-  for (let attempt = 0; ; attempt += 1) {
+  const list = () => {
     const prs = JSON.parse(gh(args));
     if (!Array.isArray(prs)) throw new Error("gh did not return a list of pull requests");
-    if (attempt >= MERGEABILITY_RETRIES || !prs.some((pr) => pr.mergeable === "UNKNOWN")) return prs;
+    return prs;
+  };
+  let prs = list();
+  for (let retry = 0; retry < MERGEABILITY_RETRIES && prs.some((pr) => pr.mergeable === "UNKNOWN"); retry += 1) {
     await sleep(MERGEABILITY_DELAY_MS);
+    try {
+      prs = list();
+    } catch {
+      break; // A failed retry must not throw away a good listing.
+    }
   }
+  return prs;
 }
 
 /** Prints the outcome and returns the exit code. */

@@ -192,6 +192,21 @@ describe("main", () => {
     expect(sleep).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the first listing when a mergeability retry fails", async () => {
+    const first = pr({ title: "bump example from 1.0.0 to 2.0.0", mergeable: "UNKNOWN" });
+    const gh = vi
+      .fn<(args: string[]) => string>()
+      .mockReturnValueOnce(JSON.stringify([first]))
+      .mockImplementation(() => {
+        throw new Error("network down");
+      });
+    const { code, log } = run([], gh);
+
+    expect(await code).toBe(0);
+    expect(gh).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ needsTriage: [{ number: 1 }] });
+  });
+
   it("stops asking after two retries", async () => {
     const gh = vi.fn(() => JSON.stringify([pr({ mergeable: "UNKNOWN" })]));
 
