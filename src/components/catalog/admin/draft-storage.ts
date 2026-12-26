@@ -1,5 +1,6 @@
-// Unsaved catalog form fields, kept for one tab across a Co-Host re-sign-in. Only plain form values
-// go in here: never credentials, tokens or File blobs. Every call tolerates blocked storage.
+// Shared sessionStorage draft storage for unsaved form fields in the catalog, review and Promotion Mode
+// admin forms, kept for one tab across a guest or Co-Host sign-in and tab navigation. Only plain form
+// values go in here: never credentials, tokens or File blobs. Every call tolerates blocked storage.
 
 export const DRAFT_PREFIX = "hb_draft:";
 
