@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { closeDb, type DbExecutor } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
+import { DRAIN_TIMEOUT_MS, SHUTDOWN_TIMEOUT_MS } from "@/instrumentation";
 import {
   getMediaBlobStore,
   assertValidMediaKey,
@@ -1436,6 +1437,23 @@ describe("a failing prefix or stuck files do not hold up the rest (#146, #184)",
     }
   });
 
+  it("has the sweeper pick its start with Math.random by default", async () => {
+    const { orphans, deleteBlob, blobStore, getReferencedKeys } = memorySweep(5, async () => {});
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.6);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.useFakeTimers();
+    const stop = startOrphanMediaSweeper({ blobStore, getReferencedKeys });
+    try {
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(deleteBlob.mock.calls.map(([key]) => key)).toEqual([...orphans.slice(3), ...orphans.slice(0, 3)]);
+    } finally {
+      stop();
+      vi.useRealTimers();
+      random.mockRestore();
+      info.mockRestore();
+    }
+  });
+
   it("names the failed file in the log without a user ID or a stray file name", async () => {
     const userId = randomUUID();
     const hash = "0123456789abcdef";
@@ -1471,8 +1489,8 @@ describe("shutdown stops the outbox drain (#146)", () => {
   beforeEach(resetMediaOutboxDrainForTest);
   afterAll(resetMediaOutboxDrainForTest);
 
-  it("fits its waits inside the 9s forced exit after a 5s request drain", () => {
-    expect(5_000 + OUTBOX_SHUTDOWN_WAIT_MS + OUTBOX_SHUTDOWN_SETTLE_MS).toBeLessThan(9_000);
+  it("fits its waits inside the forced exit after the request drain", () => {
+    expect(DRAIN_TIMEOUT_MS + OUTBOX_SHUTDOWN_WAIT_MS + OUTBOX_SHUTDOWN_SETTLE_MS).toBeLessThan(SHUTDOWN_TIMEOUT_MS);
   });
 
   it("waits for the delete in hand and starts no queued rerun or later row", async () => {
@@ -1486,10 +1504,11 @@ describe("shutdown stops the outbox drain (#146)", () => {
       await original(key, opts);
     });
     try {
+      // Both in the first batch, so only the stop keeps the second row from starting.
       await enqueue(first);
+      await enqueue(second);
       triggerOutboxDrain();
       await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
-      await enqueue(second);
       triggerOutboxDrain();
 
       let done = false;

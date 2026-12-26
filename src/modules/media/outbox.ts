@@ -453,7 +453,7 @@ export function startOutboxRetrySweeper(opts?: {
   const intervalMs = opts?.intervalMs ?? RETRY_INTERVAL_MS;
   return startChain(
     "media_outbox_retry_failed",
-    () => drainMediaDeletionOutbox({ blobStore: opts?.blobStore, db: opts?.db }),
+    () => track(drainMediaDeletionOutbox({ blobStore: opts?.blobStore, db: opts?.db })),
     intervalMs,
     intervalMs,
   );

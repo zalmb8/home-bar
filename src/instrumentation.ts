@@ -91,8 +91,8 @@ async function runShutdownHooks(): Promise<void> {
 
 // Docker allows 10s between SIGTERM and SIGKILL. The request drain plus the media outbox's wait and
 // settle (OUTBOX_SHUTDOWN_*) stays under the forced exit.
-const DRAIN_TIMEOUT_MS = 5_000;
-const SHUTDOWN_TIMEOUT_MS = 9_000;
+export const DRAIN_TIMEOUT_MS = 5_000;
+export const SHUTDOWN_TIMEOUT_MS = 9_000;
 
 type SignalListener = (signal: NodeJS.Signals) => void;
 
