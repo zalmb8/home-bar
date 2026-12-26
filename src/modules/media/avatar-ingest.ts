@@ -34,6 +34,8 @@ const TOTAL_TIMEOUT_MS = 5000;
 const STORE_PUT_TIMEOUT_MS = 5000;
 const MAX_BODY_BYTES = 2_097_152;
 const MAX_REDIRECTS = 1;
+/** Each in-flight ingestion may hold MAX_BODY_BYTES while it waits for a sharp slot. */
+export const MAX_CONCURRENT_AVATAR_DOWNLOADS = 4;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_EDGE_PX = 4096;
 const AVATAR_EDGE_PX = 128;
@@ -50,6 +52,8 @@ class AvatarIngestError extends Error {
     this.name = "AvatarIngestError";
   }
 }
+
+let inFlightIngestions = 0;
 
 const blocked = new BlockList();
 // BlockList also applies these IPv4 rules to IPv4-mapped IPv6 (::ffff:0:0/96), dotted or hex.
@@ -174,18 +178,44 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal, discard?: (late: T)
   });
 }
 
-async function resolvePublicAddress(
+async function resolvePublicAddresses(
   hostname: string,
   dnsLookup: NonNullable<AvatarIngestOptions["dnsLookup"]>,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<string[]> {
   const addresses = await abortable(dnsLookup(hostname), signal);
   if (addresses.length === 0) throw new AvatarIngestError("dns_no_addresses");
   // One bad record rejects the whole host, as a defence against DNS rebinding.
   if (addresses.some(({ address }) => isBlockedIpAddress(address))) {
     throw new AvatarIngestError("dns_blocked_address");
   }
-  return addresses[0]!.address;
+  return addresses.map(({ address }) => address);
+}
+
+/**
+ * Tries each validated address in DNS order until one answers, all within `signal`'s budget.
+ * Only a transport failure moves on: any HTTP response, whatever its status, is final.
+ */
+async function requestFirstReachable(
+  pinnedIps: string[],
+  url: URL,
+  transport: HttpsTransport,
+  signal: AbortSignal,
+): ReturnType<HttpsTransport> {
+  let lastError: unknown;
+  for (const pinnedIp of pinnedIps) {
+    signal.throwIfAborted();
+    try {
+      return await abortable(
+        transport(pinnedIp, url.hostname, url, signal),
+        signal,
+        (late) => late.body.on("error", () => {}).destroy(),
+      );
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
 }
 
 async function readCapped(body: Readable, signal: AbortSignal): Promise<Buffer> {
@@ -216,14 +246,8 @@ async function download(
 
   let url = validateGoogleAvatarUrl(pictureUrl);
   for (let hop = 0; ; hop += 1) {
-    const pinnedIp = await resolvePublicAddress(url.hostname, dnsLookup, signal);
-    signal.throwIfAborted();
-    const response = await abortable(
-      transport(pinnedIp, url.hostname, url, signal),
-      signal,
-      (late) => late.body.on("error", () => {}).destroy(),
-    );
-    const { status, headers, body } = response;
+    const pinnedIps = await resolvePublicAddresses(url.hostname, dnsLookup, signal);
+    const { status, headers, body } = await requestFirstReachable(pinnedIps, url, transport, signal);
     // A body that is discarded unread must not crash the process if it later errors.
     body.on("error", () => {});
     try {
@@ -347,9 +371,17 @@ export async function ingestGoogleAvatar(
   opts: AvatarIngestOptions = {},
 ): Promise<{ avatarHash16: string | null }> {
   let stage = "input";
+  let holdsSlot = false;
   try {
     // Rejects a user ID that cannot form a media key before any network traffic.
     assertValidMediaKey(`avatars/${userId}/${"0".repeat(16)}.webp`);
+
+    // Refuses instead of queueing, so a burst of sign-ins is never held up by avatars.
+    if (inFlightIngestions >= MAX_CONCURRENT_AVATAR_DOWNLOADS) {
+      throw new AvatarIngestError("too_many_downloads");
+    }
+    inFlightIngestions += 1;
+    holdsSlot = true;
 
     stage = "fetch";
     const controller = new AbortController();
@@ -399,5 +431,7 @@ export async function ingestGoogleAvatar(
       `[media] avatar ingest failed requestId=${logSafe(opts.requestId)} reason=${reason}`,
     );
     return { avatarHash16: null };
+  } finally {
+    if (holdsSlot) inFlightIngestions -= 1;
   }
 }
