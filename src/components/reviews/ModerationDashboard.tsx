@@ -570,6 +570,7 @@ function GuestRemovalDialog({
       <p className="font-medium wrap-anywhere">
         <bdi>{guest.name}</bdi>
       </p>
+      <p className="font-mono text-xs break-all text-neutral-400">User ID: {guest.id}</p>
       {!removal && !resumed ? (
         <>
           {conflict && (
@@ -590,11 +591,13 @@ function GuestRemovalDialog({
         </>
       ) : (
         <>
-          <p role="status" className="text-sm text-emerald-300">
-            {removal
-              ? `Step 1 done: deleted ${removal.deletedReviews} review(s) and ${removal.deletedHides} retained hide(s).`
-              : "This guest has no Reviews or retained hides left."}
-          </p>
+          {(removal || !conflict) && (
+            <p role="status" className="text-sm text-emerald-300">
+              {removal
+                ? `Step 1 done: deleted ${removal.deletedReviews} review(s) and ${removal.deletedHides} retained hide(s).`
+                : "This guest has no Reviews or retained hides left."}
+            </p>
+          )}
           {removal && !removal.profilePurgeEligible ? (
             <>
               <p className="text-sm">

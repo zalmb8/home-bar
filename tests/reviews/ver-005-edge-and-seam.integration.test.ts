@@ -358,6 +358,10 @@ const RESPONSES: Record<string, Shape> = {
   "delete /api/v1/cocktails/{cocktailId}/reviews/me": { ...fields("deleted cocktailId"), aggregate },
   "get /api/v1/moderation/reviews": { items: moderationReview, pagination },
   "get /api/v1/moderation/hides": { items: retainedHide, pagination },
+  "get /api/v1/moderation/users": {
+    items: fields("userId displayName avatarUrl reviewCount hideCount profilePurgeEligible createdAt updatedAt"),
+    pagination,
+  },
   "delete /api/v1/moderation/hides/{hideId}": fields("clearedHideId cocktailId authorUserId restoredReviewVisibility"),
   "post /api/v1/reviews/{reviewId}/hide": moderated,
   "post /api/v1/reviews/{reviewId}/unhide": moderated,
@@ -369,6 +373,7 @@ const RESPONSES: Record<string, Shape> = {
 
 /** Query parameter names, each with its allowed values where CTR-005 lists them. */
 const QUERIES: Record<string, Record<string, string[] | null>> = {
+  "get /api/v1/moderation/users": { limit: null, offset: null },
   "get /api/v1/cocktails/{cocktailId}/reviews": {
     limit: null,
     offset: null,
@@ -413,9 +418,10 @@ describe("CTR-005 OpenAPI contract", () => {
     ["/api/v1/reviews/{reviewId}/unhide", "post", [200], [400, 404]],
     ["/api/v1/reviews/{reviewId}", "delete", [200], [400, 404]],
     ["/api/v1/moderation/users/{userId}/reviews", "delete", [200], [400, 404, 409]],
+    ["/api/v1/moderation/users", "get", [200], [422]],
   ];
 
-  it("is served as OpenAPI 3.1.0 with all ten operations, their errors and their access rules", async () => {
+  it("is served as OpenAPI 3.1.0 with all eleven operations, their errors and their access rules", async () => {
     const response = await openApiRoute(
       new Request(`${ORIGIN}/api/v1/openapi.json`, { headers: await bearer("read") }),
     );
