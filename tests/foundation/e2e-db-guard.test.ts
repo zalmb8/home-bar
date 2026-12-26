@@ -63,6 +63,21 @@ describe("testDatabaseUrl", () => {
   });
 });
 
+describe("disposableDatabaseUrl", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("applies the same guard to TEST_DATABASE_URL", async () => {
+    const { disposableDatabaseUrl } = await import("../support/sessions");
+    vi.stubEnv("TEST_DATABASE_URL", SAFE);
+    expect(disposableDatabaseUrl()).toBe(SAFE);
+    // A path ending in _test is not enough: node-postgres would connect to ?db= here.
+    vi.stubEnv("TEST_DATABASE_URL", "socket:/var/run/pg_test?db=homebar_prod");
+    expect(() => disposableDatabaseUrl()).toThrow(REFUSED);
+  });
+});
+
 describe("playwright.config.ts", () => {
   it("refuses an unsafe TEST_DATABASE_URL at import time", async () => {
     vi.resetModules();
