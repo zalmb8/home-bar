@@ -115,7 +115,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report static
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ci-timing-static
@@ -142,7 +142,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report unit
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ci-timing-unit
@@ -190,7 +190,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report integration
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ci-timing-integration
@@ -240,7 +240,7 @@ jobs:
         run: docker compose logs --no-color postgres_test
       - name: Upload Playwright output
         if: failure() || cancelled()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-e2e
           path: |
@@ -254,7 +254,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report e2e
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ci-timing-e2e
@@ -304,7 +304,7 @@ jobs:
         run: docker compose logs --no-color postgres_test
       - name: Upload Playwright output
         if: failure() || cancelled()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-e2e-soak
           path: |
@@ -318,7 +318,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report e2e-soak
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ci-timing-e2e-soak
@@ -467,7 +467,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: node -e "$CI_TIMING_JS" -- report docker
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ci-timing-docker
