@@ -92,7 +92,7 @@ function expectStaticHeaders(response: IncomingMessage) {
   expect(values(response, "x-content-type-options")).toEqual(["nosniff"]);
   expect(values(response, "referrer-policy")).toEqual(["strict-origin-when-cross-origin"]);
   expect(values(response, "x-frame-options")).toEqual(["DENY"]);
-  expect(values(response, "content-security-policy")).toEqual(["frame-ancestors 'none'"]);
+  expect(values(response, "content-security-policy")).toEqual(["default-src 'none'; frame-ancestors 'none'"]);
 }
 
 describe("photo upload path headers on the built server", () => {

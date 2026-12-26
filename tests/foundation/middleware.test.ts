@@ -6,6 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { config, middleware } from "../../src/middleware";
 
 const HSTS = "max-age=31536000; includeSubDomains";
+const CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+  "img-src 'self' blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; " +
+  "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 function run(pathname = "/", headers: Record<string, string> = {}) {
   return middleware(new NextRequest(`http://127.0.0.1${pathname}`, { headers }));
@@ -51,10 +55,18 @@ describe("middleware headers", () => {
     "/enter/qr",
     "/enter/invite",
     "/auth/google/callback",
-  ])("forbids framing %s", (pathname) => {
+    "/promotion-sw.js",
+  ])("forbids framing and sends the Content-Security-Policy on %s", (pathname) => {
     const { headers } = run(pathname);
     expect(headers.get("x-frame-options")).toBe("DENY");
-    expect(headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+    expect(headers.get("content-security-policy")).toBe(CSP);
+  });
+
+  it("allows eval only under next dev", () => {
+    vi.stubEnv("NODE_ENV", "development");
+    expect(run().headers.get("content-security-policy")).toBe(
+      CSP.replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' 'unsafe-eval'"),
+    );
   });
 
   it("sends HSTS in production", () => {
