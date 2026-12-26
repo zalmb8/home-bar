@@ -5,6 +5,7 @@ import type { BrowserContext } from "@playwright/test";
 import pg from "pg";
 import { v7 as uuidv7 } from "uuid";
 
+import { assertTestDatabaseUrl } from "../../scripts/test-database-url.mjs";
 import {
   decryptHouseCode,
   generateApiToken,
@@ -32,11 +33,7 @@ let pool: pg.Pool | undefined;
 
 /** These helpers delete and overwrite rows, so they refuse any database not named as a test database. */
 export function disposableDatabaseUrl(): string {
-  const url = process.env.TEST_DATABASE_URL ?? "";
-  if (!URL.canParse(url) || !new URL(url).pathname.endsWith("_test")) {
-    throw new Error("TEST_DATABASE_URL must name a disposable database ending in _test");
-  }
-  return url;
+  return assertTestDatabaseUrl(process.env.TEST_DATABASE_URL, "TEST_DATABASE_URL");
 }
 
 export async function query<T extends pg.QueryResultRow>(text: string, values: unknown[] = []): Promise<T[]> {
