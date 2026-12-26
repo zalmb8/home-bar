@@ -280,6 +280,8 @@ export interface UploadPhotoInput extends PhotoMetadata {
   cocktailId: string;
   file: Buffer;
   idempotency: { actorKey: string; key: string | null };
+  /** Only names the request in logs. */
+  requestId?: string;
 }
 
 /** `POST .../photos`: images are processed and stored before the commit transaction opens. */
@@ -298,6 +300,7 @@ export async function uploadCocktailPhoto(
       .update(JSON.stringify({ isHero, displayOrder, altText }))
       .update(createHash("sha256").update(file).digest())
       .digest(),
+    requestId: input.requestId,
   };
 
   const cached = await lookupIdempotencyKey(request);
@@ -602,7 +605,8 @@ export function handleUploadPhoto(
       const { statusCode, body } = await withUploadSlot(actorKey, async () => {
         const { metadata, file } = await readUploadForm(request, deps);
         const idempotency = { actorKey, key: request.headers.get("idempotency-key") };
-        return uploadCocktailPhoto({ cocktailId, file, idempotency, ...metadata }, deps);
+        const { requestId } = auth;
+        return uploadCocktailPhoto({ cocktailId, file, idempotency, requestId, ...metadata }, deps);
       });
       return { status: statusCode, body };
     }),

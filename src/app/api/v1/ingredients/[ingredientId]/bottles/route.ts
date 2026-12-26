@@ -12,5 +12,6 @@ export const POST = (request: Request, context: { params: Promise<{ ingredientId
       idempotencyKey: request.headers.get("idempotency-key"),
       path: new URL(request.url).pathname,
       rawBytes,
+      requestId: auth.requestId,
     });
   });

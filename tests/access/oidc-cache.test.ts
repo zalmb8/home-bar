@@ -143,6 +143,7 @@ describe.each(resources)("OIDC $name cache", ({ load, first, second }) => {
     const old = load();
     resetOidcCachesForTest();
     const newer = load();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     release[0]!();
     await old;
     // The old reply filled the cache, so step past its expiry to need a request again.
