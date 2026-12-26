@@ -28,6 +28,8 @@ const MIN_CACHE_SECONDS = 60;
 const MAX_CACHE_SECONDS = 86_400;
 const DEFAULT_CACHE_SECONDS = 3_600;
 const FORCED_REFRESH_INTERVAL_MS = 60_000;
+/** How long past its expiry cached metadata may stand in when it cannot be refetched. */
+const MAX_STALE_MS = 86_400_000;
 const LEEWAY_SECONDS = 60;
 const MAX_RETURN_TO = 512;
 
@@ -120,15 +122,37 @@ interface Cached<T> {
   expiresAt: number;
 }
 
+/** Callers that arrive while a URL is being fetched share that one request. */
+function singleflight<T>(fetcher: (url: string) => Promise<T>) {
+  const inFlight = new Map<string, Promise<T>>();
+  return {
+    has: (url: string) => inFlight.has(url),
+    clear: () => inFlight.clear(),
+    run(url: string): Promise<T> {
+      let flight = inFlight.get(url);
+      if (!flight) {
+        const started: Promise<T> = fetcher(url).finally(() => {
+          // A reset may have let a newer request take this slot.
+          if (inFlight.get(url) === started) inFlight.delete(url);
+        });
+        inFlight.set(url, (flight = started));
+      }
+      return flight;
+    },
+  };
+}
+
 let discoveryCache: Cached<OidcDiscovery> | undefined;
 let jwksCache: Cached<JSONWebKeySet> | undefined;
 let lastForcedRefreshAt = Number.NEGATIVE_INFINITY;
-let forcedRefresh: Promise<JSONWebKeySet> | undefined;
+const discoveryFlight = singleflight(refreshDiscovery);
+const jwksFlight = singleflight(refreshJwks);
 
 export function resetOidcCachesForTest(): void {
   discoveryCache = undefined;
   jwksCache = undefined;
-  forcedRefresh = undefined;
+  discoveryFlight.clear();
+  jwksFlight.clear();
   lastForcedRefreshAt = Number.NEGATIVE_INFINITY;
   tokenTotalTimeoutMs = TOKEN_TOTAL_TIMEOUT_MS;
 }
@@ -178,9 +202,7 @@ async function fetchMetadata<T>(url: string, schema: z.ZodType<T>, label: string
   }
 }
 
-export async function getDiscovery(): Promise<OidcDiscovery> {
-  const url = discoveryOverride ?? GOOGLE_DISCOVERY_URL;
-  if (discoveryCache?.url === url && Date.now() < discoveryCache.expiresAt) return discoveryCache.value;
+async function refreshDiscovery(url: string): Promise<OidcDiscovery> {
   const fetched = await fetchMetadata(url, discoverySchema, "discovery");
   if (!discoveryOverride && !Object.values(fetched.value).every((endpoint) => endpoint.startsWith("https://"))) {
     throw new OidcError("unavailable", "discovery_insecure_endpoint");
@@ -189,24 +211,51 @@ export async function getDiscovery(): Promise<OidcDiscovery> {
   return fetched.value;
 }
 
-async function loadJwks(url: string): Promise<JSONWebKeySet> {
+async function refreshJwks(url: string): Promise<JSONWebKeySet> {
   jwksCache = await fetchMetadata<JSONWebKeySet>(url, jwksSchema, "jwks");
   return jwksCache.value;
 }
 
-/** The key set for `kid`, forcing at most one extra refresh per minute when the key is unknown. */
-async function keySetFor(url: string, kid: string | undefined): Promise<JSONWebKeySet> {
-  const fresh = jwksCache?.url === url && Date.now() < jwksCache.expiresAt;
-  const keys = fresh ? jwksCache!.value : await loadJwks(url);
+/** After a failed refresh: the expired entry if it is still inside the stale window, else the failure. */
+function staleOrThrow<T>(cached: Cached<T> | undefined, url: string, error: unknown): T {
+  if (cached?.url !== url || Date.now() >= cached.expiresAt + MAX_STALE_MS) throw error;
+  const reason = error instanceof OidcError ? error.reason : "unknown";
+  console.warn(JSON.stringify({ level: "warn", event: "oidc_stale_metadata_used", reason }));
+  return cached.value;
+}
+
+export async function getDiscovery(): Promise<OidcDiscovery> {
+  const url = discoveryOverride ?? GOOGLE_DISCOVERY_URL;
+  if (discoveryCache?.url === url && Date.now() < discoveryCache.expiresAt) return discoveryCache.value;
+  try {
+    return await discoveryFlight.run(url);
+  } catch (error) {
+    return staleOrThrow(discoveryCache, url, error);
+  }
+}
+
+/** The cached key set, refetched once it expires. */
+async function loadJwks(url: string): Promise<JSONWebKeySet> {
+  if (jwksCache?.url === url && Date.now() < jwksCache.expiresAt) return jwksCache.value;
+  try {
+    return await jwksFlight.run(url);
+  } catch (error) {
+    return staleOrThrow(jwksCache, url, error);
+  }
+}
+
+/**
+ * The key set for `kid`, forcing at most one extra refresh per minute when the key is unknown.
+ * A failed forced refresh has no stale fallback: the cached set is already known to lack the key.
+ */
+export async function keySetFor(url: string, kid: string | undefined): Promise<JSONWebKeySet> {
+  const keys = await loadJwks(url);
   if (kid === undefined || keys.keys.some((key) => key.kid === kid)) return keys;
-  if (!forcedRefresh) {
+  if (!jwksFlight.has(url)) {
     if (Date.now() - lastForcedRefreshAt < FORCED_REFRESH_INTERVAL_MS) return keys;
     lastForcedRefreshAt = Date.now();
-    forcedRefresh = loadJwks(url).finally(() => {
-      forcedRefresh = undefined;
-    });
   }
-  return forcedRefresh;
+  return jwksFlight.run(url);
 }
 
 // PKCE and the authorization request.
