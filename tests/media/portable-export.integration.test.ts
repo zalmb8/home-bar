@@ -662,6 +662,10 @@ describe("T25 failures mid-stream", () => {
     const response = await exportAs(first.cookie, controller.signal);
     const reader = response.body!.getReader();
     await reader.read();
+    // The first chunk can precede any media. Wait until the export is part-way through a stream; with the
+    // client no longer reading, backpressure keeps a 200 kB object from finishing.
+    await vi.waitFor(() => expect(opened[0]?.readableDidRead).toBe(true));
+    expect(opened.some((stream) => !stream.destroyed)).toBe(true);
     if (how === "abort") {
       controller.abort();
       await expect(
@@ -673,6 +677,7 @@ describe("T25 failures mid-stream", () => {
       await reader.cancel();
     }
 
+    expect(opened.length).toBeGreaterThan(0);
     await vi.waitFor(() => expect(opened.every((stream) => stream.destroyed)).toBe(true));
     const next = await exportAs(second.cookie);
     expect(next.status).toBe(200);
