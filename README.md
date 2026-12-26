@@ -264,7 +264,7 @@ npm run db:migrate
 
 Railway builds `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or other deploy credential is stored in GitHub. `staging` deploys automatically and `production` is promoted by hand (step 3).
 
-1. **CI gate:** Railway's **Wait for CI** (step 3) holds each `staging` deployment until the six CI checks (`static`, `unit`, `integration`, `e2e`, `e2e-soak`, `docker`) are green, including on GitHub Free. Branch protection and rulesets, which would also require those checks before a merge, need GitHub Pro or Team on a private repository (or a public repository).
+1. **CI gate:** Railway's **Wait for CI** (step 3) holds each `staging` deployment until the six CI checks (`static`, `unit`, `integration`, `e2e`, `e2e-soak`, `docker`) are green, including on GitHub Free. This repository is public and the active `Protect main` ruleset also requires those six checks before a merge. A private fork on GitHub Free has no branch protection or rulesets, so there Railway's **Wait for CI** is the only gate unless the fork is on GitHub Pro or Team.
 2. **Repository variables:** under *Settings → Secrets and variables → Actions → Variables*, set `STAGING_APP_ORIGIN` and `PRODUCTION_APP_ORIGIN`, each the deployment's bare `https://` origin with no trailing slash, path or credentials. These are repository variables, not GitHub Environment variables, so they work on a private repository on GitHub Free.
 3. **Railway:** create a `staging` and a `production` environment:
 
