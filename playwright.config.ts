@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
+import { assertTestDatabaseUrl } from "./scripts/test-database-url.mjs";
 import { EXTERNAL_SERVER, ORIGIN } from "./tests/support/server";
 import { required } from "./tests/support/server-env";
 
@@ -7,6 +8,8 @@ import { required } from "./tests/support/server-env";
 // database, signing secret and allowlist. A server started separately (E2E_BASE_URL)
 // has to be given the same values, and the same media directory, by whoever starts it.
 for (const name of ["TEST_DATABASE_URL", "APP_SIGNING_SECRET", "COHOST_ALLOWLIST"]) required(name);
+// Before anything migrates or resets it, including with a server started separately.
+assertTestDatabaseUrl(process.env.TEST_DATABASE_URL, "TEST_DATABASE_URL");
 if (EXTERNAL_SERVER) required("LOCAL_MEDIA_DIR");
 
 /** A server started separately is shared, so only one worker may use it. */
