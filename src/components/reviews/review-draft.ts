@@ -2,7 +2,7 @@
 // lets sign-out sweep it.
 import { clearDraft, DRAFT_PREFIX, readDraft, writeDraft } from "@/components/catalog/admin/draft-storage";
 
-import { RATINGS } from "./text";
+import { normalizeText, RATINGS } from "./text";
 
 export type ReviewDraft = { rating: number | null; comment: string };
 
@@ -17,6 +17,6 @@ export function readReviewDraft(key: string): ReviewDraft | null {
 
 /** Stores the fields while they differ from the saved Review, and removes them once they match. */
 export function keepReviewDraft(key: string, draft: ReviewDraft, saved: ReviewDraft): void {
-  if (draft.rating === saved.rating && draft.comment === saved.comment) clearDraft(key);
+  if (draft.rating === saved.rating && normalizeText(draft.comment) === saved.comment) clearDraft(key);
   else writeDraft(key, draft);
 }

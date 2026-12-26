@@ -638,6 +638,7 @@ test("#238 a Review draft stays with its Cocktail and is removed by sign-out", a
   await context.clearCookies({ name: "hb_guest_pass" });
   await page.goto("/gate");
   await page.getByRole("button", { name: /sign out/i }).click();
-  await expect.poll(() => storedDraft(page, negroni)).toBeNull();
+  await expect(page.getByRole("button", { name: /sign out/i })).toHaveCount(0);
+  expect(await storedDraft(page, negroni)).toBeNull();
   expect(problems).toEqual([]);
 });

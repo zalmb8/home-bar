@@ -34,6 +34,11 @@ describe("review drafts", () => {
     expect(sessionStorage.getItem(key)).toBeNull();
   });
 
+  it("treats a difference the server would trim away as no change", () => {
+    keepReviewDraft(key, { rating: 3, comment: "Saved \n" }, saved);
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
   it("accepts no rating and every half-star step", () => {
     for (const rating of [null, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]) {
       sessionStorage.setItem(key, JSON.stringify({ rating, comment: "" }));

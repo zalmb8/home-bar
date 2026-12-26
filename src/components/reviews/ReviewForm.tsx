@@ -116,7 +116,7 @@ export function ReviewForm({
   useEffect(() => {
     const draft = readReviewDraft(draftKey);
     if (!draft) return;
-    if (draft.rating === saved.rating && draft.comment === saved.comment) return clearDraft(draftKey);
+    if (draft.rating === saved.rating && normalizeText(draft.comment) === saved.comment) return clearDraft(draftKey);
     setRating(draft.rating);
     setComment(draft.comment);
     setRestored({ savedAt: readDraftMeta(draftKey).savedAt });
