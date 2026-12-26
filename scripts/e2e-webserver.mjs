@@ -1,10 +1,12 @@
 // Runs the standalone server by hand: migrate, build only when the build is out of date (see
 // e2e-build.mjs), then serve. Playwright does not use this; it starts one server per worker.
+// The database is DATABASE_URL, or TEST_DATABASE_URL if that is unset; its name must end in _test.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import { constants } from "node:os";
 
 import { ensureBuild, npmRun, ROOT, SERVER } from "./e2e-build.mjs";
+import { assertTestDatabaseUrl } from "./test-database-url.mjs";
 
 process.chdir(ROOT);
 
@@ -14,6 +16,12 @@ function fail(message) {
 }
 
 try {
+  const { DATABASE_URL, TEST_DATABASE_URL } = process.env;
+  // Set for the migration and the server alike. Left unset, drizzle-kit could read it from .env.
+  process.env.DATABASE_URL = assertTestDatabaseUrl(
+    DATABASE_URL || TEST_DATABASE_URL,
+    DATABASE_URL ? "DATABASE_URL" : "TEST_DATABASE_URL",
+  );
   npmRun("db:migrate");
   ensureBuild();
 } catch (error) {

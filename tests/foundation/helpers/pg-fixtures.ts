@@ -4,10 +4,12 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 
+import { assertTestDatabaseUrl } from "../../../scripts/test-database-url.mjs";
+
 export function testDatabaseUrl(): string {
   const url = process.env.TEST_DATABASE_URL;
   if (!url) throw new Error("TEST_DATABASE_URL must point at the disposable postgres_test server");
-  return url;
+  return assertTestDatabaseUrl(url, "TEST_DATABASE_URL");
 }
 
 export function urlForDatabase(name: string): string {
