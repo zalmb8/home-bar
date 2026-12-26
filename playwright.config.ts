@@ -43,8 +43,15 @@ export default defineConfig({
   // Builds and migrates once; each worker then starts its own server (tests/support/e2e-test.ts).
   globalSetup: "./tests/support/e2e-global-setup.ts",
   globalTeardown: "./tests/support/e2e-global-teardown.ts",
+  // A committed test.only would otherwise leave CI green having run only that test.
+  forbidOnly: Boolean(process.env.CI),
+  // On failure, ci.yml uploads the report written here and test-results/.
+  reporter: process.env.CI ? [["dot"], ["html", { open: "never" }]] : "list",
+  // The report goes into a public artifact: keep commit authors' emails and diffs out of it.
+  captureGitInfo: { commit: false, diff: false },
   use: {
     baseURL: ORIGIN,
+    trace: "retain-on-failure",
     extraHTTPHeaders: { "x-forwarded-for": "127.0.0.1" },
   },
   projects: [
