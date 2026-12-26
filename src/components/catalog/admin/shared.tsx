@@ -7,20 +7,20 @@ import { buttonPrimary, buttonSecondary } from "@/components/access/ui";
 import { registerDraftCleanup } from "@/components/shell/AppHeader";
 
 import { request, type Failure, type Result } from "./api";
-import { clearAllCatalogDrafts, clearDraft, readDraft, writeDraft } from "./draft-storage";
+import { clearAllCatalogDrafts, clearDraft, readDraft, readDraftMeta, writeDraft } from "./draft-storage";
 
 /** `FORBIDDEN_SCOPE` is what a browser that is also a paired display gets once its Co-Host session ends. */
 export const isSignedOut = ({ status, code }: Failure) => status === 401 || code === "FORBIDDEN_SCOPE";
 
-export type Call = <T>(path: string, method?: string, body?: unknown) => Promise<Result<T>>;
+export type Call = <T>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => Promise<Result<T>>;
 
 /** API calls that track a lost session, and wipe drafts once this user is no longer a Co-Host. */
 export function useCatalogApi() {
   const [expired, setExpired] = useState(false);
   const [forbidden, setForbidden] = useState(false);
   useEffect(() => registerDraftCleanup(clearAllCatalogDrafts), []);
-  const call: Call = useCallback(async <T,>(path: string, method?: string, body?: unknown) => {
-    const result = await request<T>(path, method, body);
+  const call: Call = useCallback(async <T,>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => {
+    const result = await request<T>(path, method, body, signal);
     if (result.ok) {
       // Guests may read the catalog, so only a successful write proves the Co-Host session is back.
       if (method && method !== "GET") setExpired(false);
@@ -65,40 +65,77 @@ export function Guarded({ expired, forbidden, children }: { expired: boolean; fo
 
 /**
  * Form state mirrored to `sessionStorage` while it differs from `baseline`. The initial state reads
- * storage, so only mount the form on the client (never in server HTML).
+ * storage, so only mount the form on the client (never in server HTML). `updatedAt` is that of the
+ * server record behind `baseline`.
  */
-export function useDraft<T extends object>(key: string, baseline: T) {
+export function useDraft<T extends object>(key: string, baseline: T, updatedAt?: string) {
   const [stored] = useState(() => readDraft<T>(key));
-  const [initial] = useState(() => baseline);
+  const [meta] = useState(() => readDraftMeta(key));
+  const [initial, setInitial] = useState(() => baseline);
+  // A restored draft keeps the version it was started from, however often it is restored.
+  const [base, setBase] = useState(() => (stored ? meta.baseUpdatedAt : updatedAt));
   const [value, setValue] = useState<T>(() => ({ ...initial, ...stored }));
+  const [mounted] = useState(() => value);
   const [restored, setRestored] = useState(stored !== null);
 
   useEffect(() => {
     if (JSON.stringify(value) === JSON.stringify(initial)) clearDraft(key);
-    else writeDraft(key, value);
-  }, [key, value, initial]);
+    // Restoring is not an edit, so it leaves the stored timestamp alone.
+    else if (!(stored && value === mounted)) writeDraft(key, value, base);
+  }, [key, value, initial, base, stored, mounted]);
 
   return {
     value,
     set: (patch: Partial<T>) => setValue((current) => ({ ...current, ...patch })),
     setValue,
     restored,
+    savedAt: meta.savedAt,
+    stale: !!updatedAt && !!base && Date.parse(updatedAt) > Date.parse(base),
+    /** Moves the draft onto a newer server record, without remounting the form. */
+    rebase: (next: T, nextUpdatedAt: string) => {
+      setInitial(() => next);
+      setBase(nextUpdatedAt);
+      setRestored(false);
+    },
     discard: () => {
       clearDraft(key);
       setValue(initial);
+      setBase(updatedAt);
       setRestored(false);
     },
   };
 }
 
-export function RestoredBanner({ restored, onDiscard }: { restored: boolean; onDiscard: () => void }) {
+const formatTime = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+export function RestoredBanner({
+  restored,
+  savedAt,
+  stale,
+  onDiscard,
+}: {
+  restored: boolean;
+  savedAt?: string;
+  stale?: boolean;
+  onDiscard: () => void;
+}) {
   if (!restored) return null;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-600 px-3 py-2">
-      <p className="text-sm text-neutral-300">Restored unsaved draft</p>
+    <div
+      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${stale ? "border-amber-500" : "border-neutral-600"}`}
+    >
+      <p className="min-w-0 text-sm text-neutral-300">
+        Restored unsaved draft{savedAt && ` from ${formatTime(savedAt)}`}
+      </p>
       <button type="button" className={buttonSecondary} onClick={onDiscard}>
         Discard draft
       </button>
+      {stale && (
+        <p role="alert" className="w-full text-sm text-amber-300">
+          The saved record changed after this draft was started (photo and stock changes count too). Saving may overwrite
+          newer edits; discard the draft to see the current version.
+        </p>
+      )}
     </div>
   );
 }

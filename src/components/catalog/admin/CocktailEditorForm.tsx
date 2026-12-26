@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { buttonDanger, buttonPrimary, buttonSecondary, cardClass, errorClass, inputClass } from "@/components/access/ui";
 import type { CocktailDetail, IngredientResource } from "@/modules/catalog/read-service";
 
 import { describe, type FieldIssue } from "./api";
-import { clearDraft, draftKeys } from "./draft-storage";
+import { clearDraft, draftKeys, writeDraft } from "./draft-storage";
 import { IngredientPicker } from "./IngredientPicker";
 import { Field, isSignedOut, RestoredBanner, useDraft, type Call } from "./shared";
 
@@ -36,6 +36,9 @@ interface Form {
   flavorProfiles: string[];
   tags: string[];
   recipeItems: Row[];
+  /** Typed into a chip field but not yet added; kept so the draft holds it. */
+  pendingFlavor: string;
+  pendingTag: string;
 }
 
 const newRow = (key: string): Row => ({
@@ -71,7 +74,18 @@ function formOf(detail: CocktailDetail | null): Form {
       preparationNote: item.preparationNote ?? "",
       isRequired: item.isRequired,
     })) ?? [newRow("first")],
+    pendingFlavor: "",
+    pendingTag: "",
   };
+}
+
+/** After a save: fields left alone since it was sent take the server's value, edited ones are kept. */
+function keepEdits(current: Form, submitted: Form, saved: Form): Form {
+  const merged = Object.entries(current).map(([name, value]) => {
+    const field = name as keyof Form;
+    return [field, value === submitted[field] ? saved[field] : value];
+  });
+  return Object.fromEntries(merged) as Form;
 }
 
 function moved<T>(list: T[], index: number, direction: 1 | -1): T[] {
@@ -197,13 +211,24 @@ export function CocktailEditorForm({
   detail: CocktailDetail | null;
   saved: boolean;
   call: Call;
-  onSaved: (detail: CocktailDetail) => void;
+  /** `keepForm`: newer edits are in the form, so it must not be remounted. */
+  onSaved: (detail: CocktailDetail, keepForm: boolean) => void;
 }) {
   const draftKey = detail ? draftKeys.cocktail(detail.id) : draftKeys.newCocktail;
-  const draft = useDraft<Form>(draftKey, formOf(detail));
+  const draft = useDraft<Form>(draftKey, formOf(detail), detail?.updatedAt);
   const form = draft.value;
-  const [pendingFlavor, setPendingFlavor] = useState("");
-  const [pendingTag, setPendingTag] = useState("");
+  const { pendingFlavor, pendingTag } = form;
+  const latest = useRef(form);
+  latest.current = form;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const [keptEdits, setKeptEdits] = useState(false);
+  const [unloaded, setUnloaded] = useState<Record<string, string>>({});
   const [ingredients, setIngredients] = useState<Record<string, IngredientResource>>({});
   const [picking, setPicking] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -211,17 +236,26 @@ export function CocktailEditorForm({
   const [issues, setIssues] = useState<FieldIssue[]>([]);
   const requested = useRef(new Set<string>());
 
+  const clearUnloaded = (ingredientId: string) =>
+    setUnloaded((failed) => Object.fromEntries(Object.entries(failed).filter(([id]) => id !== ingredientId)));
+
+  const loadIngredient = useCallback(
+    async (ingredientId: string) => {
+      const result = await call<IngredientResource>(`/api/v1/ingredients/${ingredientId}`);
+      if (result.ok) setIngredients((known) => ({ ...known, [ingredientId]: result.data }));
+      else setUnloaded((failed) => ({ ...failed, [ingredientId]: describe(result) }));
+    },
+    [call],
+  );
+
   // Every selected ingredient is read by id, so its bottles are known whatever page it lives on.
   useEffect(() => {
     for (const { ingredientId } of form.recipeItems) {
       if (!ingredientId || requested.current.has(ingredientId)) continue;
       requested.current.add(ingredientId);
-      void call<IngredientResource>(`/api/v1/ingredients/${ingredientId}`).then((result) => {
-        if (result.ok) setIngredients((known) => ({ ...known, [ingredientId]: result.data }));
-        else requested.current.delete(ingredientId);
-      });
+      void loadIngredient(ingredientId);
     }
-  }, [call, form.recipeItems]);
+  }, [loadIngredient, form.recipeItems]);
 
   const setRows = (recipeItems: Row[]) => draft.set({ recipeItems });
   const setRow = (index: number, patch: Partial<Row>) =>
@@ -244,7 +278,9 @@ export function CocktailEditorForm({
   }
 
   async function save() {
+    const submitted = form;
     setError(null);
+    setKeptEdits(false);
     const local = localIssues();
     setIssues(local);
     if (local.length > 0) return setError("Fix the highlighted fields.");
@@ -278,8 +314,19 @@ export function CocktailEditorForm({
       setIssues(result.details.fields ?? []);
       return setError(isSignedOut(result) ? "Not saved. Your draft is kept." : describe(result));
     }
+    // Text typed while the save was in flight stays, as an unsaved draft of the saved Cocktail.
+    const edited = JSON.stringify(latest.current) !== JSON.stringify(submitted);
     clearDraft(draftKey);
-    onSaved(result.data);
+    if (edited) {
+      const server = formOf(result.data);
+      const merged = keepEdits(latest.current, submitted, server);
+      if (mounted.current) {
+        draft.rebase(server, result.data.updatedAt);
+        draft.setValue((current) => keepEdits(current, submitted, server));
+        setKeptEdits(true);
+      } else writeDraft(draftKeys.cocktail(result.data.id), merged, result.data.updatedAt);
+    }
+    onSaved(result.data, edited);
   }
 
   const text = (name: "name" | "description" | "preparationNotes" | "attribution" | "baseSpirit") => ({
@@ -301,6 +348,8 @@ export function CocktailEditorForm({
       <h2 className="break-words text-xl font-semibold">{detail ? `Edit ${detail.name}` : "New Cocktail"}</h2>
       <RestoredBanner
         restored={draft.restored}
+        savedAt={draft.savedAt}
+        stale={draft.stale}
         onDiscard={() => {
           draft.discard();
           setIssues([]);
@@ -309,7 +358,7 @@ export function CocktailEditorForm({
       />
       {saved && (
         <p role="status" className="text-sm text-emerald-300">
-          Cocktail saved.
+          Cocktail saved.{keptEdits && " Changes made while saving are not saved yet."}
         </p>
       )}
       <div className={cardClass}>
@@ -327,7 +376,7 @@ export function CocktailEditorForm({
           max={10}
           values={form.flavorProfiles}
           pending={pendingFlavor}
-          setPending={setPendingFlavor}
+          setPending={(pendingFlavor) => draft.set({ pendingFlavor })}
           onChange={(flavorProfiles) => draft.set({ flavorProfiles })}
         />
         {issueFor("flavorProfiles") && <p className={errorClass}>{issueFor("flavorProfiles")}</p>}
@@ -336,7 +385,7 @@ export function CocktailEditorForm({
           max={15}
           values={form.tags}
           pending={pendingTag}
-          setPending={setPendingTag}
+          setPending={(pendingTag) => draft.set({ pendingTag })}
           onChange={(tags) => draft.set({ tags })}
         />
         {issueFor("tags") && <p className={errorClass}>{issueFor("tags")}</p>}
@@ -373,6 +422,7 @@ export function CocktailEditorForm({
                   onPick={(picked) => {
                     requested.current.add(picked.id);
                     setIngredients((known) => ({ ...known, [picked.id]: picked }));
+                    clearUnloaded(picked.id);
                     setPicking(null);
                     if (picked.id !== row.ingredientId) {
                       // A pin belongs to one ingredient, so it never survives a change.
@@ -391,7 +441,11 @@ export function CocktailEditorForm({
                   <option value="">Any in-stock bottle (generic)</option>
                   {row.pinnedBottleId && !bottles.some((bottle) => bottle.id === row.pinnedBottleId) && (
                     <option value={row.pinnedBottleId}>
-                      {ingredient ? "Bottle no longer available" : "Loading bottle…"}
+                      {ingredient
+                        ? "Bottle no longer available"
+                        : unloaded[row.ingredientId]
+                          ? "Pinned bottle (not loaded)"
+                          : "Loading bottle…"}
                     </option>
                   )}
                   {bottles.map((bottle) => (
@@ -401,6 +455,21 @@ export function CocktailEditorForm({
                   ))}
                 </select>
               </Field>
+              {!ingredient && unloaded[row.ingredientId] && (
+                <div role="alert" className="flex flex-wrap items-center gap-2">
+                  <p className={`${errorClass} min-w-0 break-words`}>Could not load bottles. {unloaded[row.ingredientId]}</p>
+                  <button
+                    type="button"
+                    className={buttonSecondary}
+                    onClick={() => {
+                      clearUnloaded(row.ingredientId);
+                      void loadIngredient(row.ingredientId);
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Quantity">
                   <input

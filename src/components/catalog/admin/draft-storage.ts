@@ -12,18 +12,39 @@ export const draftKeys = {
   bottle: (id: string) => `${DRAFT_PREFIX}inventory:bottle:${id}`,
 };
 
-export function readDraft<T extends object>(key: string): Partial<T> | null {
+/** Kept beside the form fields, so drafts written before it existed still read the same. */
+export interface DraftMeta {
+  /** When the fields last changed. */
+  savedAt?: string;
+  /** The server record's `updatedAt` that the draft was started from. */
+  baseUpdatedAt?: string;
+}
+
+const META = "$meta";
+
+function stored(key: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? "null");
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Partial<T>) : null;
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
   } catch {
     return null;
   }
 }
 
-export function writeDraft(key: string, value: object): void {
+export function readDraft<T extends object>(key: string): Partial<T> | null {
+  const value = stored(key);
+  if (value) delete value[META];
+  return value as Partial<T> | null;
+}
+
+export function readDraftMeta(key: string): DraftMeta {
+  return (stored(key)?.[META] as DraftMeta | undefined) ?? {};
+}
+
+export function writeDraft(key: string, value: object, baseUpdatedAt?: string): void {
   try {
-    sessionStorage.setItem(key, JSON.stringify(value));
+    const meta: DraftMeta = { savedAt: new Date().toISOString(), baseUpdatedAt };
+    sessionStorage.setItem(key, JSON.stringify({ ...value, [META]: meta }));
   } catch {
     // Full or blocked storage only costs the draft.
   }

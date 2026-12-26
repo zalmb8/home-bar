@@ -3,7 +3,7 @@
 // The Co-Host cocktail list, and the editor, gallery and delete dialog it opens.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { buttonDanger, buttonPrimary, buttonSecondary, cardClass, errorClass, inputClass, Pager, useHydrated } from "@/components/access/ui";
+import { buttonDanger, buttonPrimary, buttonSecondary, cardClass, ConfirmModal, errorClass, inputClass, Pager, useHydrated } from "@/components/access/ui";
 import type { CocktailCard, CocktailDetail } from "@/modules/catalog/read-service";
 
 import { describe } from "./api";
@@ -27,6 +27,8 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [leaving, setLeaving] = useState(false);
 
   // Bumped by every move between the list and an editor, so a late response cannot undo a later move.
   const session = useRef(0);
@@ -58,6 +60,8 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
 
   const close = () => {
     session.current++;
+    setLeaving(false);
+    setUploading(false);
     setEditing(null);
     list.reload();
   };
@@ -71,18 +75,19 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
       )}
       {editing ? (
         <div className="space-y-4">
-          <button type="button" className={buttonSecondary} onClick={close}>
+          <button type="button" className={buttonSecondary} onClick={() => (uploading ? setLeaving(true) : close())}>
             Back to list
           </button>
           <CocktailEditorForm
-            key={`${editing.detail?.id ?? "new"}:${editing.revision}`}
+            key={`${editing.session}:${editing.revision}`}
             detail={editing.detail}
             saved={editing.saved}
             call={call}
-            onSaved={(detail) => {
+            onSaved={(detail, keepForm) => {
               // The editor that sent the save may have been left while it was in flight.
               if (editing.session !== session.current) return list.reload();
-              setEditing({ detail, revision: editing.revision + 1, saved: true, session: editing.session });
+              const revision = keepForm ? editing.revision : editing.revision + 1;
+              setEditing({ detail, revision, saved: true, session: editing.session });
             }}
           />
           <CocktailGalleryManager
@@ -90,7 +95,19 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
             cocktailId={editing.detail?.id ?? null}
             initialPhotos={editing.detail?.photos ?? []}
             call={call}
+            onUploading={setUploading}
           />
+          {leaving && uploading && (
+            <ConfirmModal
+              title="A photo is still uploading"
+              confirmLabel="Leave and cancel upload"
+              busy={false}
+              onConfirm={close}
+              onCancel={() => setLeaving(false)}
+            >
+              <p>Leaving cancels the upload. A photo that was already sent may still be saved.</p>
+            </ConfirmModal>
+          )}
           {editing.detail && (
             <button
               type="button"

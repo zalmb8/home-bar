@@ -27,7 +27,19 @@ export interface Failure {
 
 export type Result<T> = { ok: true; data: T } | Failure;
 
-export async function request<T>(path: string, method = "GET", body?: unknown): Promise<Result<T>> {
+/** A browser without `AbortSignal.any` keeps the caller's cancel and loses only the timeout. */
+function withTimeout(milliseconds: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(milliseconds);
+  if (!signal) return timeout;
+  return typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timeout]) : signal;
+}
+
+export async function request<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<Result<T>> {
   const form = body instanceof FormData;
   try {
     const response = await fetch(path, {
@@ -35,7 +47,7 @@ export async function request<T>(path: string, method = "GET", body?: unknown): 
       cache: "no-store",
       credentials: "same-origin",
       // A 10 MB upload on a slow phone connection needs far longer than a JSON call.
-      signal: AbortSignal.timeout(form ? 120_000 : 15_000),
+      signal: withTimeout(form ? 120_000 : 15_000, signal),
       headers: body === undefined || form ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : form ? body : JSON.stringify(body),
     });
