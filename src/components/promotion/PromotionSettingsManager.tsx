@@ -108,7 +108,8 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
     const kept = stored && !sameDraft(stored.draft, next.draft) ? stored : null;
     setSaved(next);
     setDraft(kept?.draft ?? next.draft);
-    setBaseUpdatedAt(kept?.baseUpdatedAt ?? next.updatedAt);
+    // A draft that lost its starting version counts as out of date, so a save asks before replacing.
+    setBaseUpdatedAt(kept ? (kept.baseUpdatedAt ?? new Date(0).toISOString()) : next.updatedAt);
     setRestored(kept ? { savedAt: kept.savedAt } : null);
     setLoadError(null);
     setExpired(false);
@@ -178,6 +179,12 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
 
     if (result.ok) {
       const next = savedOf(result.data);
+      // The form may have unmounted during the save, so its storage effect cannot be relied on.
+      const kept = loadSettingsDraft();
+      if (kept && kept.baseUpdatedAt === baseUpdatedAt) {
+        if (sameDraft(kept.draft, submitted)) clearSettingsDraft();
+        else storeSettingsDraft(kept.draft, next.updatedAt);
+      }
       setSaved(next);
       setLoadError(null);
       // Edits made while the save was in flight stay, and show as unsaved.

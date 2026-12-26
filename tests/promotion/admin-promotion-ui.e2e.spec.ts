@@ -765,7 +765,8 @@ test("warns about a restored draft the saved settings have moved past, and still
   await saveButton(page).click();
   await expect(conflict).toBeVisible();
   expect(await storedSettings()).toMatchObject({ slide: 40 });
-  await conflict.getByRole("button", { name: "Reload Latest Settings" }).click();
+  // Discarding under the banner fetches the newer settings, as reloading does.
+  await discardButton(page).click();
   await expect(conflict).toHaveCount(0);
   await expect(slideInput(page)).toHaveValue("40");
   await expect(restoredNote(page)).toHaveCount(0);
@@ -799,4 +800,47 @@ test("restores the draft after signing in again, and sign-out removes it", async
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.waitForURL("**/gate");
   expect(await storedDraft(page)).toBeNull();
+});
+
+test("moves the draft on when a save finishes after the page was left", async ({ context, page }) => {
+  await signInCoHost(context);
+  await open(page);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**${SETTINGS}`, async (route) => {
+    if (route.request().method() === "PUT") await held;
+    await route.continue();
+  });
+  await slideInput(page).fill("22");
+  await saveButton(page).click();
+  await expect(page.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await slideInput(page).fill("44");
+  await leave(page);
+  const answered = page.waitForResponse((response) => response.request().method() === "PUT");
+  release();
+  const { updatedAt } = (await (await answered).json()) as { updatedAt: string };
+  await expect.poll(() => storedDraft(page)).toMatchObject({ slideDuration: "44", $meta: { baseUpdatedAt: updatedAt } });
+  await comeBack(page);
+  await expect(slideInput(page)).toHaveValue("44");
+  await expect(restoredNote(page)).toBeVisible();
+  await expect(staleNote(page)).toHaveCount(0);
+  await saveButton(page).click();
+  await expect(saved(page)).toBeVisible();
+  expect(await storedSettings()).toMatchObject({ slide: 44 });
+});
+
+test("treats a restored draft with no starting version as out of date", async ({ context, page }) => {
+  await signInCoHost(context);
+  await open(page);
+  await slideInput(page).fill("22");
+  await page.evaluate((key) => {
+    const fields = JSON.parse(sessionStorage.getItem(key)!);
+    delete fields.$meta;
+    sessionStorage.setItem(key, JSON.stringify(fields));
+  }, DRAFT_KEY);
+  await page.reload();
+  await expect(slideInput(page)).toHaveValue("22");
+  await expect(staleNote(page)).toBeVisible();
+  await saveButton(page).click();
+  await expect(page.getByRole("alert").filter({ hasText: "409 CONFLICT" })).toBeVisible();
 });
