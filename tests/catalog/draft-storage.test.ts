@@ -6,6 +6,7 @@ import {
   draftKeys,
   listDraftKeys,
   readDraft,
+  readDraftMeta,
   writeDraft,
 } from "@/components/catalog/admin/draft-storage";
 import { clearDrafts, registerDraftCleanup } from "@/components/shell/AppHeader";
@@ -43,6 +44,23 @@ describe("draft storage", () => {
     clearDraft(draftKeys.newCocktail);
     expect(readDraft(draftKeys.newCocktail)).toBeNull();
     expect(listDraftKeys()).toEqual(["hb_draft:cocktail:abc"]);
+  });
+
+  it("records when the draft was saved and what it was started from, outside its fields", () => {
+    vi.useFakeTimers({ now: new Date("2026-03-01T12:00:00Z") });
+    writeDraft(draftKeys.cocktail("abc"), { name: "Martini" }, "2026-02-01T00:00:00Z");
+    vi.useRealTimers();
+    expect(readDraft(draftKeys.cocktail("abc"))).toEqual({ name: "Martini" });
+    expect(readDraftMeta(draftKeys.cocktail("abc"))).toEqual({
+      savedAt: "2026-03-01T12:00:00.000Z",
+      baseUpdatedAt: "2026-02-01T00:00:00Z",
+    });
+  });
+
+  it("reads a draft stored before it had metadata", () => {
+    sessionStorage.setItem(draftKeys.newCocktail, JSON.stringify({ name: "Old" }));
+    expect(readDraft(draftKeys.newCocktail)).toEqual({ name: "Old" });
+    expect(readDraftMeta(draftKeys.newCocktail)).toEqual({});
   });
 
   it("uses the hb_draft keys the design names", () => {

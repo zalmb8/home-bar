@@ -27,15 +27,39 @@ export interface Failure {
 
 export type Result<T> = { ok: true; data: T } | Failure;
 
-export async function request<T>(path: string, method = "GET", body?: unknown): Promise<Result<T>> {
+/** The request's timeout joined with the caller's cancel. `done` releases the listeners. */
+function withTimeout(milliseconds: number, signal?: AbortSignal): { signal: AbortSignal; done: () => void } {
+  const timeout = AbortSignal.timeout(milliseconds);
+  const done = () => {};
+  if (!signal) return { signal: timeout, done };
+  if (typeof AbortSignal.any === "function") return { signal: AbortSignal.any([signal, timeout]), done };
+
+  const controller = new AbortController();
+  const sources = [signal, timeout];
+  const forward = () => controller.abort(sources.find((source) => source.aborted)?.reason);
+  sources.forEach((source) => source.addEventListener("abort", forward));
+  if (signal.aborted) forward();
+  return {
+    signal: controller.signal,
+    done: () => sources.forEach((source) => source.removeEventListener("abort", forward)),
+  };
+}
+
+export async function request<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<Result<T>> {
   const form = body instanceof FormData;
+  // A 10 MB upload on a slow phone connection needs far longer than a JSON call.
+  const abort = withTimeout(form ? 120_000 : 15_000, signal);
   try {
     const response = await fetch(path, {
       method,
       cache: "no-store",
       credentials: "same-origin",
-      // A 10 MB upload on a slow phone connection needs far longer than a JSON call.
-      signal: AbortSignal.timeout(form ? 120_000 : 15_000),
+      signal: abort.signal,
       headers: body === undefined || form ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : form ? body : JSON.stringify(body),
     });
@@ -53,6 +77,8 @@ export async function request<T>(path: string, method = "GET", body?: unknown): 
     };
   } catch {
     return { ok: false, status: 0, code: "NETWORK_ERROR", message: "", details: {}, retryAfterSeconds: null };
+  } finally {
+    abort.done();
   }
 }
 

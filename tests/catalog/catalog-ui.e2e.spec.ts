@@ -1097,4 +1097,240 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await card(page, "Picked").getByRole("button", { name: "Edit" }).click();
     await expect(row.getByLabel("Pinned Stocked Bottle").locator("option:checked")).toHaveText("Last Brand");
   });
+
+  /** Holds matching requests until `release` is called. */
+  async function hold(page: Page, url: string, method: string) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(url, async (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      await released;
+      // The page may have given up on it by now.
+      await route.continue().catch(() => {});
+    });
+    return release;
+  }
+
+  coHostTest("STR-024: a draft for a record off this page can be resumed or discarded", async ({ page, context }) => {
+    await signInCoHost(context);
+    await seedManyRows();
+    const [last] = await query<{ id: string; ingredient_id: string }>("SELECT id, ingredient_id FROM stocked_bottles");
+    await page.goto("/admin/inventory");
+    // As stored before drafts carried metadata.
+    await page.evaluate(
+      ({ bottleId, ingredientId }) => {
+        sessionStorage.setItem(
+          `hb_draft:inventory:bottle:${bottleId}`,
+          JSON.stringify({ brandName: "Half Typed", inStock: true, note: "" }),
+        );
+        sessionStorage.setItem(
+          `hb_draft:inventory:new-bottle:${ingredientId}`,
+          JSON.stringify({ brandName: "Second Draft", inStock: true, note: "" }),
+        );
+      },
+      { bottleId: last!.id, ingredientId: last!.ingredient_id },
+    );
+    await page.reload();
+    const banner = page.getByRole("region", { name: "Unsaved inventory drafts" });
+    await expect(banner.getByRole("heading", { name: "Resume unsaved inventory draft" })).toBeVisible();
+    await assertLayout(page);
+
+    await banner.getByRole("button", { name: "Discard New bottle: Second Draft" }).click();
+    expect(await draftKeys(page)).toEqual([`hb_draft:inventory:bottle:${last!.id}`]);
+    await banner.getByRole("button", { name: "Resume Bottle edit: Half Typed" }).click();
+    const form = page.getByRole("form", { name: "Edit bottle Last Brand" });
+    await expect(form.getByLabel("Brand name")).toHaveValue("Half Typed");
+    await expect(banner).toHaveCount(0);
+    await assertLayout(page);
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("list", { name: "Resumed drafts" }).getByText("Half Typed")).toBeVisible();
+    expect(await draftKeys(page)).toEqual([]);
+  });
+
+  coHostTest("STR-024: a restored draft shows its age and warns when the record is newer", async ({ page, context }) => {
+    await signInCoHost(context);
+    const rum = await seedIngredient("Rum", [{ brand: "Dark Brand" }]);
+    await page.goto("/admin/inventory");
+    const card = page.getByRole("listitem", { name: name("Rum"), exact: true });
+    // The Co-Host's own stock change is not someone else's edit.
+    await card.getByRole("button", { name: "Dark Brand: In Stock" }).click();
+    await expect(card.getByRole("button", { name: "Dark Brand: Out of Stock" })).toBeEnabled();
+    await card.getByRole("button", { name: "Edit Dark Brand" }).click();
+    await card.getByLabel("Note (optional)").fill("nearly empty");
+    await page.reload();
+    await expect(card.getByText(/Restored unsaved draft from .*\d/)).toBeVisible();
+    await expect(card.getByText(/changed after this draft was started/)).toHaveCount(0);
+
+    await query("UPDATE stocked_bottles SET updated_at = now() + interval '1 minute' WHERE id = $1", [rum.bottleIds[0]]);
+    await page.reload();
+    await expect(card.getByText(/changed after this draft was started/)).toBeVisible();
+    await expect(card.getByLabel("Note (optional)")).toHaveValue("nearly empty");
+    await assertLayout(page);
+  });
+
+  coHostTest("STR-024: pending chip text is kept, and so is text typed during a save", async ({ page, context }) => {
+    await signInCoHost(context);
+    await seedIngredient("Gin");
+    await page.goto("/admin/cocktails");
+    await page.getByRole("button", { name: "New Cocktail" }).click();
+    await page.getByLabel("Name").fill(name("Slow Save"));
+    await page.getByRole("textbox", { name: "Step 1" }).fill("Stir.");
+    const row = page.getByRole("group", { name: "Ingredient 1" });
+    await pickIngredient(row, "Gin");
+    await row.getByLabel("Unit").fill("top");
+    await page.getByLabel("Flavor profiles (up to 10)").fill("smoky");
+    await page.getByLabel("Tags (up to 15)").fill("winter");
+    await page.reload();
+    await expect(page.getByLabel("Flavor profiles (up to 10)")).toHaveValue("smoky");
+    await expect(page.getByLabel("Tags (up to 15)")).toHaveValue("winter");
+
+    const release = await hold(page, "**/api/v1/cocktails", "POST");
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+    await page.getByLabel("Description").fill("Typed while saving");
+    release();
+    await expect(page.getByText("Changes made while saving are not saved yet.")).toBeVisible();
+    await expect(page.getByLabel("Description")).toHaveValue("Typed while saving");
+    // What was sent is now the saved record's, pending text included.
+    await expect(page.getByRole("button", { name: "Remove smoky" })).toBeVisible();
+    await expect(page.getByLabel("Flavor profiles (up to 10)")).toHaveValue("");
+    const [saved] = await query<{ id: string }>("SELECT id FROM cocktails WHERE name = $1", [name("Slow Save")]);
+    expect(await draftKeys(page)).toEqual([`hb_draft:cocktail:${saved!.id}`]);
+    await page.reload();
+    await expect(page.getByLabel("Description")).toHaveValue("Typed while saving");
+
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    await expect(page.getByText("Cocktail saved.")).toBeVisible();
+    expect(await draftKeys(page)).toEqual([]);
+    expect(await query("SELECT id FROM cocktails")).toHaveLength(1);
+  });
+
+  coHostTest("STR-024: pending chips sent by a save survive an edit to their list", async ({ page, context }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Chips", gin.id);
+    await query("UPDATE cocktails SET flavor_profiles = ARRAY['bitter'], tags = ARRAY['classic'] WHERE id = $1", [id]);
+    await page.goto("/admin/cocktails");
+    await card(page, "Chips").getByRole("button", { name: "Edit" }).click();
+    await page.getByLabel("Flavor profiles (up to 10)").fill("Smoky");
+    await page.getByLabel("Tags (up to 15)").fill("winter");
+
+    const release = await hold(page, `**/api/v1/cocktails/${id}`, "PUT");
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+    await page.getByRole("button", { name: "Remove bitter" }).click();
+    await page.getByRole("button", { name: "Remove classic" }).click();
+    release();
+    await expect(page.getByText("Changes made while saving are not saved yet.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Remove smoky" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Remove winter" })).toBeVisible();
+    const resaved = page.waitForResponse((response) => response.request().method() === "PUT");
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    expect((await resaved).status()).toBe(200);
+    const [saved] = await query("SELECT flavor_profiles, tags FROM cocktails WHERE id = $1", [id]);
+    expect(saved).toEqual({ flavor_profiles: ["smoky"], tags: ["winter"] });
+  });
+
+  coHostTest("STR-024: a re-read keeps typed alt text unless the server's changed", async ({ page, context, provoke }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Alt", gin.id);
+    const body = await heavyPhoto();
+    await photo(id, body);
+    const second = await photo(id, body, 1);
+    await page.goto("/admin/cocktails");
+    await card(page, "Alt").getByRole("button", { name: "Edit" }).click();
+    const gallery = page.getByRole("list", { name: "Gallery" }).getByRole("listitem");
+    const first = page.getByLabel("Alt text for photo 1");
+    await first.fill("Typed, not saved");
+    await page.getByLabel("Alt text for photo 2").fill("Also typed");
+
+    // Another tab renamed the second photo.
+    await query("UPDATE cocktail_photos SET alt_text = 'From another tab' WHERE id = $1", [second]);
+    provoke(503);
+    await page.route("**/photos/*", (route) =>
+      route.request().method() === "PATCH"
+        ? route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } } })
+        : route.fallback(),
+    );
+    await gallery.nth(0).getByRole("button", { name: "Save" }).click();
+    await expect(page.getByLabel("Alt text for photo 2")).toHaveValue("From another tab");
+    await expect(first).toHaveValue("Typed, not saved");
+  });
+
+  coHostTest("STR-024: a bottle list that fails to load can be retried", async ({ page, context, provoke }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin", [{ brand: "Beefeater" }]);
+    await seedCocktail("Pinned", gin.id);
+    await query("UPDATE recipe_items SET pinned_bottle_id = $1", [gin.bottleIds[0]]);
+    provoke(500);
+    await page.route(`**/api/v1/ingredients/${gin.id}`, (route) =>
+      route.fulfill({ status: 500, json: { error: { code: "INTERNAL_ERROR" } } }),
+    );
+    await page.goto("/admin/cocktails");
+    await card(page, "Pinned").getByRole("button", { name: "Edit" }).click();
+    const row = page.getByRole("group", { name: "Ingredient 1" });
+    await expect(row.getByRole("alert")).toContainText("Could not load bottles.");
+    await expect(row.getByText("Loading bottle…")).toHaveCount(0);
+    await assertLayout(page);
+    await page.unroute(`**/api/v1/ingredients/${gin.id}`);
+    await row.getByRole("button", { name: "Retry" }).click();
+    await expect(row.getByLabel("Pinned Stocked Bottle").locator("option:checked")).toHaveText("Beefeater");
+    await expect(row.getByRole("alert")).toHaveCount(0);
+  });
+
+  coHostTest("STR-024: the gallery re-reads after a refusal and guards a running upload", async ({ page, context, provoke }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Gallery", gin.id);
+    const body = await heavyPhoto();
+    await photo(id, body);
+    const second = await photo(id, body, 1);
+    await page.goto("/admin/cocktails");
+    await card(page, "Gallery").getByRole("button", { name: "Edit" }).click();
+    const gallery = page.getByRole("list", { name: "Gallery" }).getByRole("listitem");
+    await expect(gallery).toHaveCount(2);
+
+    // Another tab deleted the second photo.
+    await query("DELETE FROM cocktail_photos WHERE id = $1", [second]);
+    provoke(404);
+    await gallery.nth(1).getByRole("button", { name: "Set as Hero" }).click();
+    await expect(gallery).toHaveCount(1);
+
+    // Another tab added a photo, which the refused upload's re-read shows.
+    await photo(id, body, 1);
+    provoke(503);
+    await page.route("**/photos", (route) =>
+      route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } } }),
+    );
+    const file = { name: "new.jpg", mimeType: "image/jpeg", buffer: Buffer.from("synthetic") };
+    await page.getByLabel("Add photos").setInputFiles(file);
+    await expect(page.getByText("new.jpg: Service temporarily busy — please retry")).toBeVisible();
+    await expect(gallery).toHaveCount(2);
+    await page.unroute("**/photos");
+
+    await hold(page, "**/photos", "POST");
+    await page.getByLabel("Add photos").setInputFiles(file);
+    await expect(page.getByRole("button", { name: "Cancel upload" })).toBeVisible();
+    await assertLayout(page);
+    await page.getByRole("button", { name: "Back to list" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("A photo is still uploading");
+    await assertLayout(page);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Cancel upload" })).toBeVisible();
+
+    const aborted = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/photos"));
+    await page.getByRole("button", { name: "Cancel upload" }).click();
+    await aborted;
+    await expect(page.getByText("Upload cancelled.", { exact: false })).toBeVisible();
+
+    await page.getByLabel("Add photos").setInputFiles(file);
+    const left = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/photos"));
+    await page.getByRole("button", { name: "Back to list" }).click();
+    await dialog.getByRole("button", { name: "Leave and cancel upload" }).click();
+    await left;
+    await expect(card(page, "Gallery")).toBeVisible();
+  });
 });

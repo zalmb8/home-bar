@@ -16,7 +16,7 @@ import {
 import type { IngredientResource, StockedBottleSummary } from "@/modules/catalog/read-service";
 
 import { describe, type Failure } from "./api";
-import { clearDraft, draftKeys, listDraftKeys } from "./draft-storage";
+import { clearDraft, DRAFT_PREFIX, draftKeys, listDraftKeys, readDraft } from "./draft-storage";
 import {
   Badge,
   Field,
@@ -173,6 +173,7 @@ function DraftForm<T extends object, R = unknown>({
   body,
   onSaved,
   onCancel,
+  updatedAt,
   children,
 }: {
   label: string;
@@ -184,9 +185,11 @@ function DraftForm<T extends object, R = unknown>({
   body: (value: T) => object;
   onSaved: (data: R) => void;
   onCancel: () => void;
+  /** Of the record being edited. */
+  updatedAt?: string;
   children: (value: T, set: (patch: Partial<T>) => void) => ReactNode;
 }) {
-  const draft = useDraft<T>(draftKey, baseline);
+  const draft = useDraft<T>(draftKey, baseline, updatedAt);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
 
@@ -207,7 +210,7 @@ function DraftForm<T extends object, R = unknown>({
       }}
     >
       <p className="break-words font-medium">{label}</p>
-      <RestoredBanner restored={draft.restored} onDiscard={draft.discard} />
+      <RestoredBanner restored={draft.restored} savedAt={draft.savedAt} stale={draft.stale} onDiscard={draft.discard} />
       {children(draft.value, draft.set)}
       <Problem failure={failure} draft />
       <div className="flex flex-wrap gap-2">
@@ -325,7 +328,8 @@ function BottleRow({ bottle, ingredient, call, toast, apply }: CardProps & { bot
         url={`/api/v1/bottles/${bottle.id}/stock`}
         call={call}
         onDone={(data) => {
-          apply(changeBottle(bottle.id, { inStock: data.bottle.inStock }));
+          const { inStock, updatedAt } = data.bottle;
+          apply((current) => ({ ...changeBottle(bottle.id, { inStock, updatedAt })(current), updatedAt }));
           toast(affected(data.affectedMakeableCocktailCount));
         }}
       />
@@ -352,6 +356,7 @@ function BottleRow({ bottle, ingredient, call, toast, apply }: CardProps & { bot
           label={`Edit bottle ${bottle.brandName}`}
           draftKey={draftKeys.bottle(bottle.id)}
           baseline={{ brandName: bottle.brandName, inStock: bottle.inStock, note: bottle.note ?? "" }}
+          updatedAt={bottle.updatedAt}
           call={call}
           url={`/api/v1/bottles/${bottle.id}`}
           method="PATCH"
@@ -359,7 +364,8 @@ function BottleRow({ bottle, ingredient, call, toast, apply }: CardProps & { bot
           body={({ brandName, note }) => ({ brandName, note })}
           onSaved={(data) => {
             setEditing(false);
-            apply(changeBottle(bottle.id, { brandName: data.bottle.brandName, note: data.bottle.note }));
+            const { brandName, note, updatedAt } = data.bottle;
+            apply((current) => ({ ...changeBottle(bottle.id, { brandName, note, updatedAt })(current), updatedAt }));
             toast("Bottle saved.");
           }}
           onCancel={() => setEditing(false)}
@@ -432,8 +438,8 @@ function IngredientCard(props: CardProps) {
           inStock={ingredient.inStock}
           url={`/api/v1/ingredients/${ingredient.id}/stock`}
           call={call}
-          onDone={({ inStock, directInStock, affectedMakeableCocktailCount }) => {
-            apply((current) => ({ ...current, inStock, directInStock }));
+          onDone={({ inStock, directInStock, updatedAt, affectedMakeableCocktailCount }) => {
+            apply((current) => ({ ...current, inStock, directInStock, updatedAt }));
             toast(affected(affectedMakeableCocktailCount));
           }}
         />
@@ -491,12 +497,13 @@ function IngredientCard(props: CardProps) {
           body={(value) => value}
           onSaved={({ bottle, affectedMakeableCocktailCount }) => {
             setAdding(false);
-            apply((current) =>
-              withBottles(
+            apply((current) => ({
+              ...withBottles(
                 current,
                 [...(current.bottles ?? []), bottle].sort((a, b) => a.brandName.localeCompare(b.brandName, "en") || a.id.localeCompare(b.id)),
               ),
-            );
+              updatedAt: bottle.updatedAt,
+            }));
             toast(affected(affectedMakeableCocktailCount));
           }}
           onCancel={() => setAdding(false)}
@@ -521,13 +528,14 @@ function IngredientCard(props: CardProps) {
           label={`Edit ingredient ${ingredient.name}`}
           draftKey={draftKeys.ingredient(ingredient.id)}
           baseline={{ name: ingredient.name, category: ingredient.category }}
+          updatedAt={ingredient.updatedAt}
           call={call}
           url={`/api/v1/ingredients/${ingredient.id}`}
           method="PATCH"
           body={({ name, category }) => ({ name, category })}
-          onSaved={({ name, category }) => {
+          onSaved={({ name, category, updatedAt }) => {
             setEditing(false);
-            apply((current) => ({ ...current, name, category }));
+            apply((current) => ({ ...current, name, category, updatedAt }));
             toast("Ingredient saved.");
           }}
           onCancel={() => setEditing(false)}
@@ -551,6 +559,126 @@ function IngredientCard(props: CardProps) {
   );
 }
 
+type DraftKind = "ingredient" | "new-bottle" | "bottle";
+
+interface StoredDraft {
+  key: string;
+  kind: DraftKind;
+  /** The ingredient's id, or for `bottle` the bottle's. */
+  id: string;
+  label: string;
+}
+
+const DRAFT_KINDS: Record<DraftKind, string> = {
+  ingredient: "Ingredient edit",
+  "new-bottle": "New bottle",
+  bottle: "Bottle edit",
+};
+
+/** Drafts that belong to an existing record; the new-ingredient form is on every page. */
+function storedInventoryDrafts(): StoredDraft[] {
+  const prefix = `${DRAFT_PREFIX}inventory:`;
+  return listDraftKeys().flatMap((key) => {
+    if (!key.startsWith(prefix)) return [];
+    const [kind, id] = key.slice(prefix.length).split(":");
+    if (!id || !kind || !(kind in DRAFT_KINDS)) return [];
+    const value = readDraft<{ name: string; brandName: string }>(key);
+    return [{ key, kind: kind as DraftKind, id, label: value?.brandName || value?.name || "" }];
+  });
+}
+
+const isShown = (draft: StoredDraft, shown: IngredientResource[]) =>
+  draft.kind === "bottle"
+    ? shown.some((ingredient) => ingredient.bottles?.some((bottle) => bottle.id === draft.id))
+    : shown.some((ingredient) => ingredient.id === draft.id);
+
+/** The ingredient whose card holds the draft's form. No route reads one bottle, so bottles are paged. */
+async function findIngredient(draft: StoredDraft, call: Call) {
+  let ingredientId = draft.kind === "bottle" ? null : draft.id;
+  for (let offset = 0; !ingredientId; offset += 100) {
+    const page = await call<{ items: { id: string; ingredientId: string }[]; pagination: { hasMore: boolean } }>(
+      `/api/v1/bottles?limit=100&offset=${offset}`,
+    );
+    if (!page.ok) return page;
+    ingredientId = page.data.items.find((bottle) => bottle.id === draft.id)?.ingredientId ?? null;
+    if (!ingredientId && !page.data.pagination.hasMore) return null;
+  }
+  return call<IngredientResource>(`/api/v1/ingredients/${ingredientId}`);
+}
+
+function DraftBanner({
+  drafts,
+  call,
+  onResume,
+  onDiscard,
+}: {
+  drafts: StoredDraft[];
+  call: Call;
+  onResume: (ingredient: IngredientResource) => void;
+  onDiscard: (draft: StoredDraft) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (drafts.length === 0) return null;
+
+  async function resume(draft: StoredDraft) {
+    setBusy(true);
+    setError(null);
+    const result = await findIngredient(draft, call);
+    setBusy(false);
+    if (result?.ok) return onResume(result.data);
+    setError(
+      !result || result.status === 404
+        ? "That record no longer exists. Discard the draft."
+        : describe(result),
+    );
+  }
+
+  return (
+    <section aria-label="Unsaved inventory drafts" className="space-y-2 rounded-lg border border-amber-500 p-3">
+      <h2 className="font-semibold">Resume unsaved inventory draft</h2>
+      <ul className="space-y-2">
+        {drafts.map((draft) => {
+          const title = `${DRAFT_KINDS[draft.kind]}${draft.label && `: ${draft.label}`}`;
+          return (
+            <li key={draft.key} className="flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0 break-words text-sm text-neutral-300">{title}</p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  aria-label={`Resume ${title}`}
+                  className={buttonPrimary}
+                  disabled={busy}
+                  onClick={() => resume(draft)}
+                >
+                  Resume
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Discard ${title}`}
+                  className={buttonSecondary}
+                  disabled={busy}
+                  onClick={() => {
+                    setError(null);
+                    onDiscard(draft);
+                  }}
+                >
+                  Discard
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {error && (
+        <p role="alert" className={errorClass}>
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function InventoryManager({ initial, categories }: { initial: InitialPage; categories: readonly string[] }) {
   const hydrated = useHydrated();
   const { call, expired, forbidden } = useCatalogApi();
@@ -558,6 +686,13 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
   const [adding, setAdding] = useState(false);
   const [message, setMessage] = useState("");
   const { setPage } = list;
+  const [drafts, setDrafts] = useState<StoredDraft[]>([]);
+  // Cards brought up from the banner, for records the current page does not hold.
+  const [resumed, setResumed] = useState<IngredientResource[]>([]);
+  const extra = resumed.filter((one) => !list.page.items.some((item) => item.id === one.id));
+
+  // Read again whenever other cards are shown, since leaving a card leaves its draft behind.
+  useEffect(() => setDrafts(storedInventoryDrafts()), [list.page.items, resumed]);
 
   useEffect(() => {
     if (listDraftKeys().includes(draftKeys.newIngredient)) setAdding(true);
@@ -571,8 +706,11 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
 
   // Changed in place, so a card does not jump or vanish under the finger that just tapped it.
   const apply = useCallback(
-    (id: string, change: Parameters<Apply>[0]) =>
-      setPage((page) => ({ ...page, items: page.items.map((item) => (item.id === id ? change(item) : item)) })),
+    (id: string, change: Parameters<Apply>[0]) => {
+      const changed = (items: IngredientResource[]) => items.map((item) => (item.id === id ? change(item) : item));
+      setPage((page) => ({ ...page, items: changed(page.items) }));
+      setResumed(changed);
+    },
     [setPage],
   );
 
@@ -601,6 +739,33 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
           <button type="button" className={buttonPrimary} disabled={!hydrated} onClick={() => setAdding(true)}>
             New Ingredient
           </button>
+        )}
+        <DraftBanner
+          drafts={drafts.filter((draft) => !isShown(draft, [...list.page.items, ...extra]))}
+          call={call}
+          onResume={(ingredient) => setResumed((current) => [...current.filter((one) => one.id !== ingredient.id), ingredient])}
+          onDiscard={(draft) => {
+            clearDraft(draft.key);
+            setDrafts(storedInventoryDrafts());
+          }}
+        />
+        {extra.length > 0 && (
+          <ul aria-label="Resumed drafts" className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+            {extra.map((ingredient) => (
+              <IngredientCard
+                key={ingredient.id}
+                ingredient={ingredient}
+                categories={categories}
+                call={call}
+                toast={setMessage}
+                apply={(change) => apply(ingredient.id, change)}
+                onDeleted={() => {
+                  setResumed((current) => current.filter((one) => one.id !== ingredient.id));
+                  list.reload();
+                }}
+              />
+            ))}
+          </ul>
         )}
         <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
           <input

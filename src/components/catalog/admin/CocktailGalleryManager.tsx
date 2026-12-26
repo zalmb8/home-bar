@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { buttonDanger, buttonSecondary, cardClass, errorClass, inputClass } from "@/components/access/ui";
 import type { CocktailDetail } from "@/modules/catalog/read-service";
@@ -22,8 +22,17 @@ interface Problem {
 
 let nextProblem = 0;
 
+const BUSY_REASONS = ["image_pipeline_busy", "photo_upload_busy"];
+
+/** A lost session or role, which a second request could not get past either. */
+const refused = (failure: Failure) => isSignedOut(failure) || failure.code === "FORBIDDEN_COHOST_REQUIRED";
+
 const uploadMessage = (file: File, failure: Failure) => {
-  if (failure.status === 503) return `${file.name}: Image processor busy — retry in 5s`;
+  if (failure.status === 503) {
+    return BUSY_REASONS.includes(failure.details.reason ?? "")
+      ? `${file.name}: Image processor busy — retry in 5s`
+      : `${file.name}: Service temporarily busy — please retry`;
+  }
   if (failure.status === 413) return `${file.name} exceeds the 10 MB limit`;
   return `${file.name}: ${describe(failure)}`;
 };
@@ -32,15 +41,32 @@ export function CocktailGalleryManager({
   cocktailId,
   initialPhotos,
   call,
+  onUploading,
 }: {
   cocktailId: string | null;
   initialPhotos: Photo[];
   call: Call;
+  onUploading: (uploading: boolean) => void;
 }) {
   const [photos, setPhotos] = useState(initialPhotos);
   const [problems, setProblems] = useState<Problem[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [cancelled, setCancelled] = useState(false);
+  const inFlight = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      inFlight.current?.abort();
+      inFlight.current = null;
+    },
+    [],
+  );
+  // By photo id. Bumped when a re-read brings different alt text, which remounts that input with it;
+  // the others keep what is typed in them.
+  const [reread, setReread] = useState<Record<string, number>>({});
+  const shown = useRef(photos);
+  shown.current = photos;
 
   if (!cocktailId) {
     return (
@@ -53,8 +79,28 @@ export function CocktailGalleryManager({
   const base = `/api/v1/cocktails/${cocktailId}/photos`;
   const full = photos.length >= MAX_PHOTOS;
 
+  /** Shows what the server holds now: another tab, or a cancelled upload, may have changed it. */
+  async function reconcile() {
+    const result = await call<CocktailDetail>(`/api/v1/cocktails/${cocktailId}`);
+    if (!result.ok) return;
+    const changed = result.data.photos.filter((photo) =>
+      shown.current.some((other) => other.id === photo.id && other.altText !== photo.altText),
+    );
+    setPhotos(result.data.photos);
+    setReread((counts) => ({
+      ...counts,
+      ...Object.fromEntries(changed.map(({ id }) => [id, (counts[id] ?? 0) + 1])),
+    }));
+  }
+
   async function upload(files: File[]) {
+    const controller = new AbortController();
+    inFlight.current = controller;
     setBusy(true);
+    setUploading(true);
+    onUploading(true);
+    setCancelled(false);
+    let failed = false;
     for (const file of files) {
       if (file.size > MAX_FILE_BYTES) {
         setProblems((list) => [...list, { id: nextProblem++, message: `${file.name} exceeds the 10 MB limit` }]);
@@ -62,7 +108,8 @@ export function CocktailGalleryManager({
       }
       const form = new FormData();
       form.set("file", file);
-      const result = await call<Photo>(base, "POST", form);
+      const result = await call<Photo>(base, "POST", form, controller.signal);
+      if (controller.signal.aborted) break;
       if (result.ok) {
         setPhotos((list) => [...list, result.data].sort((a, b) => a.displayOrder - b.displayOrder));
       } else {
@@ -70,9 +117,16 @@ export function CocktailGalleryManager({
         const retry = result.status === 429 || result.status === 503 ? file : undefined;
         setProblems((list) => [...list, { id: nextProblem++, message: uploadMessage(file, result), retry }]);
         // The remaining files would be refused too, after being sent in full.
-        if (isSignedOut(result) || result.code === "FORBIDDEN_COHOST_REQUIRED") break;
+        if (refused(result)) break;
+        failed = true;
       }
     }
+    // The gallery was left: the upload guard may now belong to another editor.
+    if (inFlight.current !== controller) return;
+    inFlight.current = null;
+    setUploading(false);
+    onUploading(false);
+    if (controller.signal.aborted || failed) await reconcile();
     setBusy(false);
   }
 
@@ -80,7 +134,10 @@ export function CocktailGalleryManager({
     setBusy(true);
     setError(null);
     const failure = await work();
-    if (failure) setError(describe(failure));
+    if (failure) {
+      setError(describe(failure));
+      if (!refused(failure)) await reconcile();
+    }
     setBusy(false);
   }
 
@@ -146,6 +203,23 @@ export function CocktailGalleryManager({
           }}
         />
       </label>
+      {uploading && (
+        <button
+          type="button"
+          className={buttonSecondary}
+          onClick={() => {
+            inFlight.current?.abort();
+            setCancelled(true);
+          }}
+        >
+          Cancel upload
+        </button>
+      )}
+      {cancelled && (
+        <p role="status" className="text-sm text-amber-300">
+          Upload cancelled. A photo that was already sent may still be saved.
+        </p>
+      )}
       {problems.length > 0 && (
         <ul className="space-y-2">
           {problems.map((problem) => (
@@ -199,6 +273,7 @@ export function CocktailGalleryManager({
               }}
             >
               <input
+                key={reread[photo.id] ?? 0}
                 name="altText"
                 aria-label={`Alt text for photo ${index + 1}`}
                 placeholder="Alt text"
