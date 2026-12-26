@@ -36,6 +36,7 @@ async function run(config: FullConfig): Promise<void> {
     forwardSigterm();
     const databaseUrl = disposableDatabaseUrl();
     await sweepStaleLeftovers(databaseUrl);
+    if (runState.tearingDown) return;
     await assertServerUsesDatabase(ORIGIN, databaseUrl);
     return;
   }

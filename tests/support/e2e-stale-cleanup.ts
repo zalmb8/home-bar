@@ -39,9 +39,9 @@ function settings(options: SweepOptions) {
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * When the database was created, going by its PG_VERSION file (which takes a superuser, or
- * pg_read_server_files, to read) and otherwise by an ISO timestamp in its comment. Undefined when
- * neither says, and such a database is kept.
+ * When the database was created, going by its PG_VERSION file (which takes a superuser, or EXECUTE
+ * on pg_stat_file) and otherwise by an ISO timestamp in its comment. Undefined when neither says, and
+ * such a database is kept.
  */
 async function createdAt(client: Queryable, oid: string, comment: unknown): Promise<number | undefined> {
   try {
@@ -67,7 +67,10 @@ export async function sweepStaleDatabases(client: Queryable, options: SweepOptio
     [DATABASE_PATTERN],
   );
   const dropped: string[] = [];
+  // By the real clock, not `now`: stalled drops must not each hold up the setup until they time out.
+  const deadline = Date.now() + 30_000;
   for (const row of rows) {
+    if (Date.now() >= deadline) break;
     const name = String(row.name);
     // The name goes into the statement unquoted, so anything unusual is left alone.
     if (!/^[a-z0-9_]+$/.test(name) || !only(name)) continue;
@@ -101,6 +104,8 @@ export function sweepStaleDirectories(options: SweepOptions = {}): string[] {
     try {
       const stats = lstatSync(path);
       if (!stats.isDirectory() || now - stats.mtimeMs <= maxAgeMs) continue;
+      // A shared /tmp also holds other users' runs.
+      if (process.getuid && stats.uid !== process.getuid()) continue;
       rmSync(path, { recursive: true, force: true });
       removed.push(name);
     } catch (error) {

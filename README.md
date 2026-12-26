@@ -142,7 +142,7 @@ DATABASE_URL="postgresql://homebar:homebar@127.0.0.1:5433/homebar_test" \
 ```
 
 ### Playwright End-to-End Tests
-Playwright builds the standalone server if the build is out of date, then runs test files in parallel. Each worker gets its own server, media directory, server log and database, cloned from a template migrated once per run and dropped afterwards. `TEST_DATABASE_URL` must name a `_test`-suffixed PostgreSQL database (non-`_test` databases are refused as a safety guard), on a server where that user can create databases. A run that is killed outright cannot clean up, so each run first removes `homebar_e2etpl_*` and `homebar_e2e_w*` databases and `home-bar-e2e-*` temporary directories that are more than 24 hours old (a database only if nothing is connected to it):
+Playwright builds the standalone server if the build is out of date, then runs test files in parallel. Each worker gets its own server, media directory, server log and database, cloned from a template migrated once per run and dropped afterwards. `TEST_DATABASE_URL` must name a `_test`-suffixed PostgreSQL database (non-`_test` databases are refused as a safety guard), on a server where that user can create databases. A run that is killed outright cannot clean up, so each run first removes `homebar_e2etpl_*` and `homebar_e2e_w*` databases and `home-bar-e2e-*` temporary directories that are more than 24 hours old (a database only if nothing is connected to it). Databases are only removed if the user is a superuser or may execute `pg_stat_file`.
 ```bash
 docker compose up -d --wait postgres_test
 
@@ -193,7 +193,7 @@ A server named by `E2E_BASE_URL` must already be running and migrated, share the
 | `TRUSTED_PROXY_IP_HEADER` | `x-forwarded-for` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Any placeholders, such as `test-client` and `test-secret`. |
 
-The tests also need `E2E_SERVER_LOG`: a file that the server's output is being written to while they run (for a container, `docker logs -f <name> > server.log 2>&1 &`). The leak scan makes the server log a request and fails if that line never reaches the file.
+The access UI tests also need `E2E_SERVER_LOG`: a file that the server's output is being written to while they run (for a container, `docker logs -f <name> > server.log 2>&1 &`). The leak scan makes the server log a request and fails if that line never reaches the file.
 
 #### Real-time soak against a 512 MB container
 
