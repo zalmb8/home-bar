@@ -169,6 +169,20 @@ const revoke = (id: string, cookie: string[]) =>
     method: "DELETE",
     cookie,
   });
+/** The `request_failed_closed` causes logged while `work` runs. */
+async function failClosedCauses(work: () => Promise<unknown>) {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await work();
+    return warn.mock.calls
+      .map(([line]) => JSON.parse(line as string) as { event: string; code: string; requestId: string })
+      .filter((entry) => entry.event === "request_failed_closed")
+      .map((entry) => [entry.code, entry.requestId]);
+  } finally {
+    warn.mockRestore();
+  }
+}
+const REQUEST_ID = "req_failclosed";
 const bucketCount = async (key: string) =>
   (await getDb().select().from(schema.rateLimitBuckets).where(eq(schema.rateLimitBuckets.bucketKey, key)))[0]?.count;
 
@@ -392,6 +406,38 @@ describe("T18 House Code", () => {
     }
   });
 
+  it("names the cause of a fail-closed 503 on view, rotate and replay (#140)", async () => {
+    const host = await session(hostId);
+    const headers = { "x-request-id": REQUEST_ID };
+    const rotateOptions = {
+      cookie: [host.cookie],
+      headers: { ...headers, "idempotency-key": "bad-envelope" },
+      body: { confirmEpochRotation: true },
+    };
+    expect((await rotateWith(rotateOptions)).status).toBe(200);
+    await getDb()
+      .update(schema.idempotencyKeys)
+      .set({ responseBody: [] })
+      .where(eq(schema.idempotencyKeys.idempotencyKey, "bad-envelope"));
+    expect(await failClosedCauses(() => rotateWith(rotateOptions))).toEqual([
+      ["IDEMPOTENCY_ENVELOPE_INVALID", REQUEST_ID],
+    ]);
+
+    const [saved] = await getDb().select().from(schema.guestAccessPolicy);
+    await getDb().delete(schema.guestAccessPolicy);
+    try {
+      for (const run of [
+        () => send(getHouseCode, "/api/v1/access/house-code", { cookie: [host.cookie], headers }),
+        () => rotateWith({ ...rotateOptions, headers }),
+      ]) {
+        const causes = await failClosedCauses(async () => expect((await run()).status).toBe(503));
+        expect(causes).toEqual([["GUEST_ACCESS_POLICY_MISSING", REQUEST_ID]]);
+      }
+    } finally {
+      await getDb().insert(schema.guestAccessPolicy).values(saved!);
+    }
+  });
+
   it("logs a secret-free diagnostic when the ciphertext cannot be opened", async () => {
     const host = await session(hostId);
     const [saved] = await getDb().select().from(schema.guestAccessPolicy);
@@ -413,6 +459,11 @@ describe("House Code unlock", () => {
       headers: admin.headers,
       body: { houseCode: "NEGRONI-2026", confirmEpochRotation: true },
     });
+  });
+
+  it("answers 422, not 500, for a lone surrogate (#45)", async () => {
+    const res = await unlockWith("NEGRONI-\ud800");
+    expect([res.status, res.code]).toEqual([422, "VALIDATION_ERROR"]);
   });
 
   it("sets a pass for guests and preserves a Co-Host", async () => {
@@ -480,7 +531,11 @@ describe("House Code unlock", () => {
       const ip = nextIp();
       try {
         await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(CAP), { timeout: 10_000 });
-        const refused = await unlockWith("WRONG-CODE", { ip });
+        let refused!: Awaited<ReturnType<typeof unlockWith>>;
+        const causes = await failClosedCauses(async () => {
+          refused = await unlockWith("WRONG-CODE", { ip, headers: { "x-request-id": REQUEST_ID } });
+        });
+        expect(causes).toEqual([["SCRYPT_CAPACITY_EXHAUSTED", REQUEST_ID]]);
         expect([refused.status, refused.code]).toEqual([503, "SERVICE_UNAVAILABLE"]);
         expect(refused.headers.get("retry-after")).toBe("1");
         expect(spy).toHaveBeenCalledTimes(CAP);
@@ -565,7 +620,8 @@ describe("T19 Invite Links", () => {
     expect((await enter("invite", res.body.inviteUrl.split("?t=")[1])).headers.get("location")).toBe("/");
     for (const ttlSeconds of [3599, 604_801]) {
       const bad = await mint({ headers: write.headers, body: { ttlSeconds } });
-      expect([bad.status, bad.body.error.details.fields[0].code]).toEqual([422, "out_of_range"]);
+      expect(bad.status).toBe(422);
+      expect(bad.body.error.details.fields[0]).toMatchObject({ code: "out_of_range", min: 3600, max: 604_800 });
     }
     for (const ttlSeconds of [3600, 604_800]) {
       expect((await mint({ headers: write.headers, body: { ttlSeconds } })).status).toBe(201);
@@ -697,6 +753,89 @@ describe("T30 expiry", () => {
       handoffCiphertext: null,
       handoffNonce: null,
     });
+  });
+
+  it("revokes the display of a pairing claimed too late (#61)", async () => {
+    const pairing = await approvedPairing();
+    const { displaySessionId } = await pairingRow(pairing.pairingId);
+    await expire(pairing.pairingId);
+    await claimWith(pairing.poll);
+    expect((await displayRow(displaySessionId!)).revokedAt).not.toBeNull();
+  });
+
+  it("revokes the display of a pairing that is never claimed (#61)", async () => {
+    for (const trigger of [
+      () => newPairing(),
+      async () => approveWith("ABCD-EFGH", { cookie: [(await session(hostId)).cookie] }),
+      async () => send(listDisplays, "/api/v1/promotion/displays", { cookie: [(await session(hostId)).cookie] }),
+    ]) {
+      const pairing = await approvedPairing();
+      const { displaySessionId } = await pairingRow(pairing.pairingId);
+      await expire(pairing.pairingId);
+      await trigger();
+      expect((await displayRow(displaySessionId!)).revokedAt).not.toBeNull();
+    }
+  });
+
+  it("wipes the pending handoff when its display is revoked before the claim (#61)", async () => {
+    const host = await session(hostId);
+    for (const act of [
+      (id: string) => revoke(id, [host.cookie]),
+      () => send(revokeAll, "/api/v1/promotion/displays", { method: "DELETE", cookie: [host.cookie] }),
+    ]) {
+      const pairing = await approvedPairing();
+      await act((await pairingRow(pairing.pairingId)).displaySessionId!);
+      expect(await pairingRow(pairing.pairingId)).toMatchObject({
+        status: "expired",
+        handoffCiphertext: null,
+        handoffNonce: null,
+      });
+      const res = await claimWith(pairing.poll);
+      expect([res.status, res.code, res.cookie("hb_display")]).toEqual([401, "PAIRING_CODE_INVALID", undefined]);
+    }
+  });
+
+  it("issues no cookie for a display already revoked at claim time (#61)", async () => {
+    const pairing = await approvedPairing();
+    const { displaySessionId } = await pairingRow(pairing.pairingId);
+    await getDb()
+      .update(schema.promotionDisplaySessions)
+      .set({ revokedAt: new Date(), revokedReason: "revoke_all" })
+      .where(eq(schema.promotionDisplaySessions.id, displaySessionId!));
+    const res = await claimWith(pairing.poll);
+    expect([res.status, res.code, res.cookie("hb_display")]).toEqual([401, "PAIRING_CODE_INVALID", undefined]);
+    expect(await pairingRow(pairing.pairingId)).toMatchObject({ status: "expired", handoffCiphertext: null });
+  });
+
+  it("prunes codes more than 24 hours past expiry, revoking unclaimed displays first (#45)", async () => {
+    const ended = async (hours: number, status: "approved" | "expired" | "claimed") => {
+      const pairing = await approvedPairing();
+      const { displaySessionId } = await pairingRow(pairing.pairingId);
+      await getDb()
+        .update(schema.displayPairingCodes)
+        .set({
+          status,
+          expiresAt: ago(hours * 3_600_000),
+          ...(status === "approved"
+            ? {}
+            : { handoffCiphertext: null, handoffNonce: null, claimedAt: status === "claimed" ? new Date() : null }),
+        })
+        .where(eq(schema.displayPairingCodes.id, pairing.pairingId));
+      return { id: pairing.pairingId, displaySessionId: displaySessionId! };
+    };
+    // "expired" with a live display is what the code before #61 left behind.
+    const legacy = await ended(25, "expired");
+    const claimed = await ended(25, "claimed");
+    const recent = await ended(23, "claimed");
+    const elapsed = await ended(25, "approved");
+    await newPairing();
+
+    for (const gone of [legacy, claimed, elapsed]) expect(await pairingRow(gone.id)).toBeUndefined();
+    expect(await pairingRow(recent.id)).toBeDefined();
+    for (const unclaimed of [legacy, elapsed]) {
+      expect((await displayRow(unclaimed.displaySessionId)).revokedAt).not.toBeNull();
+    }
+    expect((await displayRow(claimed.displaySessionId)).revokedAt).toBeNull();
   });
 
   it("wipes unclaimed handoffs opportunistically on create and approve", async () => {

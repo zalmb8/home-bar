@@ -54,8 +54,8 @@ export const PATCH = (request: Request, context: Context): Promise<Response> =>
   });
 
 export const DELETE = (request: Request, context: Context): Promise<Response> =>
-  accessRoute(request, COCKTAIL_DELETE_POLICY, async () => {
+  accessRoute(request, COCKTAIL_DELETE_POLICY, async (auth) => {
     const id = await cocktailIdOf(context);
     const query = parseCocktailDeleteQuery(new URL(request.url).searchParams);
-    return { body: await deleteCocktail(id, query) };
+    return { body: await deleteCocktail(id, query, auth.requestId) };
   });

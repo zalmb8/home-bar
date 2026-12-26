@@ -11,7 +11,13 @@ export const POST = (request: Request): Promise<Response> =>
     const { ttlSeconds = INVITE_TTL.default } = parseBody(rawBody, inviteBody);
     if (ttlSeconds < INVITE_TTL.min || ttlSeconds > INVITE_TTL.max) {
       throw validationError([
-        { field: "ttlSeconds", code: "out_of_range", message: "ttlSeconds must be between 3600 and 604800" },
+        {
+          field: "ttlSeconds",
+          code: "out_of_range",
+          message: `ttlSeconds must be between ${INVITE_TTL.min} and ${INVITE_TTL.max}`,
+          min: INVITE_TTL.min,
+          max: INVITE_TTL.max,
+        },
       ]);
     }
     const outcome = await withIdempotencyKey({
@@ -20,7 +26,8 @@ export const POST = (request: Request): Promise<Response> =>
       method: "POST",
       path: new URL(request.url).pathname,
       requestFingerprint: rawBody,
-      execute: async (tx) => ({ statusCode: 201, body: await mintInviteLink(tx, ttlSeconds) }),
+      requestId: auth.requestId,
+      execute: async (tx) => ({ statusCode: 201, body: await mintInviteLink(tx, ttlSeconds, auth.requestId) }),
     });
     return { status: outcome.statusCode, body: outcome.body };
   });

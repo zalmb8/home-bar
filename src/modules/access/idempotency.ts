@@ -7,7 +7,7 @@ import { getDb, guardedTransaction, type DbExecutor, type DbTransaction } from "
 import { idempotencyKeys } from "@/db/schema/access";
 import { AppError, badRequest, conflict, serviceUnavailable } from "@/lib/http/errors";
 import { timingSafeEqualBytes } from "./crypto";
-import { logDbWarning } from "./rate-limit";
+import { failClosed, logDbWarning } from "./rate-limit";
 
 const KEY_FORMAT = /^[\x21-\x7e]{1,128}$/;
 const TTL_MS = 86_400_000;
@@ -21,6 +21,8 @@ interface Fingerprint {
   method: string;
   path: string;
   requestFingerprint: string | Buffer;
+  /** Only names the request in logs. */
+  requestId?: string;
 }
 
 function assertKeyFormat(key: string): void {
@@ -42,7 +44,7 @@ function replay(row: typeof idempotencyKeys.$inferSelect, input: Fingerprint, ha
     throw conflict("IDEMPOTENCY_KEY_CONFLICT", "This Idempotency-Key was already used for a different request.");
   }
   const envelope = envelopeSchema.safeParse(row.responseBody);
-  if (!envelope.success) throw serviceUnavailable();
+  if (!envelope.success) throw failClosed("IDEMPOTENCY_ENVELOPE_INVALID", input.requestId);
   return { statusCode: row.statusCode, body: envelope.data.body ?? null };
 }
 
@@ -54,6 +56,7 @@ export async function withIdempotencyKey<T>(input: {
   method: string;
   path: string;
   requestFingerprint: string | Buffer;
+  requestId?: string;
   sanitizeForCache?: (body: T) => unknown;
   execute: (tx: DbTransaction) => Promise<{ statusCode: number; body: T }>;
 }): Promise<{ statusCode: number; body: unknown; replayed: boolean }> {

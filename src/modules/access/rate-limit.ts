@@ -35,9 +35,9 @@ export function logDbWarning(event: string, err: unknown, requestId?: string): v
 }
 
 /** Names the cause of a deliberate 503, which the response body does not. */
-export function failClosed(code: string, requestId?: string): AppError {
+export function failClosed(code: string, requestId?: string, retryAfterSeconds?: number): AppError {
   logDbWarning("request_failed_closed", { name: "FailClosed", code }, requestId);
-  return serviceUnavailable();
+  return serviceUnavailable(retryAfterSeconds);
 }
 
 // Trusted client IP.

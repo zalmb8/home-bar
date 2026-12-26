@@ -325,20 +325,20 @@ export function replaceCocktail(id: string, input: CocktailInput, viewer: Cockta
 }
 
 /** Fails closed: without an authoritative count nothing is deleted. */
-async function totalReviews(tx: DbTransaction, cocktailId: string): Promise<number> {
+async function totalReviews(tx: DbTransaction, cocktailId: string, requestId?: string): Promise<number> {
   try {
     return await adapters.getCocktailTotalReviewCount(tx, cocktailId);
   } catch (error) {
-    logDbWarning("review_projection_unavailable", error);
+    logDbWarning("review_projection_unavailable", error, requestId);
     throw serviceUnavailable();
   }
 }
 
-export async function deleteCocktail(id: string, query: CocktailDeleteQuery) {
+export async function deleteCocktail(id: string, query: CocktailDeleteQuery, requestId?: string) {
   const result = await write(async (tx) => {
     // Blocks review inserts, whose foreign key needs a share lock on this row, until commit.
     await lockCocktail(tx, id);
-    const reviewCount = await totalReviews(tx, id);
+    const reviewCount = await totalReviews(tx, id, requestId);
     const photos = await tx.select({ id: cocktailPhotos.id }).from(cocktailPhotos).where(eq(cocktailPhotos.cocktailId, id));
     const photoCount = photos.length;
 
@@ -368,7 +368,7 @@ export async function deleteCocktail(id: string, query: CocktailDeleteQuery) {
     adapters.triggerOutboxDrain();
   } catch (error) {
     // The delete has committed; the retry sweeper drains what this missed.
-    logDbWarning("outbox_drain_trigger_failed", error);
+    logDbWarning("outbox_drain_trigger_failed", error, requestId);
   }
   return result;
 }

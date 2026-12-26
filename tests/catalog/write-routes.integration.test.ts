@@ -495,6 +495,26 @@ describe("T17 guarded Cocktail deletion", () => {
     expect([again.status, again.error.code]).toEqual([404, "NOT_FOUND"]);
   });
 
+  it("logs the request ID when the review count cannot be read (#140)", async () => {
+    const { id } = await seeded(0, 0);
+    setCatalogWriteAdaptersForTest({
+      getCocktailTotalReviewCount: async () => {
+        throw new Error("unavailable");
+      },
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await deleteCocktail(id, "", { ...host, "x-request-id": "req_delete140" });
+      expect(result.status).toBe(503);
+      expect(warn.mock.calls.map(([line]) => JSON.parse(line as string))).toContainEqual(
+        expect.objectContaining({ event: "review_projection_unavailable", requestId: "req_delete140" }),
+      );
+    } finally {
+      warn.mockRestore();
+      setCatalogWriteAdaptersForTest();
+    }
+  });
+
   it("validates query parameters", async () => {
     const { id } = await seeded(0, 0);
     for (const query of [

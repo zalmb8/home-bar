@@ -174,7 +174,9 @@ describe("T1: access and identity migration", () => {
     await db.insert(schema.guestAccessPolicy).values(policy());
     const displays = await db.insert(schema.promotionDisplaySessions).values(display()).returning();
     expect(displays).toHaveLength(1);
-    await db.insert(schema.displayPairingCodes).values(pairing({ handoffNonce: randomBytes(12) }));
+    await db.insert(schema.displayPairingCodes).values(
+      pairing({ status: "approved", handoffCiphertext: randomBytes(32), handoffNonce: randomBytes(12) }),
+    );
     await db.insert(schema.apiTokens).values(apiToken({ createdByUserId: user!.id }));
     await db.insert(schema.rateLimitBuckets).values(bucket(0));
     await db.insert(schema.idempotencyKeys).values(idempotency());
@@ -205,7 +207,10 @@ describe("T1: access and identity migration", () => {
     ["display_pairing_codes_code_hash_check", () => db.insert(schema.displayPairingCodes).values(pairing({ codeHash: randomBytes(16) }))],
     ["display_pairing_codes_poll_secret_hash_check", () => db.insert(schema.displayPairingCodes).values(pairing({ pollSecretHash: randomBytes(16) }))],
     ["display_pairing_codes_status_check", () => db.insert(schema.displayPairingCodes).values(pairing({ status: "revoked" }))],
-    ["display_pairing_codes_handoff_nonce_check", () => db.insert(schema.displayPairingCodes).values(pairing({ handoffNonce: randomBytes(16) }))],
+    ["display_pairing_codes_handoff_nonce_check", () => db.insert(schema.displayPairingCodes).values(pairing({ status: "approved", handoffCiphertext: randomBytes(32), handoffNonce: randomBytes(16) }))],
+    ["display_pairing_codes_handoff_state_check", () => db.insert(schema.displayPairingCodes).values(pairing({ handoffCiphertext: randomBytes(32), handoffNonce: randomBytes(12) }))],
+    ["display_pairing_codes_handoff_state_check", () => db.insert(schema.displayPairingCodes).values(pairing({ status: "approved", handoffNonce: randomBytes(12) }))],
+    ["display_pairing_codes_handoff_state_check", () => db.insert(schema.displayPairingCodes).values(pairing({ status: "approved", handoffCiphertext: randomBytes(32) }))],
     ["api_tokens_token_hash_check", () => db.insert(schema.apiTokens).values(apiToken({ tokenHash: randomBytes(16) }))],
     ["api_tokens_scope_check", () => db.insert(schema.apiTokens).values(apiToken({ scope: "owner" }))],
     ["api_tokens_revoked_reason_check", () => db.insert(schema.apiTokens).values(apiToken({ revokedReason: "expired" }))],
