@@ -1,5 +1,4 @@
 // #75: a finished graceful shutdown leaves no force-exit timer behind.
-import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const signals = ["SIGTERM", "SIGINT"] as const;
@@ -43,16 +42,5 @@ describe("graceful shutdown", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(exit).toHaveBeenCalledOnce();
     expect(error).not.toHaveBeenCalled();
-  });
-});
-
-describe("railway.toml", () => {
-  // #3: Railway's default drain window is 0s, which sends SIGKILL before shutdown can finish.
-  it("gives shutdown at least 10s between SIGTERM and SIGKILL", () => {
-    const toml = readFileSync(new URL("../../railway.toml", import.meta.url), "utf8");
-    const deploy = toml.split(/^(?=\[)/m).find((section) => section.startsWith("[deploy]"));
-    const seconds = deploy?.match(/^drainingSeconds[ \t]*=[ \t]*(\d+)[ \t]*(?:#.*)?$/m)?.[1];
-
-    expect(Number(seconds)).toBeGreaterThanOrEqual(10);
   });
 });

@@ -63,7 +63,7 @@ tests/                               # Unit, PostgreSQL 16 integration, and Play
 | **Validation & API Docs** | Zod `4` + `@asteasolutions/zod-to-openapi` (OpenAPI `3.1.0` at `/api/v1/openapi.json`) |
 | **Media & Storage** | `sharp` `0.33.5` (with `libheif` in Docker image), `@aws-sdk/client-s3` (Cloudflare R2 / S3), `tar-stream` |
 | **Testing & Quality** | Vitest `4` (`unit` & `integration` projects), Playwright `1.66` (`mobile-360`, `display-1080p` & `display-soak`), ESLint `9` |
-| **Deployment** | Multi-stage Docker (`1 GB` memory target), `railway.toml` |
+| **Deployment** | Multi-stage Docker (`1 GB` memory target), Railway |
 
 ---
 
@@ -231,12 +231,28 @@ npm run db:migrate
 
 ## Deployment & CD (Railway Staging + Production)
 
-Railway builds and deploys `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or other deploy credential is stored in GitHub.
+Railway builds `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or other deploy credential is stored in GitHub. `staging` deploys automatically and `production` is promoted by hand (step 3).
 
-1. **CI gate:** Railway's **Wait for CI** (step 3) holds each deployment until the CI checks (`static`, `unit`, `integration`, `e2e`, `e2e-soak`, `docker`) are green, including on GitHub Free. Branch protection and rulesets, which would also require those checks before a merge, need GitHub Pro or Team on a private repository (or a public repository).
+1. **CI gate:** Railway's **Wait for CI** (step 3) holds each `staging` deployment until the six CI checks (`static`, `unit`, `integration`, `e2e`, `e2e-soak`, `docker`) are green, including on GitHub Free. Branch protection and rulesets, which would also require those checks before a merge, need GitHub Pro or Team on a private repository (or a public repository).
 2. **Repository variables:** under *Settings → Secrets and variables → Actions → Variables*, set `STAGING_APP_ORIGIN` and `PRODUCTION_APP_ORIGIN`, each the deployment's bare `https://` origin with no trailing slash, path or credentials. These are repository variables, not GitHub Environment variables, so they work on a private repository on GitHub Free.
-3. **Railway:** create a `staging` and a `production` environment, each service watching `main` with **Wait for CI** enabled. Each needs its own PostgreSQL 16 database, its own R2 bucket and its own secrets; never share a database or bucket between them. Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
-4. **Service settings:** Railway stops reading `railway.toml` on 2027-01-01, and new services cannot opt in to it ([#181](../../issues/181)). Configure the `Dockerfile` build, `preDeployCommand` (`node dist/scripts/migrate.js`), `healthcheckPath` (`/api/health`) and `drainingSeconds = 15` in `.railway/railway.ts` or in each service's settings.
+3. **Railway:** create a `staging` and a `production` environment:
+
+   | Setting | `staging` | `production` |
+   | :--- | :--- | :--- |
+   | Auto-deploy | **On**, watching `main` | **Off**: after verifying `staging`, promote with **Deploy** / **Redeploy** in the Railway UI |
+   | Wait for CI | **On** | Not applicable (manual promotion) |
+   | App Sleeping | **On** | **Off** (always awake) |
+
+   Each environment needs its own PostgreSQL database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens; never share a database or bucket between them. Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
+4. **Service settings:** set these directly in each environment's service settings (the repository has no Railway config file):
+
+   | Setting | Value |
+   | :--- | :--- |
+   | Builder | `DOCKERFILE` (`Dockerfile`) |
+   | Pre-deploy command | `node dist/scripts/migrate.js`: runs SQL migrations before traffic shifts. Required, because `/api/health` only checks `SELECT 1` and would not catch a missing migration. |
+   | Healthcheck path | `/api/health` (timeout `60s`) |
+   | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15`: the graceful shutdown drain window, which must exceed the ~9s shutdown sequence in [`src/instrumentation.ts`](src/instrumentation.ts) |
+   | `TRUSTED_PROXY_IP_HEADER` | `x-real-ip`: Railway's public edge overwrites `X-Real-IP` with the true client IP, whereas `X-Forwarded-For` ends with a Railway edge proxy IP |
 
 [`.github/workflows/cd.yml`](.github/workflows/cd.yml) runs [`scripts/cd-smoke.mjs`](scripts/cd-smoke.mjs) after Railway reports a successful deployment to either environment (named `staging`, `production`, or `<project> / staging|production`). It checks `/api/health`, the security headers on `/gate`, and that `/api/v1/cocktails` answers `401` without credentials. It runs after the new version is live, so a failure does not roll the deployment back. To check an environment at any time, run **CD Smoke Verification** from the Actions tab, or locally:
 
