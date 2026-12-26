@@ -72,6 +72,7 @@ tests/                               # Unit, PostgreSQL 18 integration, and Play
 ### Prerequisites
 - **Node.js `22.x`** (`node -v`)
 - **Docker** (for local PostgreSQL 18 dev/test instances and optional container builds)
+- **PostgreSQL 18 client tools** (`psql`, `pg_dump`) on `PATH`, for the integration tests and `scripts/backup-raw.sh`
 - **Playwright Chromium** (installed via `npx playwright install chromium` for E2E tests)
 
 ### 1. Install Dependencies & Configure Environment
@@ -87,6 +88,8 @@ Edit `.env.local` and set at least:
 - `SKIP_STARTUP_CHECKS=true` — optional on local dev machines without a system `libheif` decoder (full HEIC decoding is verified inside the Docker container image)
 
 ### 2. Start PostgreSQL 18 & Run Migrations
+Upgrading from PostgreSQL 16: an old `pg_data` volume stops PostgreSQL 18 from starting. Dump anything you want to keep with a PostgreSQL 16 container first. Then run `docker compose down -v`, which deletes the local dev database and its API tokens, start `postgres` again and rerun the migrations.
+
 ```bash
 docker compose up -d --wait postgres
 npm run db:migrate
