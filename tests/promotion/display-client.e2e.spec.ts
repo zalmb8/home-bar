@@ -545,7 +545,6 @@ test("T20 (old QR): a Cocktail removed during an outage never brings its expired
   expect(drawn).not.toContain(oldQr);
 });
 
-/** Forwards to the real server until told to hang, when it accepts requests and never answers. */
 test("T20 (render error): an offline display shows the standby screen and recovers by itself", async ({
   browser,
   context,
@@ -643,6 +642,7 @@ test("a display paired after the page loaded recovers from a render error withou
   expect(decks).toBe(0);
 });
 
+/** Forwards to the real server until told to hang, when it accepts requests and never answers. */
 async function hangableProxy(): Promise<{ server: Server; origin: string; hang(): void }> {
   let hanging = false;
   const server = createServer((req, res) => {

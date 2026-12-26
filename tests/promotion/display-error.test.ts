@@ -71,6 +71,7 @@ describe("the Promotion Display error boundary", () => {
     const first = mount(fresh, reset);
     vi.advanceTimersByTime(5_000);
     first.unmount();
+    vi.advanceTimersByTime(60_000);
 
     const second = mount(fresh, reset);
     vi.advanceTimersByTime(9_999);
