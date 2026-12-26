@@ -1,8 +1,8 @@
 // CMP-002 Cocktail Detail (STR-023). Authenticates before any catalog read (NFR-001).
-import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { AuthErrorNotice } from "@/components/catalog/AuthErrorNotice";
+import { CatalogBackLink } from "@/components/catalog/CatalogBackLink";
 import { CatalogHeader } from "@/components/catalog/CatalogHeader";
 import { formatRating, missingNames } from "@/components/catalog/CocktailCard";
 import { CocktailPhotoGallery } from "@/components/catalog/CocktailPhotoGallery";
@@ -97,16 +97,16 @@ export default async function CocktailDetailPage({
       <main className="mx-auto w-full max-w-5xl space-y-3 px-4 py-3 break-words">
         <AuthErrorNotice code={query.authError} returnTo={returnTo} canRetry={auth.principalType === "GUEST_PASS"} />
         {cocktail.isMakeable ? (
-          <Link href="/" prefetch={false} className={textLink}>
+          <CatalogBackLink className={textLink}>
             ← Makeable Cocktails
-          </Link>
+          </CatalogBackLink>
         ) : (
           <section aria-label="Availability" className={`${noticeClass} space-y-2`}>
             <p className="text-base font-semibold">Currently Unavailable</p>
             <p>Missing: {missingNames(cocktail.missingRequiredItems)}</p>
-            <Link href="/" prefetch={false} className={secondaryLink}>
+            <CatalogBackLink className={secondaryLink}>
               Back to Makeable Cocktails
-            </Link>
+            </CatalogBackLink>
           </section>
         )}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-start">

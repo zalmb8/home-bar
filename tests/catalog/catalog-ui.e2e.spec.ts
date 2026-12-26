@@ -1334,3 +1334,212 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(card(page, "Gallery")).toBeVisible();
   });
 });
+
+test.describe("#238 the detail page's back link keeps the catalog position", () => {
+  const FILTERED = "/?makeableOnly=false&tag=house&sort=-createdAt";
+  const ids = new Map<string, string>();
+
+  test.beforeAll(async () => {
+    await resetCatalog();
+    const gin = await ingredient("Gin");
+    const absent = await ingredient("Absinthe", false);
+    for (let n = 1; n <= 14; n++) {
+      const name = `House ${String(n).padStart(2, "0")}`;
+      ids.set(name, await cocktail(name, [{ ingredientId: n === 4 ? absent : gin }], { tags: ["house"] }));
+    }
+    await cocktail("Untagged", [{ ingredientId: gin }]);
+  });
+
+  const link = (page: Page, name: string) => page.getByRole("link", { name: new RegExp(name) });
+  const scrollY = (page: Page) => page.evaluate(() => window.scrollY);
+
+  /** Scrolls the filtered catalog down to a card, opens it, and returns what Back has to restore. */
+  async function openFromCatalog(page: Page, name: string) {
+    await page.goto(FILTERED, { waitUntil: "networkidle" });
+    await expect(cards(page)).toHaveCount(14);
+    const shown = await cards(page).allTextContents();
+    await link(page, name).scrollIntoViewIfNeeded();
+    const y = await scrollY(page);
+    expect(y).toBeGreaterThan(0);
+    await link(page, name).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
+    return { shown, y };
+  }
+
+  async function expectRestored(page: Page, { shown, y }: { shown: string[]; y: number }) {
+    await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);
+    await expect(cards(page)).toHaveText(shown);
+    await expect.poll(async () => Math.abs((await scrollY(page)) - y)).toBeLessThanOrEqual(2);
+  }
+
+  // Older Safari and Firefox have no Navigation API, so the fallback is run too.
+  for (const api of ["with", "without"]) {
+    test(`restores filters, sort and scroll, ${api} the Navigation API`, async ({ context, page }) => {
+      const problems = watchProblems(page);
+      await guest(context);
+      if (api === "without") {
+        await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+      }
+
+      const makeable = await openFromCatalog(page, "House 03");
+      await page.getByRole("link", { name: "← Makeable Cocktails" }).click();
+      await expectRestored(page, makeable);
+
+      const unavailable = await openFromCatalog(page, "House 04");
+      await page.getByRole("link", { name: "Back to Makeable Cocktails" }).click();
+      await expectRestored(page, unavailable);
+
+      // A reload keeps the catalog behind the page. Scroll is not asserted: after a reload the
+      // browser's own Back button does not restore it either.
+      const reloaded = await openFromCatalog(page, "House 03");
+      await page.reload({ waitUntil: "networkidle" });
+      await page.getByRole("link", { name: "← Makeable Cocktails" }).click();
+      await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);
+      await expect(cards(page)).toHaveText(reloaded.shown);
+      expect(problems).toEqual([]);
+    });
+
+    test(`goes to / when the catalog is not the previous page, ${api} the Navigation API`, async ({ context, page }) => {
+      await guest(context);
+      if (api === "without") {
+        await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+      }
+      const back = page.getByRole("link", { name: "← Makeable Cocktails" });
+      const path = `/cocktails/${ids.get("House 03")}`;
+      const atRoot = async () => {
+        await expect(page).toHaveURL(`${ORIGIN}/`);
+        await expect(cards(page)).toHaveCount(14);
+      };
+
+      // A shared or QR link.
+      await page.goto(path, { waitUntil: "networkidle" });
+      await expect(back).toHaveAttribute("href", "/");
+      await back.click();
+      await atRoot();
+
+      // One drink to another.
+      await page.goto(`/cocktails/${ids.get("House 02")}`);
+      await page.goto(path, { waitUntil: "networkidle" });
+      await back.click();
+      await atRoot();
+
+      // Away to another site and back to the same drink, as with Google sign-in.
+      const elsewhere = "https://accounts.example.test/";
+      await page.route(elsewhere, (route) => route.fulfill({ contentType: "text/html", body: "<p>Sign in</p>" }));
+      await openFromCatalog(page, "House 03");
+      await page.goto(elsewhere);
+      await page.goto(path, { waitUntil: "networkidle" });
+      await back.click();
+      await atRoot();
+    });
+  }
+
+  test.describe("without the Navigation API, only the entry a card opened goes back", () => {
+    test.beforeEach(async ({ context, page }) => {
+      await guest(context);
+      await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+    });
+
+    const back = (page: Page) => page.getByRole("link", { name: "← Makeable Cocktails" });
+    const detail = () => `/cocktails/${ids.get("House 03")}`;
+
+    test("not the earlier shared-link entry for the same drink", async ({ page }) => {
+      await page.goto(detail(), { waitUntil: "networkidle" });
+      await back(page).click();
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+      await link(page, "House 03").click();
+      await expect(page).toHaveURL(`${ORIGIN}${detail()}`);
+      await back(page).click();
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+      await expect(cards(page)).toHaveCount(14);
+
+      await page.goBack();
+      await expect(page).toHaveURL(`${ORIGIN}${detail()}`);
+      await back(page).click();
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+    });
+
+    test("not the entry that Back returns to after a tap it cancelled", async ({ page }) => {
+      const elsewhere = "https://accounts.example.test/";
+      await page.route(elsewhere, (route) => route.fulfill({ contentType: "text/html", body: "<p>Sign in</p>" }));
+      await page.goto(elsewhere);
+      await page.goto(detail(), { waitUntil: "networkidle" });
+      await back(page).click();
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+      await expect(cards(page)).toHaveCount(14);
+
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route(
+        (url) => url.pathname === detail(),
+        async (route) => {
+          await held;
+          await route.continue().catch(() => {});
+        },
+      );
+      const sent = page.waitForRequest((request) => new URL(request.url()).pathname === detail());
+      await link(page, "House 03").click();
+      await sent;
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+      await page.goBack();
+      // Back before the drink page arrived: this is the first entry again.
+      await expect(page).toHaveURL(`${ORIGIN}${detail()}`);
+      release();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("House 03");
+      await back(page).click();
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+    });
+
+    test("not a return from another site at the history limit", async ({ page }) => {
+      const elsewhere = "https://accounts.example.test/";
+      await page.route(elsewhere, (route) => route.fulfill({ contentType: "text/html", body: "<p>Sign in</p>" }));
+      await page.goto("/", { waitUntil: "networkidle" });
+      await page.evaluate(() => {
+        for (let n = 0; n < 60; n++) window.history.pushState(window.history.state, "");
+      });
+      const length = () => page.evaluate(() => window.history.length);
+      await openFromCatalog(page, "House 03");
+      const atCard = await length();
+      await page.goto(elsewhere);
+      await page.goto(detail(), { waitUntil: "networkidle" });
+      expect(await length()).toBe(atCard);
+      await back(page).click();
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+    });
+  });
+
+  test("ignores a second tap while the catalog is still coming back", async ({ context, page }) => {
+    await guest(context);
+    const { shown } = await openFromCatalog(page, "House 03");
+    // After a reload the catalog has to be fetched again, so going back takes a while.
+    await page.reload({ waitUntil: "networkidle" });
+    await page.route(
+      (url) => url.pathname === "/",
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await route.continue().catch(() => {});
+      },
+    );
+    const back = page.getByRole("link", { name: "← Makeable Cocktails" });
+    await back.click();
+    await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);
+    await back.click({ noWaitAfter: true });
+    await page.waitForTimeout(2500);
+    await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);
+    await expect(cards(page)).toHaveText(shown);
+  });
+
+  test("leaves modified and middle clicks to the browser", async ({ context, page }) => {
+    await guest(context);
+    await openFromCatalog(page, "House 03");
+    const back = page.getByRole("link", { name: "← Makeable Cocktails" });
+    for (const options of [{ modifiers: ["ControlOrMeta" as const] }, { button: "middle" as const }]) {
+      const opened = context.waitForEvent("page");
+      await back.click(options);
+      const tab = await opened;
+      await expect(tab).toHaveURL(`${ORIGIN}/`);
+      await tab.close();
+      await expect(page).toHaveURL(`${ORIGIN}/cocktails/${ids.get("House 03")}`);
+    }
+  });
+});
