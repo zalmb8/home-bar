@@ -89,9 +89,10 @@ async function runShutdownHooks(): Promise<void> {
   }
 }
 
-// Docker allows 10s between SIGTERM and SIGKILL.
-const DRAIN_TIMEOUT_MS = 5_000;
-const SHUTDOWN_TIMEOUT_MS = 9_000;
+// Docker allows 10s between SIGTERM and SIGKILL. The request drain plus the media outbox's wait and
+// settle (OUTBOX_SHUTDOWN_*) stays under the forced exit.
+export const DRAIN_TIMEOUT_MS = 5_000;
+export const SHUTDOWN_TIMEOUT_MS = 9_000;
 
 type SignalListener = (signal: NodeJS.Signals) => void;
 
@@ -184,12 +185,16 @@ export async function register(): Promise<void> {
             );
           }
         });
-        const { startOutboxRetrySweeper, startOrphanMediaSweeper } = await import("@/modules/media/outbox");
+        const { startOutboxRetrySweeper, startOrphanMediaSweeper, stopMediaOutboxDrain } = await import(
+          "@/modules/media/outbox"
+        );
         // Each hook returns its stop function, which runStartupHooks() registers as a shutdown hook.
         registerStartupHook("startOutboxRetrySweeper", async () => startOutboxRetrySweeper({ intervalMs: 60_000 }));
         registerStartupHook("startOrphanMediaSweeper", async () =>
           startOrphanMediaSweeper({ intervalMs: 21_600_000, graceWindowMs: 86_400_000 }),
         );
+        // Last, so its stop waits only after both sweepers have been told to stop.
+        registerStartupHook("stopMediaOutboxDrain", async () => () => stopMediaOutboxDrain());
         await runStartupHooks();
       } catch (error) {
         // Only these two error types have messages known to be free of secrets.

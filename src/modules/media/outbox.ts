@@ -24,7 +24,7 @@ export interface OrphanSweepResult {
 }
 
 const DEFAULT_BATCH_SIZE = 50;
-/** An orphan sweep pass ends after this many failed deletes in a row; storage is likely down. */
+/** Deleting under a prefix ends for the pass after this many failures in a row; storage is likely down. */
 const MAX_CONSECUTIVE_SWEEP_FAILURES = 3;
 /** How many keys whose delete failed the sweeper remembers between passes. */
 const MAX_REMEMBERED_FAILURES = 1_000;
@@ -42,6 +42,13 @@ export const AVATAR_DELETE_TIMEOUT_MS = 5_000;
 export const AVATAR_CHECK_TIMEOUT_MS = 2_000;
 /** A sign-in may have re-uploaded an avatar this recently and not yet committed it. */
 const AVATAR_SETTLE_WINDOW_MS = 10 * 60_000;
+
+/**
+ * What shutdown allows deletes already running before it cancels them, then allows them to settle.
+ * Both follow the request drain in instrumentation.ts and must fit inside its forced exit.
+ */
+export const OUTBOX_SHUTDOWN_WAIT_MS = 3_000;
+export const OUTBOX_SHUTDOWN_SETTLE_MS = 500;
 
 const RETRY_INTERVAL_MS = 60_000;
 const ORPHAN_INTERVAL_MS = 6 * 60 * 60_000;
@@ -97,8 +104,59 @@ function sanitizeError(error: unknown): string {
   return details.size > 0 ? `media operation failed (${[...details].join(", ")})` : "media operation failed";
 }
 
-function logFailure(event: string, error: unknown, requestId?: string): void {
-  console.error(JSON.stringify({ event, requestId, error: sanitizeError(error) }));
+function logFailure(event: string, error: unknown, requestId?: string, fields?: Record<string, string>): void {
+  console.error(JSON.stringify({ event, requestId, ...fields, error: sanitizeError(error) }));
+}
+
+/**
+ * A key as it may be logged. A cocktail photo key holds only cocktail and photo IDs. An avatar key
+ * holds a user ID, so only the end of its hash is kept. A stray file's name could say anything.
+ */
+function loggableKey(key: string): string {
+  const avatar = AVATAR_KEY_PARTS.exec(key);
+  if (avatar) return `avatars/<redacted>/${avatar[2]!.slice(-4)}.webp`;
+  if (key.startsWith("avatars/")) return "avatars/<redacted>";
+  try {
+    assertValidMediaKey(key);
+    return key;
+  } catch {
+    return "cocktails/<redacted>";
+  }
+}
+
+interface DrainState {
+  drainInFlight: boolean;
+  rerunRequested: boolean;
+  stopped: boolean;
+  /** Aborts avatar deletes, which hold a database connection, once shutdown stops waiting for them. */
+  cancel: AbortController;
+  running: Set<Promise<unknown>>;
+}
+
+// On globalThis because Next bundles instrumentation and route handlers separately.
+const globalCache = globalThis as typeof globalThis & { __homeBarOutboxDrain?: DrainState };
+
+const newDrainState = (): DrainState => ({
+  drainInFlight: false,
+  rerunRequested: false,
+  stopped: false,
+  cancel: new AbortController(),
+  running: new Set(),
+});
+
+const drainState = () => (globalCache.__homeBarOutboxDrain ??= newDrainState());
+
+export function resetMediaOutboxDrainForTest(): void {
+  delete globalCache.__homeBarOutboxDrain;
+}
+
+/** Lets shutdown wait for `work`. */
+function track<T>(work: Promise<T>): Promise<T> {
+  const { running } = drainState();
+  running.add(work);
+  const done = () => void running.delete(work);
+  work.then(done, done);
+  return work;
 }
 
 /**
@@ -211,8 +269,8 @@ async function deleteAvatarUnlessLive(
     .for("share");
   if (profile?.avatarHash16 === hash) return "live";
 
-  // One deadline for all store traffic, which bounds how long the lock is held.
-  const signal = AbortSignal.timeout(timeoutMs);
+  // One deadline for all store traffic, which bounds how long the lock is held. Shutdown cuts it short.
+  const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), drainState().cancel.signal]);
   const lastModified = await withDeadline(findLastModified(blobStore, `avatars/${userId}/`, key, signal), signal);
   if (lastModified && now.getTime() - lastModified.getTime() < minAgeMs) return "recent";
 
@@ -223,7 +281,9 @@ async function deleteAvatarUnlessLive(
 
 /** Only a pool owner needs the leak-proof checkout; a caller's transaction nests as a savepoint. */
 function inTransaction<T>(executor: DbExecutor, work: (tx: DbTransaction) => Promise<T>): Promise<T> {
-  return "$client" in executor ? guardedTransaction(work, undefined, executor as DbClient) : executor.transaction(work);
+  return track(
+    "$client" in executor ? guardedTransaction(work, undefined, executor as DbClient) : executor.transaction(work),
+  );
 }
 
 /** Settles one outbox row in the transaction that holds the profile lock. */
@@ -249,7 +309,10 @@ function drainAvatarRow(
   });
 }
 
-/** One batch of due rows, one at a time. A failed row is backed off and the batch continues. */
+/**
+ * One batch of due rows, one at a time. A failed row is backed off and the batch continues. Once
+ * shutdown has begun, no further row is started.
+ */
 export async function drainMediaDeletionOutbox(opts?: {
   batchSize?: number;
   now?: Date;
@@ -257,6 +320,9 @@ export async function drainMediaDeletionOutbox(opts?: {
   db?: DbExecutor;
   avatarDeleteTimeoutMs?: number;
 }): Promise<OutboxDrainResult> {
+  const result: OutboxDrainResult = { processed: 0, deleted: 0, failed: 0 };
+  // Before getDb(), which would open a new pool after closeDb().
+  if (drainState().stopped) return result;
   const executor = opts?.db ?? getDb();
   const timeoutMs = opts?.avatarDeleteTimeoutMs ?? AVATAR_DELETE_TIMEOUT_MS;
   const clock = () => opts?.now ?? new Date();
@@ -272,11 +338,11 @@ export async function drainMediaDeletionOutbox(opts?: {
     .orderBy(asc(mediaDeletionOutbox.nextRetryAt), asc(mediaDeletionOutbox.createdAt), asc(mediaDeletionOutbox.id))
     .limit(opts?.batchSize ?? DEFAULT_BATCH_SIZE);
 
-  const result: OutboxDrainResult = { processed: 0, deleted: 0, failed: 0 };
   if (rows.length === 0) return result;
   const blobStore = opts?.blobStore ?? getMediaBlobStore();
 
   for (const row of rows) {
+    if (drainState().stopped) break;
     result.processed += 1;
     try {
       const avatar = AVATAR_KEY_PARTS.exec(row.objectKey);
@@ -303,34 +369,58 @@ export async function drainMediaDeletionOutbox(opts?: {
   return result;
 }
 
-let drainInFlight = false;
-let rerunRequested = false;
-
 async function runCoalescedDrain(): Promise<void> {
+  const state = drainState();
   try {
     let again: boolean;
     do {
-      rerunRequested = false;
+      state.rerunRequested = false;
       const { processed, deleted } = await drainMediaDeletionOutbox();
       // A full batch that made progress probably has more behind it.
-      again = rerunRequested || (processed === DEFAULT_BATCH_SIZE && deleted > 0);
-    } while (again);
+      again = state.rerunRequested || (processed === DEFAULT_BATCH_SIZE && deleted > 0);
+    } while (again && !state.stopped);
   } catch (error) {
     // The retry sweeper picks up whatever is left.
     logFailure("media_outbox_drain_failed", error);
   } finally {
-    drainInFlight = false;
+    state.drainInFlight = false;
   }
 }
 
 /** Call after commit. Returns at once; concurrent calls collapse into one follow-up pass. */
 export function triggerOutboxDrain(): void {
-  if (drainInFlight) {
-    rerunRequested = true;
+  const state = drainState();
+  if (state.stopped) return;
+  if (state.drainInFlight) {
+    state.rerunRequested = true;
     return;
   }
-  drainInFlight = true;
-  setImmediate(() => void runCoalescedDrain());
+  state.drainInFlight = true;
+  void track(new Promise<void>((resolve) => setImmediate(resolve)).then(runCoalescedDrain));
+}
+
+/** Resolves once everything tracked has settled, or after `timeoutMs`. */
+async function settled(work: Set<Promise<unknown>>, timeoutMs: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    Promise.allSettled([...work]),
+    new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs))),
+  ]);
+  clearTimeout(timer);
+}
+
+/**
+ * Shutdown hook, for before closeDb(). No drain or further row starts after the call. Waits
+ * `waitMs` for what is running, then cancels avatar deletes and gives them a moment to end. Rows
+ * left behind are drained after the next start.
+ */
+export async function stopMediaOutboxDrain(opts?: { waitMs?: number }): Promise<void> {
+  const state = drainState();
+  state.stopped = true;
+  await settled(state.running, opts?.waitMs ?? OUTBOX_SHUTDOWN_WAIT_MS);
+  if (state.running.size === 0) return;
+  state.cancel.abort();
+  await settled(state.running, OUTBOX_SHUTDOWN_SETTLE_MS);
 }
 
 /** A chained timer, so a slow run can never overlap the next one. */
@@ -363,7 +453,7 @@ export function startOutboxRetrySweeper(opts?: {
   const intervalMs = opts?.intervalMs ?? RETRY_INTERVAL_MS;
   return startChain(
     "media_outbox_retry_failed",
-    () => drainMediaDeletionOutbox({ blobStore: opts?.blobStore, db: opts?.db }),
+    () => track(drainMediaDeletionOutbox({ blobStore: opts?.blobStore, db: opts?.db })),
     intervalMs,
     intervalMs,
   );
@@ -375,7 +465,9 @@ export function startOrphanMediaSweeper(opts?: {
   graceWindowMs?: number;
   blobStore?: MediaBlobStore;
   getReferencedKeys?: () => Promise<Set<string>>;
+  random?: () => number;
 }): () => void {
+  const random = opts?.random ?? Math.random;
   const stopping = new AbortController();
   const failedKeys = new Set<string>();
   const stopChain = startChain(
@@ -387,6 +479,7 @@ export function startOrphanMediaSweeper(opts?: {
         getReferencedKeys: opts?.getReferencedKeys,
         signal: stopping.signal,
         failedKeys,
+        random,
       });
       if (result.orphansDeleted > 0 || result.errors > 0) {
         console.info(JSON.stringify({ event: "media_orphan_sweep", ...result }));
@@ -425,13 +518,18 @@ async function readReferencedKeys(signal?: AbortSignal): Promise<Set<string>> {
  * untouched, because that is what an empty or wrong database looks like. So is a prefix with too
  * large a share of orphans (ORPHAN_SWEEP_REFUSE_*), so each prefix is listed in full before anything
  * under it is deleted. A dry run deletes and counts no orphans. An avatar is checked again under its
- * profile lock before it is deleted. The pass ends early after repeated delete failures, or before
- * the next item once `signal` aborts.
+ * profile lock before it is deleted. A prefix whose listing fails is counted as an error and left
+ * alone, and the pass goes on. Repeated delete failures end the deletes under that prefix only. The
+ * pass ends before the next item once `signal` aborts.
  *
  * `failedKeys` carries failed deletes from one pass to the next, and the pass updates it. Those keys
  * are tried after all others, longest untried first, so a few that can never be deleted do not stop
  * the pass before it reaches the rest. Their failures count toward the early end only while no
- * delete has worked in this pass, which keeps a pass short when storage is down altogether.
+ * delete has worked in this pass, and they carry on the longest run of failures a prefix ended on,
+ * which keeps a pass short when storage is down altogether.
+ *
+ * A restart forgets `failedKeys`. `random` (in [0, 1)) picks where in each prefix's orphans to start,
+ * so files that can never be deleted are not tried first after every restart.
  */
 export async function reconcileOrphanMediaBlobs(opts?: {
   graceWindowMs?: number;
@@ -442,6 +540,7 @@ export async function reconcileOrphanMediaBlobs(opts?: {
   signal?: AbortSignal;
   failedKeys?: Set<string>;
   avatarDeleteTimeoutMs?: number;
+  random?: () => number;
 }): Promise<OrphanSweepResult> {
   const result: OrphanSweepResult = {
     scanned: 0,
@@ -466,6 +565,8 @@ export async function reconcileOrphanMediaBlobs(opts?: {
   const failedKeys = opts?.failedKeys ?? new Set<string>();
   const retries = new Set<string>();
   let consecutiveFailures = 0;
+  /** The longest run of failures a prefix ended on. */
+  let worstRun = 0;
   const ended = () => signal?.aborted === true || consecutiveFailures >= MAX_CONSECUTIVE_SWEEP_FAILURES;
 
   // Call only when not ended(), with no await in between: an avatar delete takes the pool.
@@ -493,45 +594,55 @@ export async function reconcileOrphanMediaBlobs(opts?: {
       failedKeys.delete(key);
       failedKeys.add(key);
       if (failedKeys.size > MAX_REMEMBERED_FAILURES) failedKeys.delete(failedKeys.values().next().value!);
-      logFailure("media_orphan_delete_failed", error);
+      logFailure("media_orphan_delete_failed", error, undefined, { key: loggableKey(key) });
     }
   };
 
   for (const prefix of ["cocktails/", "avatars/"]) {
+    if (signal?.aborted) break;
+    consecutiveFailures = 0;
     // Judged per prefix: one sign-in on an empty database must not unlock the cocktail photos.
     const unreferencedPrefix = ![...referencedKeys].some((key) => key.startsWith(prefix));
     let refused = 0;
     let referenced = 0;
     const orphans: string[] = [];
-    for await (const { key, lastModified } of blobStore.listPrefix(prefix)) {
-      // A stop can land while a list request is pending.
-      if (ended()) break;
-      result.scanned += 1;
-      if (now - lastModified.getTime() < graceWindowMs) {
-        result.skippedGraceWindow += 1;
-      } else if (referencedKeys.has(key)) {
-        referenced += 1;
-        result.referenced += 1;
-      } else if (unreferencedPrefix) {
-        refused += 1;
-      } else {
-        try {
-          // A stray file is refused by name, before storage is reached, so it says nothing about storage.
-          // It can never be deleted, so it does not count toward the share of orphans either.
-          assertValidMediaKey(key);
-          orphans.push(key);
-        } catch (error) {
-          if (opts?.dryRun) continue;
-          result.errors += 1;
-          logFailure("media_orphan_delete_failed", error);
+    try {
+      for await (const { key, lastModified } of blobStore.listPrefix(prefix)) {
+        // A stop can land while a list request is pending.
+        if (ended()) break;
+        result.scanned += 1;
+        if (now - lastModified.getTime() < graceWindowMs) {
+          result.skippedGraceWindow += 1;
+        } else if (referencedKeys.has(key)) {
+          referenced += 1;
+          result.referenced += 1;
+        } else if (unreferencedPrefix) {
+          refused += 1;
+        } else {
+          try {
+            // A stray file is refused by name, before storage is reached, so it says nothing about storage.
+            // It can never be deleted, so it does not count toward the share of orphans either.
+            assertValidMediaKey(key);
+            orphans.push(key);
+          } catch (error) {
+            if (opts?.dryRun) continue;
+            result.errors += 1;
+            logFailure("media_orphan_delete_failed", error, undefined, { key: loggableKey(key) });
+          }
         }
       }
+    } catch (error) {
+      if (signal?.aborted) break;
+      // What was not listed cannot be judged, so nothing under this prefix is deleted.
+      result.errors += 1;
+      logFailure("media_orphan_list_failed", error, undefined, { prefix });
+      continue;
     }
     if (refused > 0) {
       console.error(JSON.stringify({ event: "media_orphan_sweep_refused", prefix, kept: refused }));
     }
     // A listing that was cut short cannot be judged.
-    if (ended()) break;
+    if (signal?.aborted) break;
     const eligible = orphans.length + referenced;
     if (orphans.length > ORPHAN_SWEEP_REFUSE_MIN_COUNT && orphans.length / eligible > ORPHAN_SWEEP_REFUSE_MAX_RATIO) {
       console.error(
@@ -549,20 +660,26 @@ export async function reconcileOrphanMediaBlobs(opts?: {
       continue;
     }
     if (opts?.dryRun) continue;
-    for (const key of orphans) {
+    const start = Math.floor((opts?.random?.() ?? 0) * orphans.length);
+    const rotated = [...orphans.slice(start), ...orphans.slice(0, start)];
+    // All noted first: an early end must not drop a remembered key from this pass's retries.
+    for (const key of rotated) if (failedKeys.has(key)) retries.add(key);
+    for (const key of rotated) {
       if (ended()) break;
-      if (failedKeys.has(key)) retries.add(key);
-      else await deleteOrphan(key);
+      if (!retries.has(key)) await deleteOrphan(key);
     }
-    if (ended()) break;
+    worstRun = Math.max(worstRun, consecutiveFailures);
   }
+  // The retries carry that run on while nothing has been deleted.
+  consecutiveFailures = result.orphansDeleted > 0 ? 0 : worstRun;
   // A copy, because a failure reorders the set.
   for (const key of [...failedKeys]) {
     if (ended()) break;
     if (retries.has(key)) await deleteOrphan(key);
   }
-  if (consecutiveFailures >= MAX_CONSECUTIVE_SWEEP_FAILURES) {
-    console.error(JSON.stringify({ event: "media_orphan_sweep_aborted", consecutiveFailures }));
+  worstRun = Math.max(worstRun, consecutiveFailures);
+  if (worstRun >= MAX_CONSECUTIVE_SWEEP_FAILURES) {
+    console.error(JSON.stringify({ event: "media_orphan_sweep_aborted", consecutiveFailures: worstRun }));
   }
   return result;
 }
