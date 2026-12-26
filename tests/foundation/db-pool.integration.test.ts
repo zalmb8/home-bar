@@ -37,6 +37,10 @@ describe("database pool", () => {
     expect(rows).toEqual([{ idle_in_transaction_session_timeout: "10s" }]);
   });
 
+  it("enables TCP keepalive, so a silently dropped connection is detected (#141)", () => {
+    expect(pool().options).toMatchObject({ keepAlive: true, keepAliveInitialDelayMillis: 10_000 });
+  });
+
   it("passes the transaction config through", async () => {
     const rows = await guardedTransaction(
       async (tx) =>
