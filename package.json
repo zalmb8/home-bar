@@ -53,7 +53,7 @@
     "drizzle-kit": "^0.31.11",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
-    "eslint-config-next": "^15.5.31",
+    "eslint-config-next": "^16.5.3",
     "jsqr": "^1.4.0",
     "node-addon-api": "~8.7.0",
     "node-gyp": "^12.4.0",
