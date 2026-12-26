@@ -185,7 +185,7 @@ test.describe("T22", () => {
     page,
     serverHealth,
   }) => {
-    test.setTimeout(45 * 60_000);
+    test.setTimeout(15 * 60_000);
     const library = await buildLibrary();
     const media = new Map([...library.heroes, ...library.avatars].map((item) => [item.path, item.body]));
     await pairDisplay(browser, context);
