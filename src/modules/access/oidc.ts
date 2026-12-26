@@ -21,6 +21,7 @@ const GOOGLE_DISCOVERY_URL = "https://accounts.google.com/.well-known/openid-con
 const GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"];
 const ALGORITHMS = ["RS256", "ES256"];
 const METADATA_TIMEOUT_MS = 5_000;
+const MAX_METADATA_BODY_BYTES = 1_048_576;
 const TOKEN_CONNECT_TIMEOUT_MS = 3_000;
 const TOKEN_TOTAL_TIMEOUT_MS = 8_000;
 const MAX_TOKEN_BODY_BYTES = 65_536;
@@ -176,13 +177,42 @@ function cacheSeconds(cacheControl: string | null): number {
   return Math.min(MAX_CACHE_SECONDS, Math.max(MIN_CACHE_SECONDS, seconds));
 }
 
+/**
+ * Reads a body, cancelling the reader when `signal` aborts. A signal that only fetch holds can be
+ * garbage collected while the body stalls, so this keeps it referenced and enforces it here.
+ */
+async function readMetadataBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, label: string): Promise<string> {
+  const reader = body.getReader();
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", cancel);
+  try {
+    // An abort that came before the listener fires no event.
+    signal.throwIfAborted();
+    const decoder = new TextDecoder();
+    let text = "";
+    let size = 0;
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      size += chunk.value.byteLength;
+      if (size > MAX_METADATA_BODY_BYTES) throw new OidcError("unavailable", `${label}_too_large`);
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    // A cancelled reader reports done, which must not pass for a complete body.
+    signal.throwIfAborted();
+    return text + decoder.decode();
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+  }
+}
+
 /** One retry on a network failure, timeout or 5xx. */
 async function fetchMetadata<T>(url: string, schema: z.ZodType<T>, label: string): Promise<Cached<T>> {
   for (let attempt = 0; ; attempt += 1) {
     let retryable = true;
     try {
+      const signal = AbortSignal.timeout(METADATA_TIMEOUT_MS);
       const response = await fetch(url, {
-        signal: AbortSignal.timeout(METADATA_TIMEOUT_MS),
+        signal,
         redirect: "error",
         cache: "no-store",
       });
@@ -191,11 +221,13 @@ async function fetchMetadata<T>(url: string, schema: z.ZodType<T>, label: string
         await response.body?.cancel();
         throw new OidcError("unavailable", `${label}_http_${response.status}`);
       }
-      const text = await response.text();
+      const text = response.body ? await readMetadataBody(response.body, signal, label) : await response.text();
       retryable = false;
       const value = schema.parse(JSON.parse(text));
       return { url, value, expiresAt: Date.now() + cacheSeconds(response.headers.get("cache-control")) * 1000 };
     } catch (error) {
+      // An oversized body would be just as large the second time.
+      if (error instanceof OidcError && error.reason === `${label}_too_large`) retryable = false;
       if (retryable && attempt === 0) continue;
       throw error instanceof OidcError ? error : new OidcError("unavailable", `${label}_unavailable`);
     }
@@ -246,11 +278,13 @@ async function loadJwks(url: string): Promise<JSONWebKeySet> {
 
 /**
  * The key set for `kid`, forcing at most one extra refresh per minute when the key is unknown.
- * A failed forced refresh has no stale fallback: the cached set is already known to lack the key.
+ * An unknown key has no stale fallback: neither an expired set nor a failed forced refresh answers it.
  */
 export async function keySetFor(url: string, kid: string | undefined): Promise<JSONWebKeySet> {
   const keys = await loadJwks(url);
   if (kid === undefined || keys.keys.some((key) => key.kid === kid)) return keys;
+  // Still expired here means the refresh just failed, so another one is not attempted.
+  if (Date.now() >= jwksCache!.expiresAt) throw new OidcError("unavailable", "jwks_stale_unknown_kid");
   if (!jwksFlight.has(url)) {
     if (Date.now() - lastForcedRefreshAt < FORCED_REFRESH_INTERVAL_MS) return keys;
     lastForcedRefreshAt = Date.now();

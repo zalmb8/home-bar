@@ -83,7 +83,10 @@ describe.each(resources)("OIDC $name cache", ({ load, first, second }) => {
     at(HOUR_MS + DAY_MS - 1);
     fetchMock.mockImplementation(outage);
     expect(await load()).toEqual(first);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("oidc_stale_metadata_used"));
+    // Exact keys, so no URL or secret can slip into the log.
+    expect(vi.mocked(console.warn).mock.calls.map(([line]) => JSON.parse(line as string))).toStrictEqual([
+      { level: "warn", event: "oidc_stale_metadata_used", reason: expect.stringMatching(/^(discovery|jwks)_[a-z0-9_]+$/) },
+    ]);
 
     serve(second);
     expect(await load()).toEqual(second);
@@ -92,13 +95,62 @@ describe.each(resources)("OIDC $name cache", ({ load, first, second }) => {
     expect(fetchMock).toHaveBeenCalledTimes(calls);
   });
 
-  it("fails closed once the stale window has passed", async () => {
+  it("fails closed at the stale cap, which serving stale does not extend", async () => {
     serve(first);
     await load();
 
-    at(HOUR_MS + DAY_MS);
     fetchMock.mockImplementation(async () => reply({}, 503));
+    at(HOUR_MS + DAY_MS - 1);
+    expect(await load()).toEqual(first);
+
+    at(HOUR_MS + DAY_MS);
     await expect(load()).rejects.toMatchObject({ notice: "unavailable" });
+  });
+
+  it("aborts a body that stalls after the headers, then lets the next caller try again", async () => {
+    const controllers: AbortController[] = [];
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const controller = new AbortController();
+      controllers.push(controller);
+      return controller.signal;
+    });
+    // A body that never ends and ignores the request's signal, so only the reader can give up on it.
+    const cancelled = vi.fn();
+    fetchMock.mockImplementation(async () => new Response(new ReadableStream({ cancel: cancelled })));
+
+    const pending = expect(load()).rejects.toMatchObject({ notice: "unavailable" });
+    for (const attempt of [0, 1]) {
+      await vi.waitFor(() => expect(controllers).toHaveLength(attempt + 1));
+      controllers[attempt]!.abort(new DOMException("timed out", "TimeoutError"));
+    }
+    await pending;
+    expect(cancelled).toHaveBeenCalledTimes(2);
+
+    serve(first);
+    expect(await load()).toEqual(first);
+  });
+
+  it("refuses an oversized body", async () => {
+    serve({ ...first, padding: "x".repeat(1_048_576) });
+    await expect(load()).rejects.toMatchObject({ notice: "unavailable" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps sharing the newer request when one from before a reset settles", async () => {
+    const release: Array<() => void> = [];
+    fetchMock.mockImplementation(() => new Promise((resolve) => release.push(() => resolve(reply(first)))));
+
+    const old = load();
+    resetOidcCachesForTest();
+    const newer = load();
+    release[0]!();
+    await old;
+    // The old reply filled the cache, so step past its expiry to need a request again.
+    at(HOUR_MS);
+    const next = load();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    release[1]!();
+    expect(await Promise.all([newer, next])).toEqual([first, first]);
   });
 
   it("fails closed with nothing cached", async () => {
@@ -109,6 +161,32 @@ describe.each(resources)("OIDC $name cache", ({ load, first, second }) => {
 });
 
 describe("OIDC JWKS forced refresh", () => {
+  it("never serves one URL's stale keys for another", async () => {
+    serve(jwks("one"));
+    await keySetFor(JWKS_URL, "one");
+
+    fetchMock.mockImplementation(async () => reply({}, 503));
+    await expect(keySetFor("https://other.example/certs", "one")).rejects.toMatchObject({ reason: "jwks_http_503" });
+  });
+
+  it("reports unavailability for an unknown kid while only expired keys are held", async () => {
+    serve(jwks("one"));
+    await keySetFor(JWKS_URL, "one");
+
+    at(HOUR_MS);
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(async () => reply({}, 503));
+    for (const call of [1, 2]) {
+      await expect(keySetFor(JWKS_URL, "two")).rejects.toMatchObject({
+        notice: "unavailable",
+        reason: "jwks_stale_unknown_kid",
+      });
+      // One refresh with its retry per call, and no forced refresh on top.
+      expect(fetchMock).toHaveBeenCalledTimes(call * 2);
+    }
+  });
+
+
   it("shares one request between concurrent unknown-kid callers", async () => {
     serve(jwks("one"));
     await keySetFor(JWKS_URL, "one");
