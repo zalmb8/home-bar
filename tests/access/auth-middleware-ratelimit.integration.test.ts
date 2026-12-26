@@ -310,6 +310,63 @@ describe("T13 auth before scope for displays", () => {
   });
 });
 
+describe("#110 stale browser cookies on the deck", () => {
+  const deck = async (cookie: string[]) => {
+    const res = await call("deck", { cookie });
+    return [res.status, res.code, res.cleared];
+  };
+  const unpaired = (...cleared: string[]) => [401, "DISPLAY_SESSION_INVALID", cleared];
+  const needsDisplay = (...cleared: string[]) => [403, "PROMOTION_DISPLAY_REQUIRED", cleared];
+
+  it("treats a forged, expired or revoked identity as no credential", async () => {
+    const expired = await session(guestId, { expiresAt: ago(1000) });
+    const revoked = await session(hostId, { revokedAt: ago(1000) });
+    for (const cookie of ["hb_identity=forged", expired.cookie, revoked.cookie]) {
+      expect(await deck([cookie])).toEqual(unpaired("hb_identity"));
+    }
+  });
+
+  it("treats a forged, expired or revoked Guest Pass as no credential", async () => {
+    for (const cookie of ["hb_guest_pass=forged", guestPass({ expired: true }), guestPass({ epoch: 2 })]) {
+      expect(await deck([cookie])).toEqual(unpaired("hb_guest_pass"));
+    }
+    expect(await deck(["hb_identity=forged", guestPass({ epoch: 2 })])).toEqual(
+      unpaired("hb_guest_pass", "hb_identity"),
+    );
+  });
+
+  it("asks a valid Co-Host or Guest browser to pair, clearing only the stale cookie", async () => {
+    const host = await session(hostId);
+    const guest = await session(guestId);
+    for (const cookie of [host.cookie, guest.cookie, guestPass()]) {
+      expect(await deck([cookie])).toEqual(needsDisplay());
+    }
+    expect(await deck(["hb_identity=forged", guestPass()])).toEqual(needsDisplay("hb_identity"));
+    expect(await deck([guest.cookie, guestPass({ expired: true })])).toEqual(needsDisplay("hb_guest_pass"));
+  });
+
+  it("reports an unhealthy display even beside a valid browser cookie", async () => {
+    const host = await session(hostId);
+    for (const cookie of [host.cookie, guestPass()]) {
+      expect(await deck(["hb_display=unknown", cookie])).toEqual(unpaired("hb_display"));
+    }
+  });
+
+  it("answers 503, not 401, when the session store cannot be read", async () => {
+    const host = await session(hostId);
+    vi.spyOn(getDb(), "select").mockImplementation(() => {
+      throw new Error("connection refused");
+    });
+    for (const cookie of [host.cookie, guestPass()]) {
+      expect(await deck([cookie])).toEqual([503, "SERVICE_UNAVAILABLE", []]);
+    }
+  });
+
+  it("returns DISPLAY_SESSION_INVALID with no cookies at all", async () => {
+    expect(await deck([])).toEqual(unpaired());
+  });
+});
+
 describe("T14 CSRF and hard bans", () => {
   it.each(["POST", "PUT", "PATCH", "DELETE"])("requires the exact origin on %s", async (method) => {
     const host = await session(hostId);

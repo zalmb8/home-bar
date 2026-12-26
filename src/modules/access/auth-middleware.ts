@@ -262,18 +262,9 @@ async function readGuestPass(attempt: Attempt, raw: string) {
   return verifyGuestPassToken(raw, policy.accessEpoch, Math.floor(attempt.now.getTime() / 1000));
 }
 
-async function authenticatePromotion(attempt: Attempt): Promise<AuthContext> {
+/** Validates the Co-Host and Guest cookies, clearing each stale one. */
+async function readBrowserCookies(attempt: Attempt) {
   const { cookies } = attempt;
-  const raw = cookies.get(COOKIE_DISPLAY);
-  if (raw !== undefined) return acceptDisplay(attempt, await readDisplaySession(attempt, raw));
-  if (cookies.has(COOKIE_IDENTITY) || cookies.has(COOKIE_GUEST_PASS)) throw forbidden("PROMOTION_DISPLAY_REQUIRED");
-  throw unauthorized("DISPLAY_SESSION_INVALID");
-}
-
-async function authenticateBrowser(attempt: Attempt): Promise<AuthContext> {
-  const { policy, cookies } = attempt;
-  const allowed: readonly PrincipalType[] = policy.allowedPrincipals;
-
   const rawIdentity = cookies.get(COOKIE_IDENTITY);
   const identity = rawIdentity === undefined ? null : await readIdentity(attempt, rawIdentity);
   const staleIdentity = rawIdentity !== undefined && identity === null;
@@ -288,6 +279,21 @@ async function authenticateBrowser(attempt: Attempt): Promise<AuthContext> {
     if (pass.reason === "expired") staleGuestCode = "GUEST_PASS_EXPIRED";
     if (pass.reason === "epoch_mismatch") staleGuestCode = "GUEST_PASS_REVOKED";
   }
+  return { identity, staleIdentity, guest, staleGuestCode };
+}
+
+async function authenticatePromotion(attempt: Attempt): Promise<AuthContext> {
+  const raw = attempt.cookies.get(COOKIE_DISPLAY);
+  if (raw !== undefined) return acceptDisplay(attempt, await readDisplaySession(attempt, raw));
+  const { identity, guest } = await readBrowserCookies(attempt);
+  if (identity || guest) throw forbidden("PROMOTION_DISPLAY_REQUIRED");
+  throw unauthorized("DISPLAY_SESSION_INVALID");
+}
+
+async function authenticateBrowser(attempt: Attempt): Promise<AuthContext> {
+  const { policy, cookies } = attempt;
+  const allowed: readonly PrincipalType[] = policy.allowedPrincipals;
+  const { identity, staleIdentity, guest, staleGuestCode } = await readBrowserCookies(attempt);
 
   const user = identity && {
     userProfileId: identity.userProfileId,
