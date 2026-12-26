@@ -1,4 +1,4 @@
-// VER-005 non-functional and edge checks that span all ten CTR-005 operations, against PostgreSQL 16.
+// VER-005 non-functional and edge checks that span all ten CTR-005 operations, against PostgreSQL 18.
 import { eq } from "drizzle-orm";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";

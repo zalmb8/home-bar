@@ -1,4 +1,4 @@
-// VER-004 T1-T4 (STR-018): the real migrations on a fresh PostgreSQL 16 database.
+// VER-004 T1-T4 (STR-018): the real migrations on a fresh PostgreSQL 18 database.
 import { randomUUID } from "node:crypto";
 
 import { eq, sql } from "drizzle-orm";
@@ -30,6 +30,8 @@ async function violation(work: PromiseLike<unknown>): Promise<{ code?: string; c
 }
 
 const foreignKey = (constraint: string) => ({ code: "23503", constraint });
+// PostgreSQL 18 reports ON DELETE RESTRICT as restrict_violation, not foreign_key_violation.
+const restricted = (constraint: string) => ({ code: "23001", constraint });
 const unique = (constraint: string) => ({ code: "23505", constraint });
 const checkViolation = (constraint: string) => ({ code: "23514", constraint });
 
@@ -176,18 +178,18 @@ describe("T1: migration, indexes and referential integrity", () => {
       "recipe_items_pinned_bottle_fk",
     );
     expect((await violation(db.delete(canonicalIngredients).where(eq(canonicalIngredients.id, used)))).code).toBe(
-      "23503",
+      "23001",
     );
     // Referenced by a bottle only.
     expect((await violation(db.delete(canonicalIngredients).where(eq(canonicalIngredients.id, stocked)))).code).toBe(
-      "23503",
+      "23001",
     );
 
     // Referenced by a recipe item only.
     const recipeOnly = await ingredient();
     await db.insert(recipeItems).values(item(drink, recipeOnly));
     expect(await violation(db.delete(canonicalIngredients).where(eq(canonicalIngredients.id, recipeOnly)))).toEqual(
-      foreignKey("recipe_items_ingredient_id_fkey"),
+      restricted("recipe_items_ingredient_id_fkey"),
     );
   });
 

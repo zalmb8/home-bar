@@ -1,4 +1,4 @@
-// VER-004 T12-T15, plus T6-T9 through GET /api/v1/cocktails, on PostgreSQL 16 (STR-020).
+// VER-004 T12-T15, plus T6-T9 through GET /api/v1/cocktails, on PostgreSQL 18 (STR-020).
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { v7 as uuidv7 } from "uuid";

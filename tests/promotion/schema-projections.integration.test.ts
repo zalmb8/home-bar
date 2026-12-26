@@ -1,4 +1,4 @@
-// VER-006 T1-T3 (STR-030): the real migrations on a fresh PostgreSQL 16 database, with no fixture DDL.
+// VER-006 T1-T3 (STR-030): the real migrations on a fresh PostgreSQL 18 database, with no fixture DDL.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";

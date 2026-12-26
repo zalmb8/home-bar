@@ -1,4 +1,4 @@
-// VER-005 T1-T2 (STR-025): the real migrations on a fresh PostgreSQL 16 database.
+// VER-005 T1-T2 (STR-025): the real migrations on a fresh PostgreSQL 18 database.
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
@@ -27,6 +27,8 @@ async function violation(work: PromiseLike<unknown>): Promise<{ code?: string; c
 }
 
 const foreignKey = (constraint: string) => ({ code: "23503", constraint });
+// PostgreSQL 18 reports ON DELETE RESTRICT as restrict_violation, not foreign_key_violation.
+const restricted = (constraint: string) => ({ code: "23001", constraint });
 const unique = (constraint: string) => ({ code: "23505", constraint });
 const checkViolation = (constraint: string) => ({ code: "23514", constraint });
 
@@ -247,12 +249,12 @@ describe("T2: referential actions", () => {
   it("restricts purging an author with an active review or an orphaned retained hide", async () => {
     const [drink, author] = [await cocktail(), await profile()];
     await db.insert(reviews).values(review(drink, author));
-    expect(await violation(deleteProfile(author))).toEqual(foreignKey("reviews_author_user_id_fkey"));
+    expect(await violation(deleteProfile(author))).toEqual(restricted("reviews_author_user_id_fkey"));
 
     await db.update(reviews).set({ visibility: "hidden" }).where(eq(reviews.authorUserId, author));
     await db.insert(reviewHides).values(hide(drink, author));
     await db.delete(reviews).where(eq(reviews.authorUserId, author));
-    expect(await violation(deleteProfile(author))).toEqual(foreignKey("review_hides_author_user_id_fkey"));
+    expect(await violation(deleteProfile(author))).toEqual(restricted("review_hides_author_user_id_fkey"));
 
     await db.delete(reviewHides).where(eq(reviewHides.authorUserId, author));
     expect((await deleteProfile(author)).rowCount).toBe(1);

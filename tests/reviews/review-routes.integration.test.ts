@@ -1,4 +1,4 @@
-// VER-005 T8-T14 against the STR-027 route handlers on PostgreSQL 16.
+// VER-005 T8-T14 against the STR-027 route handlers on PostgreSQL 18.
 import { and, eq } from "drizzle-orm";
 import pg from "pg";
 import { v7 as uuidv7 } from "uuid";

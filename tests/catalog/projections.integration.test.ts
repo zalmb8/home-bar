@@ -1,4 +1,4 @@
-// VER-004 T10-T11 (STR-019), plus T5-T9 through the SQL builders, on PostgreSQL 16.
+// VER-004 T10-T11 (STR-019), plus T5-T9 through the SQL builders, on PostgreSQL 18.
 import { randomUUID } from "node:crypto";
 
 import { and, asc, eq } from "drizzle-orm";

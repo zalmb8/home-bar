@@ -43,7 +43,7 @@ RUN node -e ' \
 '
 
 FROM node:22-trixie-slim AS runner
-# pg_dump must be major 16 (from PGDG): PG 17 dumps do not restore cleanly into PG 16.
+# pg_dump must be major 18 (from PGDG) to match the PostgreSQL 18 server: an older pg_dump refuses it.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \
   && install -d /usr/share/postgresql-common/pgdg \
@@ -51,7 +51,7 @@ RUN apt-get update \
   && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
   && apt-get update \
   && apt-get install -y --no-install-recommends \
-    libvips42t64 libheif1 libheif-plugin-libde265 libde265-0 postgresql-client-16 \
+    libvips42t64 libheif1 libheif-plugin-libde265 libde265-0 postgresql-client-18 \
   && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system --gid 1001 nextjs \
