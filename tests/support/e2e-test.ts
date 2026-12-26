@@ -87,7 +87,7 @@ async function startServer(env: NodeJS.ProcessEnv, logPath: string) {
 }
 
 /** Runs `use` with this worker's own server and state, then removes all of it. */
-async function withWorkerServer(workerInfo: WorkerInfo, run: () => Promise<void>) {
+async function withWorkerServer(workerInfo: WorkerInfo, run: (logPath: string) => Promise<void>) {
   const template = process.env.E2E_DB_TEMPLATE_NAME;
   const runDir = process.env.E2E_RUN_DIR;
   if (!template || !runDir) throw new Error("e2e-global-setup.ts did not run: use playwright.config.ts");
@@ -122,7 +122,7 @@ async function withWorkerServer(workerInfo: WorkerInfo, run: () => Promise<void>
       logPath,
     );
     cleanups.unshift(server.stop);
-    await run();
+    await run(logPath);
   } catch (error) {
     errors.push(error);
   }
@@ -142,12 +142,24 @@ async function withWorkerServer(workerInfo: WorkerInfo, run: () => Promise<void>
   }
 }
 
-export const test = base.extend<object, { workerServer: void }>({
+export const test = base.extend<{ failureLog: void }, { workerServer: string | undefined }>({
+  // Provides the log of this worker's server, or nothing for a server started separately.
   workerServer: [
     async ({}, use, workerInfo) => {
-      if (EXTERNAL_SERVER) return use();
+      if (EXTERNAL_SERVER) return use(undefined);
       await withWorkerServer(workerInfo, use);
     },
     { scope: "worker", auto: true, timeout: 120_000 },
+  ],
+  // The worker's directory is removed with the worker, so a failed test takes a copy of the log. As an
+  // automatic fixture it is torn down after a spec's own, and so sees a failure from their teardown.
+  failureLog: [
+    async ({ workerServer }, use, testInfo) => {
+      await use();
+      if (workerServer && testInfo.status !== testInfo.expectedStatus) {
+        await testInfo.attach("server.log", { path: workerServer, contentType: "text/plain" });
+      }
+    },
+    { auto: true },
   ],
 });
