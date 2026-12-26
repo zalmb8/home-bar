@@ -602,9 +602,12 @@ function Overrides({
   const needle = search.trim().toLocaleLowerCase();
   const shown = catalog?.filter((item) => item.name.toLocaleLowerCase().includes(needle));
   const heading = useRef<HTMLHeadingElement>(null);
-  // Excluded ids with no row below. Without a catalog, only a failed save can say which those are.
+  // Excluded ids with no row below. Without a catalog, or when the last catalog read failed and left
+  // a stale one, only a failed save can say which of them are gone.
   const catalogIds = catalog && new Set(catalog.map((item) => item.id));
-  const missing = draft.excluded.filter((id) => (catalogIds ? !catalogIds.has(id) : Boolean(fieldErrors[cocktailKey(id)])));
+  const missing = draft.excluded.filter(
+    (id) => !catalogIds?.has(id) && ((catalogIds && !catalogError) || Boolean(fieldErrors[cocktailKey(id)])),
+  );
 
   return (
     <section aria-labelledby="overrides-heading" className={cardClass}>
@@ -624,10 +627,10 @@ function Overrides({
       {missing.length > 0 && (
         <div className={`${panel} border-amber-500`}>
           <p className="text-sm text-amber-300">
-            No longer in the cocktail list, but still excluded. It may have been deleted.
+            Still excluded, but not found. Anything listed here may have been deleted.
           </p>
           <ul aria-label="Missing excluded cocktails" className="divide-y divide-neutral-800">
-            {missing.map((id) => {
+            {missing.map((id, index) => {
               const error = fieldErrors[cocktailKey(id)];
               return (
                 <li key={id} data-testid="missing-excluded-row" className="space-y-2 py-2">
@@ -636,6 +639,7 @@ function Overrides({
                     <button
                       type="button"
                       className={buttonSecondary}
+                      aria-label={`Remove missing cocktail ${index + 1} of ${missing.length}`}
                       onClick={() => {
                         // This button goes away with its row.
                         heading.current?.focus();

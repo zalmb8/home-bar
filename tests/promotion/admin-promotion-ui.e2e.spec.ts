@@ -627,7 +627,7 @@ test("removes an excluded Cocktail deleted during page load, keeping other edits
   const missing = missingRows(page);
   await expect(missing).toHaveCount(1);
   await expect(missing).toContainText("Unnamed cocktail");
-  await expect(page.getByText("No longer in the cocktail list, but still excluded.")).toBeVisible();
+  await expect(page.getByText("Still excluded, but not found. Anything listed here may have been deleted.")).toBeVisible();
   await expect(missing).toContainText("No such cocktail.");
   await assertLayout(page);
 
