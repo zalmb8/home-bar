@@ -639,7 +639,7 @@ function deriveDisplayStatus(
 }
 
 export async function listDisplays(params: { limit: number; offset: number; status: DisplayStatus | "all" }) {
-  await wipeElapsedApprovedPairings();
+  await wipeElapsedApprovedPairings().catch((error) => logDbWarning("pairing_maintenance_failed", error));
   const now = new Date();
   const table = promotionDisplaySessions;
   const cutoff = sql`${new Date(now.getTime() - DISPLAY_IDLE_MS).toISOString()}::timestamptz`;

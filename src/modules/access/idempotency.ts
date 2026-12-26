@@ -113,7 +113,7 @@ export async function withIdempotencyKey<T>(input: {
     const code = (error as { code?: string; cause?: { code?: string } }).code ??
       (error as { cause?: { code?: string } }).cause?.code;
     if (executed && code?.startsWith("23")) throw error;
-    logDbWarning("idempotency_transaction_failed", error);
+    logDbWarning("idempotency_transaction_failed", error, input.requestId);
     throw serviceUnavailable();
   }
 
@@ -121,7 +121,7 @@ export async function withIdempotencyKey<T>(input: {
     try {
       await getDb().delete(idempotencyKeys).where(lte(idempotencyKeys.expiresAt, now));
     } catch (error) {
-      logDbWarning("idempotency_prune_failed", error);
+      logDbWarning("idempotency_prune_failed", error, input.requestId);
     }
   }
   return outcome;
@@ -142,7 +142,7 @@ export async function lookupIdempotencyKey(
       .from(idempotencyKeys)
       .where(and(rowFor(input.actorKey, key), gt(idempotencyKeys.expiresAt, new Date())));
   } catch (error) {
-    logDbWarning("idempotency_lookup_failed", error);
+    logDbWarning("idempotency_lookup_failed", error, input.requestId);
     throw serviceUnavailable();
   }
   return row ? { hit: true, ...replay(row, input, digest(input)) } : { hit: false };
