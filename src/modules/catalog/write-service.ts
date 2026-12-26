@@ -177,6 +177,8 @@ export interface IdempotentRequest {
   idempotencyKey: string | null;
   path: string;
   rawBytes: Buffer;
+  /** Only names the request in logs. */
+  requestId?: string;
 }
 
 /** A 201 POST whose response is cached for replay when an Idempotency-Key is supplied. */
@@ -188,6 +190,7 @@ async function create<T>(request: IdempotentRequest, work: (tx: DbTransaction) =
       method: "POST",
       path: request.path,
       requestFingerprint: request.rawBytes,
+      requestId: request.requestId,
       execute: async (tx) => ({ statusCode: 201, body: await work(tx) }),
     }),
   );

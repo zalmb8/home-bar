@@ -23,5 +23,6 @@ export const POST = (request: Request): Promise<Response> =>
       idempotencyKey: request.headers.get("idempotency-key"),
       path: new URL(request.url).pathname,
       rawBytes,
+      requestId: auth.requestId,
     });
   });

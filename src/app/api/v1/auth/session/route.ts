@@ -21,7 +21,7 @@ export const GET = (request: Request): Promise<Response> =>
         principalType: auth.principalType,
         hasGuestAccess: auth.hasGuestAccess,
         guestPassExpiresAt: auth.guestPassExpiresAt,
-        accessEpoch: auth.hasGuestAccess ? await readAccessEpoch() : null,
+        accessEpoch: auth.hasGuestAccess ? await readAccessEpoch(undefined, auth.requestId) : null,
         user,
         serverTime: toIsoUtcSeconds(new Date()),
       },
