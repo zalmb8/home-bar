@@ -1,13 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { buttonDanger, buttonPrimary, buttonSecondary, errorClass, inputClass, useHydrated } from "@/components/access/ui";
 import { describe, request, type Failure } from "@/components/catalog/admin/api";
+import { clearDraft, readDraftMeta } from "@/components/catalog/admin/draft-storage";
+import { RestoredBanner } from "@/components/catalog/admin/shared";
 import { noticeClass, textLink } from "@/components/catalog/styles";
 import type { AggregateRating, ViewerReview } from "@/modules/reviews/projections";
 
+import { keepReviewDraft, readReviewDraft, reviewDraftKey, type ReviewDraft } from "./review-draft";
 import { countCodePoints, MAX_COMMENT, normalizeText, RATINGS } from "./text";
 
 type FieldErrors = { rating?: string; comment?: string };
@@ -99,11 +102,42 @@ export function ReviewForm({
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const [restored, setRestored] = useState<{ savedAt?: string } | null>(null);
+  const draftKey = reviewDraftKey(cocktailId);
+  const saved: ReviewDraft = { rating: viewerReview?.rating ?? null, comment: viewerReview?.comment ?? "" };
   const path = `/api/v1/cocktails/${cocktailId}/reviews/me`;
   const count = countCodePoints(comment);
   const tooLong = count > MAX_COMMENT;
   const commentError = errors.comment ?? (tooLong ? `Shorten your comment to ${MAX_COMMENT} characters.` : undefined);
   const disabled = !hydrated || busy;
+
+  // Read after mount, never during render: the server has no storage, so hydration would not match.
+  // Only edits write a draft, so nothing here can put one back after sign-out has swept it.
+  useEffect(() => {
+    const draft = readReviewDraft(draftKey);
+    if (!draft) return;
+    if (draft.rating === saved.rating && draft.comment === saved.comment) return clearDraft(draftKey);
+    setRating(draft.rating);
+    setComment(draft.comment);
+    setRestored({ savedAt: readDraftMeta(draftKey).savedAt });
+    // Once per Cocktail: a later `viewerReview` must not bring a draft back over what is on screen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey]);
+
+  function forgetDraft() {
+    clearDraft(draftKey);
+    setRestored(null);
+  }
+
+  function discard() {
+    if (busy) return;
+    forgetDraft();
+    setRating(saved.rating);
+    setComment(saved.comment);
+    setErrors({});
+    setError(null);
+    setStatus(null);
+  }
 
   function start() {
     setBusy(true);
@@ -134,6 +168,7 @@ export function ReviewForm({
     });
     setBusy(false);
     if (!result.ok) return fail(result);
+    forgetDraft();
     setComment(result.data.review.comment ?? "");
     setStatus("Review saved.");
     onSaved(result.data.review, result.data.aggregate);
@@ -146,6 +181,7 @@ export function ReviewForm({
     setConfirming(false);
     // A 404 here is usually a Review already deleted elsewhere; the reload tells the two apart.
     if (!result.ok && result.code !== "NOT_FOUND") return fail(result);
+    forgetDraft();
     setRating(null);
     setComment("");
     setStatus("Review deleted.");
@@ -168,6 +204,7 @@ export function ReviewForm({
           </Link>
         </div>
       )}
+      <RestoredBanner restored={restored !== null} savedAt={restored?.savedAt} onDiscard={discard} />
       <div className="space-y-2">
         <RatingPicker
           value={rating}
@@ -175,6 +212,7 @@ export function ReviewForm({
           describedBy="rating-readout"
           onChange={(next) => {
             setRating(next);
+            keepReviewDraft(draftKey, { rating: next, comment }, saved);
             setErrors((current) => ({ ...current, rating: undefined }));
             setStatus(null);
           }}
@@ -201,6 +239,7 @@ export function ReviewForm({
           aria-describedby="review-count"
           onChange={(event) => {
             setComment(event.target.value);
+            keepReviewDraft(draftKey, { rating, comment: event.target.value }, saved);
             setErrors((current) => ({ ...current, comment: undefined }));
             setStatus(null);
           }}
