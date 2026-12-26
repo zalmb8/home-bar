@@ -535,3 +535,110 @@ test("T24 Co-Host resumes a skipped profile purge from Guest Profiles (#101)", a
   expect(await query("SELECT 1 FROM user_profiles WHERE id = $1", [guestId])).toEqual([]);
   expect(problems).toEqual([]);
 });
+
+const draftKey = (cocktailId: string) => `hb_draft:review:${cocktailId}`;
+const storedDraft = (page: Page, cocktailId: string) =>
+  page.evaluate((key) => sessionStorage.getItem(key), draftKey(cocktailId));
+const banner = (page: Page) => page.getByText(/^Restored unsaved draft/);
+const EXPIRED = "Your Google sign-in expired — sign in again to save your Review";
+
+// Stands in for the Google round trip, keeping the same Guest: the session row is renewed and the
+// identity cookie, which the 401 clears, is put back.
+async function expireSignIn(context: BrowserContext) {
+  const identity = (await context.cookies()).filter((cookie) => cookie.name === "hb_identity");
+  await query("UPDATE user_sessions SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day'");
+  return async () => {
+    await query("UPDATE user_sessions SET expires_at = now() + interval '1 day'");
+    await context.addCookies(identity);
+  };
+}
+
+test("#238 a new Review typed before the sign-in expired is restored, then cleared by saving", async ({
+  context,
+  page,
+}) => {
+  const problems = watch(page, [401]);
+  const cocktailId = await seedCocktail("Negroni");
+  const userId = await unlockedGuest(context);
+  await page.goto(`/cocktails/${cocktailId}`);
+  await star(page, "4.5").click();
+  await comment(page).fill("Bitter, in a good way");
+  const signBackIn = await expireSignIn(context);
+  await page.getByRole("button", { name: "Submit Review" }).click();
+  await expect(page.getByText(EXPIRED)).toBeVisible();
+  await assertLayout(page);
+
+  await signBackIn();
+  await page.goto(`/cocktails/${cocktailId}`);
+  await expect(comment(page)).toHaveValue("Bitter, in a good way");
+  await expect(star(page, "4.5")).toBeChecked();
+  await expect(banner(page)).toBeVisible();
+  await assertLayout(page);
+
+  // A reload before saving restores it again.
+  await page.reload();
+  await expect(comment(page)).toHaveValue("Bitter, in a good way");
+  await page.getByRole("button", { name: "Submit Review" }).click();
+  await expect(page.getByText("Review saved.")).toBeVisible();
+  await expect(banner(page)).toHaveCount(0);
+  expect(await storedDraft(page, cocktailId)).toBeNull();
+  expect(await count("reviews", userId)).toBe(1);
+  await assertNoLeaks(page);
+  expect(problems).toEqual([]);
+});
+
+test("#238 unsaved edits to a Review survive an expired sign-in and can be discarded", async ({ context, page }) => {
+  const problems = watch(page, [401]);
+  const cocktailId = await seedCocktail("Negroni");
+  const userId = await unlockedGuest(context);
+  await seedReview(cocktailId, userId, 6, "Saved words");
+  await page.goto(`/cocktails/${cocktailId}`);
+
+  // Returning the fields to the saved Review leaves no draft behind.
+  await comment(page).fill("Changed my mind");
+  expect(await storedDraft(page, cocktailId)).not.toBeNull();
+  await comment(page).fill("Saved words");
+  expect(await storedDraft(page, cocktailId)).toBeNull();
+
+  await comment(page).fill("Unsaved words");
+  await star(page, "5.0").click();
+  const signBackIn = await expireSignIn(context);
+  await page.getByRole("button", { name: "Update Review" }).click();
+  await expect(page.getByText(EXPIRED)).toBeVisible();
+
+  await signBackIn();
+  await page.goto(`/cocktails/${cocktailId}`);
+  await expect(comment(page)).toHaveValue("Unsaved words");
+  await expect(star(page, "5.0")).toBeChecked();
+  await assertLayout(page);
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await expect(comment(page)).toHaveValue("Saved words");
+  await expect(star(page, "3.0")).toBeChecked();
+  await expect(banner(page)).toHaveCount(0);
+  expect(await storedDraft(page, cocktailId)).toBeNull();
+  expect(problems).toEqual([]);
+});
+
+test("#238 a Review draft stays with its Cocktail and is removed by sign-out", async ({ context, page }) => {
+  const problems = watch(page);
+  const negroni = await seedCocktail("Negroni");
+  const martini = await seedCocktail("Martini");
+  await unlockedGuest(context);
+  await page.goto(`/cocktails/${negroni}`);
+  await star(page, "2.0").click();
+  await comment(page).fill("Only for the Negroni");
+
+  await page.goto(`/cocktails/${martini}`);
+  await expect(page.getByRole("button", { name: "Submit Review" })).toBeEnabled();
+  await expect(comment(page)).toHaveValue("");
+  await expect(banner(page)).toHaveCount(0);
+  expect(await storedDraft(page, negroni)).not.toBeNull();
+
+  // Without a Guest Pass the gate offers this signed-in Guest a sign-out.
+  await context.clearCookies({ name: "hb_guest_pass" });
+  await page.goto("/gate");
+  await page.getByRole("button", { name: /sign out/i }).click();
+  await expect(page.getByRole("button", { name: /sign out/i })).toHaveCount(0);
+  expect(await storedDraft(page, negroni)).toBeNull();
+  expect(problems).toEqual([]);
+});
