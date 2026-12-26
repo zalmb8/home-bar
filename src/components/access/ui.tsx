@@ -122,38 +122,59 @@ export function ConfirmModal({
  */
 export function CopyButton({ value, label }: { value: string | (() => Promise<string | null>); label: string }) {
   const hydrated = useHydrated();
-  const [copied, setCopied] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [fallback, setFallback] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+  const copyButton = useRef<HTMLButtonElement>(null);
+  // Bumped by each copy and by Dismiss, so a slow, superseded copy cannot bring the field back.
+  const attempt = useRef(0);
   const unsupported = hydrated && !navigator.clipboard?.writeText;
-  const shown = fallback ?? (unsupported && typeof value === "string" ? value : null);
+  const shown = dismissed ? null : (fallback ?? (unsupported && typeof value === "string" ? value : null));
 
   async function copy() {
+    setDismissed(false);
+    const current = ++attempt.current;
     const text = typeof value === "string" ? value : await value();
     if (text === null) return;
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(text);
+      setCopied(true);
+      setFallback(null);
     } catch {
-      setFallback(text);
+      setCopied(false);
+      if (current === attempt.current) setFallback(text);
     }
+  }
+
+  function dismiss() {
+    attempt.current += 1;
+    setFallback(null);
+    setDismissed(true);
+    // The Dismiss button unmounts, so keep keyboard focus next to it.
+    copyButton.current?.focus();
   }
 
   return (
     <div className="min-w-0 space-y-2">
-      <button type="button" className={buttonSecondary} disabled={!hydrated} onClick={copy}>
-        {copied !== null ? "Copied" : label}
+      <button ref={copyButton} type="button" className={buttonSecondary} disabled={!hydrated} onClick={copy}>
+        {copied ? "Copied" : label}
       </button>
       {shown !== null && (
-        <label className="block text-sm">
-          Select &amp; copy
-          <textarea
-            readOnly
-            rows={2}
-            value={shown}
-            onFocus={(event) => event.target.select()}
-            className={`${inputClass} break-all font-mono`}
-          />
-        </label>
+        <div className="space-y-2">
+          <label className="block text-sm">
+            Select &amp; copy
+            <textarea
+              readOnly
+              rows={2}
+              value={shown}
+              onFocus={(event) => event.target.select()}
+              className={`${inputClass} break-all font-mono`}
+            />
+          </label>
+          <button type="button" className={buttonSecondary} onClick={dismiss}>
+            Dismiss
+          </button>
+        </div>
       )}
     </div>
   );

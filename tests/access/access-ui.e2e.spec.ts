@@ -432,13 +432,54 @@ test.describe("T26: Co-Host administration", () => {
     await signInCoHost(context);
     await page.addInitScript(() => {
       Object.defineProperty(navigator, "clipboard", {
-        value: { writeText: () => Promise.reject(new Error("denied")) },
+        value: {
+          writeText: () =>
+            (window as { allowClipboard?: boolean }).allowClipboard
+              ? Promise.resolve()
+              : Promise.reject(new Error("denied")),
+        },
       });
     });
     await page.goto("/admin/access");
-    await page.getByRole("button", { name: "Copy", exact: true }).click();
-    await expect(page.getByLabel("Select & copy")).toHaveValue(await houseCode());
+    const copy = page.getByRole("button", { name: "Copy", exact: true });
+    const fallback = page.getByLabel("Select & copy");
+    const code = await houseCode();
+    await copy.click();
+    await expect(fallback).toHaveValue(code);
     await assertLayout(page);
+
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(fallback).toHaveCount(0);
+    await expect(page.getByTestId("house-code")).toHaveText("••••-••••");
+    await expect(copy).toBeFocused();
+
+    await copy.click();
+    await expect(fallback).toHaveValue(code);
+    await assertLayout(page);
+
+    await page.evaluate(() => void ((window as { allowClipboard?: boolean }).allowClipboard = true));
+    await copy.click();
+    await expect(fallback).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+  });
+
+  test("a dismissed fallback stays hidden without a Clipboard API until Copy is tapped", async ({ page, context }) => {
+    await signInCoHost(context);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: undefined });
+    });
+    await page.goto("/admin/access");
+    await page.getByRole("button", { name: "Create Invite Link" }).click();
+    const url = await page.getByTestId("invite-url").innerText();
+    const fallback = page.getByLabel("Select & copy");
+    await expect(fallback).toHaveValue(url);
+    await assertLayout(page);
+
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(fallback).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Copy Link" }).click();
+    await expect(fallback).toHaveValue(url);
   });
 
   test("the pairing deep link pre-fills, waits for a tap, then lists and revokes", async ({ page, context }) => {
