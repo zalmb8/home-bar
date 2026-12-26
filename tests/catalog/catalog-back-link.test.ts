@@ -4,8 +4,7 @@ import type * as Origin from "@/components/catalog/catalog-origin";
 
 const PATH = "/cocktails/a";
 let origin: typeof Origin;
-let stored: Map<string, string>;
-let page: { history: { length: number }; navigation?: unknown };
+let page: { history: { state: unknown; replaceState: (state: unknown) => void }; navigation?: unknown };
 
 /** `urls` is the same-origin run of history entries, the last one current. */
 const entries = (...urls: (string | null)[]) => ({
@@ -15,13 +14,15 @@ const entries = (...urls: (string | null)[]) => ({
 
 beforeEach(async () => {
   vi.resetModules();
-  stored = new Map();
-  page = { history: { length: 2 } };
+  page = {
+    history: {
+      state: { __NA: true },
+      replaceState(state) {
+        this.state = state;
+      },
+    },
+  };
   vi.stubGlobal("window", page);
-  vi.stubGlobal("sessionStorage", {
-    getItem: (key: string) => stored.get(key) ?? null,
-    setItem: (key: string, value: string) => stored.set(key, value),
-  });
   origin = await import("@/components/catalog/catalog-origin");
 });
 
@@ -36,14 +37,14 @@ describe("with the Navigation API", () => {
     [false, null],
   ])("answers %s when the previous entry is %s", (expected, previous) => {
     page.navigation = entries(previous, `https://bar.example${PATH}`);
-    expect(origin.previousEntryIsCatalog(PATH)).toBe(expected);
+    expect(origin.previousEntryIsCatalog()).toBe(expected);
   });
 
   it("is false with nothing behind, whatever a card tap recorded", () => {
     origin.markCardTap(PATH);
     origin.recordArrival(PATH);
     page.navigation = entries(`https://bar.example${PATH}`);
-    expect(origin.previousEntryIsCatalog(PATH)).toBe(false);
+    expect(origin.previousEntryIsCatalog()).toBe(false);
   });
 });
 
@@ -53,37 +54,44 @@ describe("without the Navigation API", () => {
     origin.recordArrival(PATH);
   };
 
-  it("is true for the history entry a card tap opened, and after a remount", () => {
+  it("marks the entry a card tap opened, keeping the router's state, and survives a remount", () => {
     arrive();
     origin.recordArrival(PATH);
-    expect(origin.previousEntryIsCatalog(PATH)).toBe(true);
+    expect(page.history.state).toEqual({ __NA: true, hbFromCatalog: true });
+    expect(origin.previousEntryIsCatalog()).toBe(true);
   });
 
   it("is false for a visit with no card tap", () => {
     origin.recordArrival(PATH);
-    expect(origin.previousEntryIsCatalog(PATH)).toBe(false);
+    expect(origin.previousEntryIsCatalog()).toBe(false);
   });
 
-  it("is false once the history has grown, as after a sign-in round trip", () => {
+  it("is false on another entry for the same Cocktail", () => {
     arrive();
-    page.history.length = 3;
-    expect(origin.previousEntryIsCatalog(PATH)).toBe(false);
+    page.history.state = { __NA: true };
+    expect(origin.previousEntryIsCatalog()).toBe(false);
   });
 
   it("drops a tap that opened another page", () => {
     origin.markCardTap(PATH);
     origin.recordArrival("/cocktails/b");
     origin.recordArrival(PATH);
-    expect(origin.previousEntryIsCatalog(PATH)).toBe(false);
+    expect(origin.previousEntryIsCatalog()).toBe(false);
   });
 
-  it("is false, without throwing, when storage is blocked", () => {
-    const blocked = () => {
-      throw new DOMException("blocked", "SecurityError");
+  it.each([null, "text"])("marks an entry whose state is %j", (state) => {
+    page.history.state = state;
+    expect(origin.previousEntryIsCatalog()).toBe(false);
+    arrive();
+    expect(origin.previousEntryIsCatalog()).toBe(true);
+  });
+
+  it("is false, without throwing, when the state cannot be replaced", () => {
+    page.history.replaceState = () => {
+      throw new DOMException("too many calls", "SecurityError");
     };
-    vi.stubGlobal("sessionStorage", { getItem: blocked, setItem: blocked });
     expect(arrive).not.toThrow();
-    expect(origin.previousEntryIsCatalog(PATH)).toBe(false);
+    expect(origin.previousEntryIsCatalog()).toBe(false);
   });
 });
 

@@ -1,9 +1,9 @@
 // Whether the history entry behind a Cocktail Detail page is the catalog, so that going back keeps
 // its filters, sort and scroll position (#238).
 
-// Only for browsers without the Navigation API: the history length at which a detail page was
-// reached from a card.
-const KEY_PREFIX = "hb_from_catalog:";
+// Only for browsers without the Navigation API: set in the state of a history entry that a card
+// opened.
+const STATE_KEY = "hbFromCatalog";
 
 interface HistoryEntries {
   currentEntry: { index: number } | null;
@@ -25,25 +25,22 @@ export function recordArrival(path: string) {
   tapped = null;
   if (!fromCard) return;
   try {
-    sessionStorage.setItem(KEY_PREFIX + path, String(window.history.length));
+    // Next's own state is kept. Should it drop the mark later, the back link goes to "/".
+    window.history.replaceState({ ...window.history.state, [STATE_KEY]: true }, "");
   } catch {
-    // Blocked storage: the back link goes to "/".
+    // Safari limits how often the state may be replaced: the back link goes to "/".
   }
 }
 
-export function previousEntryIsCatalog(path: string): boolean {
+export function previousEntryIsCatalog(): boolean {
   const navigation = historyEntries();
   if (navigation?.currentEntry) {
     // Holds only the unbroken run of same-origin entries, so a sign-in round trip is never crossed.
     const previous = navigation.entries()[navigation.currentEntry.index - 1];
     return Boolean(previous?.url) && new URL(previous!.url!).pathname === "/";
   }
-  try {
-    // A redirect or another visit to the same Cocktail is a new, longer history.
-    return sessionStorage.getItem(KEY_PREFIX + path) === String(window.history.length);
-  } catch {
-    return false;
-  }
+  // A redirect or another visit to the same Cocktail is a new entry, without the mark.
+  return window.history.state?.[STATE_KEY] === true;
 }
 
 /** A click the browser would follow in this tab, as opposed to opening a new tab or window. */
