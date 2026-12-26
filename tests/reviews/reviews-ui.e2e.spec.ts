@@ -483,3 +483,55 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
   await expect(page).toHaveURL(`${ORIGIN}/gate`);
   await guestContext.close();
 });
+
+test("T24 Co-Host resumes a skipped profile purge from Guest Profiles (#101)", async ({ context, page }) => {
+  const problems = watch(page, [409]);
+  const negroni = await seedCocktail("Negroni");
+  const guestId = await seedProfile("Jordan Guest", EMAIL);
+  const otherId = await seedProfile(LONG_WORD.slice(0, 120), "other@example.com");
+  await seedReview(negroni, guestId, 6, "Remove me");
+  await seedReview(negroni, otherId, 8, "Keep me");
+  await signInCoHost(context);
+
+  await page.goto("/admin/moderation");
+  const reviews = page.getByTestId("moderation-review");
+  const dialog = page.getByRole("dialog");
+  await reviews.filter({ hasText: "Remove me" }).getByRole("button", { name: "Remove Guest Data..." }).click();
+  await dialog.getByRole("button", { name: "Delete Reviews & hides" }).click();
+  await dialog.getByRole("button", { name: "Keep profile" }).click();
+  await expect(reviews).toHaveCount(1);
+  await page.getByRole("tab", { name: "Retained Hides" }).click();
+  await expect(page.getByText("No retained hides match.")).toBeVisible();
+
+  await page.getByRole("tab", { name: "Guest Profiles" }).click();
+  const guests = page.getByTestId("guest-profile");
+  const jordan = guests.filter({ hasText: "Jordan Guest" });
+  // The signed-in Co-Host is not listed.
+  await expect(guests).toHaveCount(2);
+  await expect(guests.first()).toContainText("Jordan Guest");
+  await expect(jordan).toContainText("Ready to purge");
+  await expect(guests.last()).toContainText("Reviews: 1 · Retained hides: 0");
+  await assertLayout(page);
+  await assertNoLeaks(page);
+
+  // New activity since the list loaded sends the dialog back to Step 1.
+  await seedReview(negroni, guestId, 6, "Came back");
+  await jordan.getByRole("button", { name: "Purge guest profile" }).click();
+  await expect(dialog.getByRole("button", { name: "Delete Reviews & hides" })).toHaveCount(0);
+  await assertLayout(page);
+  await dialog.getByRole("button", { name: "Purge Guest Profile" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Remaining reviews: 1. Retained hides: 0.");
+  await assertLayout(page);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(jordan).toContainText("Reviews: 1");
+
+  await jordan.getByRole("button", { name: "Remove guest…" }).click();
+  await dialog.getByRole("button", { name: "Delete Reviews & hides" }).click();
+  await dialog.getByRole("button", { name: "Purge Guest Profile" }).click();
+  await expect(dialog).toContainText("Guest profile purged.");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(guests).toHaveCount(1);
+  await expect(jordan).toHaveCount(0);
+  expect(await query("SELECT 1 FROM user_profiles WHERE id = $1", [guestId])).toEqual([]);
+  expect(problems).toEqual([]);
+});

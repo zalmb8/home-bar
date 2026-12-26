@@ -8,6 +8,7 @@ import { PUT as putRoute } from "@/app/api/v1/cocktails/[cocktailId]/reviews/me/
 import { DELETE as clearRoute } from "@/app/api/v1/moderation/hides/[hideId]/route";
 import { GET as hidesRoute } from "@/app/api/v1/moderation/hides/route";
 import { GET as queueRoute } from "@/app/api/v1/moderation/reviews/route";
+import { GET as guestsRoute } from "@/app/api/v1/moderation/users/route";
 import { DELETE as bulkRoute } from "@/app/api/v1/moderation/users/[userId]/reviews/route";
 import { POST as hideRoute } from "@/app/api/v1/reviews/[reviewId]/hide/route";
 import { DELETE as hardDeleteRoute } from "@/app/api/v1/reviews/[reviewId]/route";
@@ -81,6 +82,7 @@ async function call(route: unknown, headers: Headers_, options: Options = {}) {
 
 const queue = (headers: Headers_, query = "") => call(queueRoute, headers, { query });
 const hides = (headers: Headers_, query = "") => call(hidesRoute, headers, { query });
+const guests = (headers: Headers_, query = "") => call(guestsRoute, headers, { query });
 const hide = (reviewId: string, headers: Headers_, body?: unknown) =>
   call(hideRoute, headers, { method: "POST", params: { reviewId }, body });
 const unhide = (reviewId: string, headers: Headers_) =>
@@ -94,10 +96,11 @@ const bulk = (userId: string, headers: Headers_, query = "?confirm=true") =>
 const put = (cocktailId: string, headers: Headers_, body: unknown = { rating: 4 }) =>
   call(putRoute, headers, { method: "PUT", params: { cocktailId }, body });
 
-/** All seven moderation operations against the given ids. */
+/** All eight moderation operations against the given ids. */
 const everyOperation = (headers: Headers_, id: string) => [
   () => queue(headers),
   () => hides(headers),
+  () => guests(headers),
   () => clear(id, headers),
   () => hide(id, headers),
   () => unhide(id, headers),
@@ -363,7 +366,7 @@ describe("T15 moderation queue", () => {
     }
   });
 
-  it("refuses every non-Co-Host identically on all seven operations, before any lookup", async () => {
+  it("refuses every non-Co-Host identically on all eight operations, before any lookup", async () => {
     const id = await cocktail();
     const author = await barGuest();
     const reviewId = await review(id, author.headers);
@@ -387,7 +390,7 @@ describe("T15 moderation queue", () => {
     expect(await hidesBy(author.id)).toHaveLength(1);
   });
 
-  it.each(["read", "write"] as const)("gives a %s token 403 on all seven operations", async (scope) => {
+  it.each(["read", "write"] as const)("gives a %s token 403 on all eight operations", async (scope) => {
     const token = await bearer(scope);
     for (const operation of everyOperation(token.headers, MISSING)) {
       const result = await operation();
@@ -861,12 +864,103 @@ describe("T21 CSRF and OpenAPI", () => {
       operation("/api/v1/reviews/{reviewId}/hide", "post"),
       operation("/api/v1/reviews/{reviewId}/unhide", "post"),
       operation("/api/v1/reviews/{reviewId}", "delete"),
+      operation("/api/v1/moderation/users", "get"),
       operation("/api/v1/moderation/users/{userId}/reviews", "delete"),
     ];
     for (const op of moderation) {
       expect(op.description).toContain("admin scope");
       expect(op.security).toEqual([{ CoHostCookie: [] }, { BearerAuth: [] }]);
       expect(Object.keys(op.responses!)).toEqual(expect.arrayContaining(["200", "401", "403", "429"]));
+    }
+  });
+});
+
+describe("guest profile listing (#101)", () => {
+  interface Item {
+    userId: string;
+    displayName: string;
+    profilePurgeEligible: boolean;
+  }
+  const everyGuest = async (headers: Headers_) => {
+    const items: Item[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const result = await guests(headers, `?limit=100&offset=${offset}`);
+      expect(result.status).toBe(200);
+      items.push(...result.body.items);
+      if (!result.body.pagination.hasMore) return items;
+    }
+  };
+  const find = async (userId: string) => (await everyGuest(cohost().headers)).find((item) => item.userId === userId);
+
+  it("lists only non-Co-Hosts, without PII, to a Co-Host and an admin token", async () => {
+    const guest = await barGuest("Morgan Listed");
+    // The stored address differs from the allowlist in case only.
+    const shouting = await user(HOST_EMAIL.toUpperCase(), "Shouting Host");
+    for (const headers of [cohost().headers, (await bearer("admin")).headers]) {
+      const items = await everyGuest(headers);
+      const ids = items.map((item) => item.userId);
+      expect(ids).toContain(guest.id);
+      expect(ids).not.toContain(cohost().id);
+      expect(ids).not.toContain(shouting.id);
+      expect(items.find((item) => item.userId === guest.id)).toEqual({
+        userId: guest.id,
+        displayName: "Morgan Listed",
+        avatarUrl: `/api/v1/media/avatars/${guest.id}/0123456789abcdef`,
+        reviewCount: 0,
+        hideCount: 0,
+        profilePurgeEligible: true,
+        createdAt: expect.stringMatching(/Z$/),
+        updatedAt: expect.stringMatching(/Z$/),
+      });
+      expect(JSON.stringify(items)).not.toMatch(/google_?sub|verified_?email|sub-|@/i);
+    }
+    await getDb().delete(schema.userProfiles).where(eq(schema.userProfiles.id, shouting.id));
+  });
+
+  it("follows the purge rules through both removal steps", async () => {
+    const author = await barGuest("Taylor");
+    const host = cohost().headers;
+    const shown = await review(await cocktail(), author.headers);
+    const hidden = await review(await cocktail(), author.headers);
+    await hide(hidden, host);
+    expect(await find(author.id)).toMatchObject({ reviewCount: 2, hideCount: 1, profilePurgeEligible: false });
+
+    // A tombstone alone still blocks the purge.
+    await getDb().delete(schema.reviews).where(eq(schema.reviews.id, hidden));
+    await hardDelete(shown, host);
+    expect(await find(author.id)).toMatchObject({ reviewCount: 0, hideCount: 1, profilePurgeEligible: false });
+
+    expect((await bulk(author.id, host)).status).toBe(200);
+    expect(await find(author.id)).toMatchObject({ reviewCount: 0, hideCount: 0, profilePurgeEligible: true });
+
+    const purged = await call(purgeRoute, host, {
+      method: "DELETE",
+      params: { userId: author.id },
+      query: "?confirm=true",
+    });
+    expect(purged.status).toBe(200);
+    expect(await find(author.id)).toBeUndefined();
+  });
+
+  it("orders eligible first then by name and id, and pages strictly", async () => {
+    const blocked = await barGuest("AAA Blocked");
+    await review(await cocktail(), blocked.headers);
+    const twins = [await barGuest("BBB Twin"), await barGuest("BBB Twin")].map((guest) => guest.id).sort();
+    const host = cohost().headers;
+
+    const all = await everyGuest(host);
+    const ids = all.map((item) => item.userId);
+    expect(ids.indexOf(twins[1]!)).toBe(ids.indexOf(twins[0]!) + 1);
+    const eligible = all.map((item) => item.profilePurgeEligible);
+    expect(eligible).toEqual([...eligible].sort((a, b) => Number(b) - Number(a)));
+    expect(ids.indexOf(blocked.id)).toBeGreaterThan(ids.indexOf(twins[1]!));
+
+    const first = await guests(host, "?limit=1");
+    expect(first.body.pagination).toEqual({ limit: 1, offset: 0, total: all.length, hasMore: true });
+    expect((await guests(host, "?limit=1&offset=1")).body.items[0].userId).toBe(ids[1]);
+    for (const query of ["?limit=0", "?limit=101", "?offset=-1"]) {
+      const result = await guests(host, query);
+      expect([result.status, result.error.code]).toEqual([422, "VALIDATION_ERROR"]);
     }
   });
 });
