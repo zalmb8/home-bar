@@ -242,9 +242,9 @@ case "$SERVER_VERSION_NUM" in '' | *[!0-9]*) die 1 "unexpected server version" ;
 SERVER_MAJOR=$((SERVER_VERSION_NUM / 10000))
 DUMP_MAJOR="$(pg_dump --version | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]/) { print $i + 0; exit } }')"
 DUMP_MAJOR="${DUMP_MAJOR%%.*}"
-# PostgreSQL 16 is pinned: a newer pg_dump writes settings that fail a restore into 16.
-if [ "$DUMP_MAJOR" != "16" ] || [ "$SERVER_MAJOR" != "16" ]; then
-  die 2 "pg_dump and the server must both be major version 16 (pg_dump ${DUMP_MAJOR:-unknown}, server $SERVER_MAJOR)"
+# PostgreSQL 18 is pinned: a newer pg_dump can write settings that fail a restore into 18.
+if [ "$DUMP_MAJOR" != "18" ] || [ "$SERVER_MAJOR" != "18" ]; then
+  die 2 "pg_dump and the server must both be major version 18 (pg_dump ${DUMP_MAJOR:-unknown}, server $SERVER_MAJOR)"
 fi
 
 mkdir -p -- "$OUTPUT_DIR"

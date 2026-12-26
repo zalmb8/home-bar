@@ -1,4 +1,4 @@
-// Ephemeral PostgreSQL 16 databases for the VER-001 integration suites (not a test file).
+// Ephemeral PostgreSQL 18 databases for the VER-001 integration suites (not a test file).
 import { randomBytes } from "node:crypto";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";

@@ -170,6 +170,16 @@ jobs:
         run: docker compose up -d --wait postgres_test
       - name: Build
         run: node -e "$CI_TIMING_JS" -- run build npm run build
+      # The runner ships PostgreSQL 16 client tools; scripts/backup-raw.sh requires 18.
+      - name: Install PostgreSQL 18 client
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+          /usr/lib/postgresql/18/bin/pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 18\.'
       - name: Integration tests
         run: node -e "$CI_TIMING_JS" -- run integration npm run test:integration
       - name: Show database logs
@@ -355,8 +365,8 @@ jobs:
           test "$(docker run --rm "$image" id -un)" = nextjs
           test "$(docker run --rm "$image" id -u)" = 1001
 
-          # PG 17 dumps do not restore cleanly into PG 16.
-          docker run --rm "$image" pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 16\.'
+          # The client must match the PostgreSQL 18 server.
+          docker run --rm "$image" pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 18\.'
 
           # The bundled scripts exist. migrate.js and homebar-cli.js are run by node, so they are
           # checked for readability; the two commands that are run directly must be executable.

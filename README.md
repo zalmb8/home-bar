@@ -13,7 +13,7 @@ Every route is private-by-default (`X-Robots-Tag: noindex, nofollow`), protectin
 
 ## Architecture & Module Layout
 
-Single-deployable **Next.js App Router** standalone server with PostgreSQL 16 (via Drizzle ORM) and provider-agnostic media storage (local filesystem in dev/test, Cloudflare R2 / S3-compatible in production):
+Single-deployable **Next.js App Router** standalone server with PostgreSQL 18 (via Drizzle ORM) and provider-agnostic media storage (local filesystem in dev/test, Cloudflare R2 / S3-compatible in production):
 
 ```text
 src/
@@ -46,7 +46,7 @@ src/
 └── instrumentation.ts               # Fail-fast startup checks, bootstrap, background sweepers
 drizzle/                             # Sequential SQL migrations managed by drizzle-kit
 scripts/                             # Emergency revocation CLI, migration runner, raw backup script
-tests/                               # Unit, PostgreSQL 16 integration, and Playwright E2E suites
+tests/                               # Unit, PostgreSQL 18 integration, and Playwright E2E suites
 ```
 
 ---
@@ -58,7 +58,7 @@ tests/                               # Unit, PostgreSQL 16 integration, and Play
 | **Runtime & Language** | Node.js `22.x` (`>=22 <23`), TypeScript `5.9` (strict ESM) |
 | **Web Framework** | Next.js `15.5` (App Router, `output: "standalone"`), React `19.3` |
 | **Styling** | Tailwind CSS `4.3` (mobile-first `360px`+ responsive layouts) |
-| **Database & ORM** | PostgreSQL `16` (`pg_trgm`), Drizzle ORM `0.45`, `drizzle-kit`, `pg` |
+| **Database & ORM** | PostgreSQL `18` (`pg_trgm`), Drizzle ORM `0.45`, `drizzle-kit`, `pg` |
 | **Auth & Cryptography** | Node `crypto` (HKDF-SHA256 subkey isolation, `scrypt`, AES-256-GCM), `jose` `6` (OIDC/JWKS) |
 | **Validation & API Docs** | Zod `4` + `@asteasolutions/zod-to-openapi` (OpenAPI `3.1.0` at `/api/v1/openapi.json`) |
 | **Media & Storage** | `sharp` `0.33.5` (with `libheif` in Docker image), `@aws-sdk/client-s3` (Cloudflare R2 / S3), `tar-stream` |
@@ -71,7 +71,7 @@ tests/                               # Unit, PostgreSQL 16 integration, and Play
 
 ### Prerequisites
 - **Node.js `22.x`** (`node -v`)
-- **Docker** (for local PostgreSQL 16 dev/test instances and optional container builds)
+- **Docker** (for local PostgreSQL 18 dev/test instances and optional container builds)
 - **Playwright Chromium** (installed via `npx playwright install chromium` for E2E tests)
 
 ### 1. Install Dependencies & Configure Environment
@@ -86,7 +86,7 @@ Edit `.env.local` and set at least:
 - `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET` — Google OAuth 2.0 Web Client credentials (authorized redirect URI: `http://localhost:3000/auth/google/callback`)
 - `SKIP_STARTUP_CHECKS=true` — optional on local dev machines without a system `libheif` decoder (full HEIC decoding is verified inside the Docker container image)
 
-### 2. Start PostgreSQL 16 & Run Migrations
+### 2. Start PostgreSQL 18 & Run Migrations
 ```bash
 docker compose up -d --wait postgres
 npm run db:migrate
@@ -128,7 +128,7 @@ npm test
 # Equivalent: npx vitest run --project unit
 ```
 
-### PostgreSQL 16 Integration Tests
+### PostgreSQL 18 Integration Tests
 Start the disposable tmpfs test database (`127.0.0.1:5433`, db `homebar_test`):
 ```bash
 docker compose up -d --wait postgres_test
@@ -243,7 +243,7 @@ Railway builds `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or oth
    | Wait for CI | **On** | Not applicable (manual promotion) |
    | App Sleeping | **On** | **Off** (always awake) |
 
-   Each environment needs its own PostgreSQL database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens (each R2 API token scoped to that environment's bucket only); never share a database or bucket between them. Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
+   Each environment needs its own PostgreSQL 18 database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens (each R2 API token scoped to that environment's bucket only); never share a database or bucket between them. Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
 4. **Service settings and variables:** set these directly on each environment's service (the last two are service variables; the repository has no Railway config file):
 
    | Setting | Value |

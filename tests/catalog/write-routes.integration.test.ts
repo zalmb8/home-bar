@@ -1,4 +1,4 @@
-// VER-004 T16-T21 and the DELETE clause of T14, on PostgreSQL 16 with LocalFs (STR-021).
+// VER-004 T16-T21 and the DELETE clause of T14, on PostgreSQL 18 with LocalFs (STR-021).
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

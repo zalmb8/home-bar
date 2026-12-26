@@ -1,4 +1,4 @@
-// VER-005 T3-T7 (STR-026): the CTR-005 in-process projections on PostgreSQL 16.
+// VER-005 T3-T7 (STR-026): the CTR-005 in-process projections on PostgreSQL 18.
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";

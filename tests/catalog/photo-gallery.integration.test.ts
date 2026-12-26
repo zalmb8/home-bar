@@ -1,5 +1,5 @@
 // VER-004 T22-T26 and the photo route OpenAPI boundary (STR-022) against the real route handlers,
-// PostgreSQL 16 and the LocalFs store.
+// PostgreSQL 18 and the LocalFs store.
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";

@@ -1,4 +1,4 @@
-// VER-006 T4-T11 (STR-031) and the same-second edit check (VER-005 DI-N1), against PostgreSQL 16.
+// VER-006 T4-T11 (STR-031) and the same-second edit check (VER-005 DI-N1), against PostgreSQL 18.
 import { eq } from "drizzle-orm";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";

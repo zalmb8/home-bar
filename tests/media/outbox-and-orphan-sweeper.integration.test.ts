@@ -1,4 +1,4 @@
-// VER-003 T14-T16 and T27-T29 (STR-015) on PostgreSQL 16 and the local filesystem media store.
+// VER-003 T14-T16 and T27-T29 (STR-015) on PostgreSQL 18 and the local filesystem media store.
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";

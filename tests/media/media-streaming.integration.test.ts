@@ -1,4 +1,4 @@
-// VER-003 T17-T21 (STR-016) against the real route handlers, PostgreSQL 16 and the LocalFs store.
+// VER-003 T17-T21 (STR-016) against the real route handlers, PostgreSQL 18 and the LocalFs store.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";

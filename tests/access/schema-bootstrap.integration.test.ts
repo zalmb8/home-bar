@@ -1,4 +1,4 @@
-// VER-002 T1 (STR-006) and T2, T3 and startup hooks (STR-007) on a fresh, migrated PostgreSQL 16 database.
+// VER-002 T1 (STR-006) and T2, T3 and startup hooks (STR-007) on a fresh, migrated PostgreSQL 18 database.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { format } from "node:util";
 

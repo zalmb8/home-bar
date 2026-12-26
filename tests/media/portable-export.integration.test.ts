@@ -1,4 +1,4 @@
-// VER-003 T22-T25, memory flatness and the OpenAPI boundary (STR-017) on PostgreSQL 16 and LocalFs.
+// VER-003 T22-T25, memory flatness and the OpenAPI boundary (STR-017) on PostgreSQL 18 and LocalFs.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";

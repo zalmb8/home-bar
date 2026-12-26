@@ -1,5 +1,5 @@
 // #80: names and brands sort by ICU English whatever the database default is, and a brand that
-// SQL matched is the brand `matchedBottles` reports. PostgreSQL 16.
+// SQL matched is the brand `matchedBottles` reports. PostgreSQL 18.
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
