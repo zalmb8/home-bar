@@ -1,9 +1,10 @@
 // STR-028 moderation queries and mutations (CTR-005, DOM-005), with their strict request parsers.
 // Callers authenticate first: nothing here decides who may moderate.
-import { and, asc, count, desc, eq, isNull, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { v7 as uuidv7 } from "uuid";
 
 import { guardedTransaction, type DbTransaction } from "@/db";
+import { userProfiles } from "@/db/schema/access";
 import { reviewHides, reviews, type ReviewHideActorType, type ReviewVisibility } from "@/db/schema/reviews";
 import {
   AppError,
@@ -15,6 +16,7 @@ import {
   unsupportedMediaType,
   validationError,
 } from "@/lib/http/errors";
+import { getEnv } from "@/env";
 import { formatUtcIso } from "@/lib/http/headers";
 import { DEFAULT_MAX_JSON_BODY_BYTES } from "@/lib/http/json";
 import { buildPaginatedResponse, parsePaginationParams, parseSortParam } from "@/lib/http/pagination";
@@ -82,6 +84,18 @@ export interface RetainedHide {
   reason: string | null;
 }
 
+/** A non-Co-Host profile, with what still stands between it and the Step-2 purge. */
+export interface ModerationGuestProfile {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  reviewCount: number;
+  hideCount: number;
+  profilePurgeEligible: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 // ---------------------------------------------------------------------------
 // Request parsing
 // ---------------------------------------------------------------------------
@@ -133,6 +147,10 @@ export function parseRetainedHidesQuery(searchParams: URLSearchParams) {
     sort: parseSortParam(searchParams, RETAINED_HIDE_SORTS, "-hiddenAt"),
     ...parsePaginationParams(searchParams),
   };
+}
+
+export function parseGuestProfilesQuery(searchParams: URLSearchParams) {
+  return parsePaginationParams(searchParams);
 }
 
 export function assertBulkRemovalConfirmed(searchParams: URLSearchParams): void {
@@ -351,6 +369,66 @@ export async function listRetainedHides(query: ReturnType<typeof parseRetainedHi
       hiddenAt: formatUtcIso(row.hiddenAt),
       hiddenByActorType: row.hiddenByActorType,
       reason: row.reason,
+    }));
+    return buildPaginatedResponse(items, total!.value, { limit, offset });
+  });
+}
+
+/**
+ * Purge-eligible profiles first, then by name. Co-Hosts are left out: the purge refuses them.
+ * The verified email is only filtered on, never selected.
+ */
+export async function listModerationGuestProfiles(query: ReturnType<typeof parseGuestProfilesQuery>) {
+  const { limit, offset } = query;
+  const isGuest = or(
+    isNull(userProfiles.verifiedEmail),
+    notInArray(sql`lower(${userProfiles.verifiedEmail})`, [...getEnv().COHOST_ALLOWLIST]),
+  );
+  return readSnapshot(async (tx) => {
+    // Visible and hidden alike, as the purge's REFERENCE_CONFLICT check counts them.
+    const reviewTotals = tx
+      .select({ userId: reviews.authorUserId, reviewCount: count().as("review_count") })
+      .from(reviews)
+      .groupBy(reviews.authorUserId)
+      .as("review_totals");
+    const hideTotals = tx
+      .select({ userId: reviewHides.authorUserId, hideCount: count().as("hide_count") })
+      .from(reviewHides)
+      .groupBy(reviewHides.authorUserId)
+      .as("hide_totals");
+    const reviewCount = sql<number>`coalesce(${reviewTotals.reviewCount}, 0)`.mapWith(Number);
+    const hideCount = sql<number>`coalesce(${hideTotals.hideCount}, 0)`.mapWith(Number);
+    const [total] = await tx.select({ value: count() }).from(userProfiles).where(isGuest);
+    const rows = await tx
+      .select({
+        id: userProfiles.id,
+        displayName: userProfiles.displayName,
+        avatarHash16: userProfiles.avatarHash16,
+        createdAt: userProfiles.createdAt,
+        updatedAt: userProfiles.updatedAt,
+        reviewCount,
+        hideCount,
+      })
+      .from(userProfiles)
+      .leftJoin(reviewTotals, eq(reviewTotals.userId, userProfiles.id))
+      .leftJoin(hideTotals, eq(hideTotals.userId, userProfiles.id))
+      .where(isGuest)
+      .orderBy(
+        desc(sql`(${reviewTotals.userId} is null and ${hideTotals.userId} is null)`),
+        asc(userProfiles.displayName),
+        asc(userProfiles.id),
+      )
+      .limit(limit)
+      .offset(offset);
+    const items: ModerationGuestProfile[] = rows.map((row) => ({
+      userId: row.id,
+      displayName: row.displayName,
+      avatarUrl: buildGatedAvatarUrl(row.id, row.avatarHash16),
+      reviewCount: row.reviewCount,
+      hideCount: row.hideCount,
+      profilePurgeEligible: row.reviewCount === 0 && row.hideCount === 0,
+      createdAt: formatUtcIso(row.createdAt),
+      updatedAt: formatUtcIso(row.updatedAt),
     }));
     return buildPaginatedResponse(items, total!.value, { limit, offset });
   });

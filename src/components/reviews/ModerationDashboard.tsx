@@ -18,7 +18,11 @@ import {
 } from "@/components/access/ui";
 import { describe, request, type Failure, type Result } from "@/components/catalog/admin/api";
 import { clearDrafts } from "@/components/shell/AppHeader";
-import type { ModerationReview, RetainedHide } from "@/modules/reviews/moderation-service";
+import type {
+  ModerationGuestProfile,
+  ModerationReview,
+  RetainedHide,
+} from "@/modules/reviews/moderation-service";
 
 import { ReviewerAvatar } from "./ReviewerAvatar";
 import { countCodePoints, hideBody, MAX_REASON } from "./text";
@@ -45,6 +49,7 @@ const noFilters = { cocktail: null, author: null, offset: 0 };
 const INITIAL_QUEUE: Filters & { visibility: string } = { ...noFilters, sort: "-updatedAt", visibility: "all" };
 const INITIAL_HIDES: Filters & { orphanedOnly: boolean } = { ...noFilters, sort: "-hiddenAt", orphanedOnly: false };
 
+const guestName = (guest: ModerationGuestProfile) => guest.displayName.trim() || "Unnamed guest";
 const actorLabel = { cohost: "Co-Host", api_token: "API Token" } as const;
 const pill = "inline-flex rounded-full border px-2 py-0.5 text-xs";
 const cardButton = `${buttonSecondary} px-3`;
@@ -304,6 +309,50 @@ function HideCard({
   );
 }
 
+function GuestCard({
+  guest,
+  disabled,
+  onRemove,
+}: {
+  guest: ModerationGuestProfile;
+  disabled: boolean;
+  onRemove: () => void;
+}) {
+  const name = guestName(guest);
+  const ready = guest.profilePurgeEligible;
+  return (
+    <li data-testid="guest-profile" className={cardClass}>
+      <div className="flex items-center gap-3">
+        <ReviewerAvatar avatarUrl={guest.avatarUrl} displayName={name} />
+        <div className="min-w-0">
+          <p className="font-medium wrap-anywhere">
+            <bdi>{name}</bdi>
+          </p>
+          <p className="text-sm text-neutral-400">
+            Joined <LocalTime iso={guest.createdAt} />
+          </p>
+        </div>
+      </div>
+      <p className="font-mono text-xs break-all text-neutral-400">User ID: {guest.userId}</p>
+      <p className="text-sm">
+        Reviews: {guest.reviewCount} · Retained hides: {guest.hideCount}
+      </p>
+      <p>
+        <span
+          className={`${pill} ${ready ? "border-amber-500 text-amber-300" : "border-neutral-600 text-neutral-300"}`}
+        >
+          {ready ? "Ready to purge" : "Has Reviews or hides"}
+        </span>
+      </p>
+      <div className="flex">
+        <button type="button" className={`${buttonDanger} w-full px-3 md:w-auto`} disabled={disabled} onClick={onRemove}>
+          {ready ? "Purge guest profile" : "Remove guest…"}
+        </button>
+      </div>
+    </li>
+  );
+}
+
 function ActionError({ message }: { message: string | null }) {
   return (
     message && (
@@ -443,19 +492,25 @@ interface Conflict {
   retainedHides?: number;
 }
 
-/** REV-002 [D6]: remove the Reviews and hides, then, only if eligible, purge the profile. */
+/**
+ * REV-002 [D6]: remove the Reviews and hides, then, only if eligible, purge the profile.
+ * `resume` opens at Step 2, for a guest who has nothing left to remove.
+ */
 function GuestRemovalDialog({
   guest,
+  resume,
   call,
   onClose,
   onChanged,
 }: {
   guest: Named;
+  resume: boolean;
   call: Call;
   onClose: () => void;
   onChanged: () => void;
 }) {
   const [removal, setRemoval] = useState<Removal | null>(null);
+  const [resumed, setResumed] = useState(resume);
   const [purge, setPurge] = useState<Purge | null>(null);
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [busy, setBusy] = useState(false);
@@ -483,7 +538,12 @@ function GuestRemovalDialog({
     setBusy(false);
     onChanged();
     if (result.ok) return setPurge(result.data);
-    if (result.code === "REFERENCE_CONFLICT") return setConflict(result.details as Conflict);
+    if (result.code === "REFERENCE_CONFLICT") {
+      const details = result.details as Conflict;
+      // Nothing was deleted in this dialog yet, so go back to Step 1 and its warning.
+      if (!details.isActiveCoHost) setResumed(false);
+      return setConflict(details);
+    }
     setError(message(result));
   }
 
@@ -498,14 +558,26 @@ function GuestRemovalDialog({
     </button>
   );
   const actions = "flex flex-wrap justify-end gap-2";
+  const counts = conflict && (
+    <p>
+      Remaining reviews: {conflict.remainingReviews ?? 0}. Retained hides: {conflict.retainedHides ?? 0}.
+    </p>
+  );
+  const warning = "space-y-1 rounded-lg border border-amber-500 bg-amber-950/40 p-3 text-sm";
 
   return (
     <Modal title="Remove Guest Reviews & Profile" onDismiss={onClose} dismissable={!busy}>
       <p className="font-medium wrap-anywhere">
         <bdi>{guest.name}</bdi>
       </p>
-      {!removal ? (
+      {!removal && !resumed ? (
         <>
+          {conflict && (
+            <div role="alert" className={warning}>
+              <p>The profile was not purged: this guest has new activity.</p>
+              {counts}
+            </div>
+          )}
           <p className="text-sm">
             Step 1: permanently delete every Review and retained hide of this person, across all Cocktails. This cannot
             be undone.
@@ -519,9 +591,11 @@ function GuestRemovalDialog({
       ) : (
         <>
           <p role="status" className="text-sm text-emerald-300">
-            Step 1 done: deleted {removal.deletedReviews} review(s) and {removal.deletedHides} retained hide(s).
+            {removal
+              ? `Step 1 done: deleted ${removal.deletedReviews} review(s) and ${removal.deletedHides} retained hide(s).`
+              : "This guest has no Reviews or retained hides left."}
           </p>
-          {!removal.profilePurgeEligible ? (
+          {removal && !removal.profilePurgeEligible ? (
             <>
               <p className="text-sm">
                 All Reviews and retained hides removed. Active Household Co-Host profiles cannot be purged.
@@ -544,15 +618,13 @@ function GuestRemovalDialog({
                 future exports. This cannot be undone.
               </p>
               {conflict && (
-                <div role="alert" className="space-y-1 rounded-lg border border-amber-500 bg-amber-950/40 p-3 text-sm">
+                <div role="alert" className={warning}>
                   <p>
                     {conflict.isActiveCoHost
                       ? "This person is now an active Household Co-Host and cannot be purged."
                       : "The profile was not purged: new activity arrived after Step 1. Run Step 1 again, then retry."}
                   </p>
-                  <p>
-                    Remaining reviews: {conflict.remainingReviews ?? 0}. Retained hides: {conflict.retainedHides ?? 0}.
-                  </p>
+                  {counts}
                 </div>
               )}
               <ActionError message={error} />
@@ -573,14 +645,15 @@ type Dialog =
   | { kind: "hide"; review: ModerationReview }
   | { kind: "delete"; review: ModerationReview }
   | { kind: "clear"; hide: RetainedHide }
-  | { kind: "guest"; guest: Named };
+  | { kind: "guest"; guest: Named; resume?: boolean };
 
 export function ModerationDashboard({ initial }: { initial: Page<ModerationReview> }) {
   const call = useModerationApi();
   const hydrated = useHydrated();
-  const [tab, setTab] = useState<"queue" | "hides">("queue");
+  const [tab, setTab] = useState<"queue" | "hides" | "guests">("queue");
   const [queue, setQueue] = useState(INITIAL_QUEUE);
   const [hides, setHides] = useState(INITIAL_HIDES);
+  const [guestOffset, setGuestOffset] = useState(0);
   const [version, setVersion] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -604,22 +677,30 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
     null,
     call,
   );
-  const current = tab === "queue" ? reviews : retained;
-  const filters = tab === "queue" ? queue : hides;
+  const guests = usePage<ModerationGuestProfile>(
+    tab === "guests" ? `/api/v1/moderation/users?limit=${PAGE_SIZE}&offset=${guestOffset}` : null,
+    version,
+    null,
+    call,
+  );
+  const current = { queue: reviews, hides: retained, guests }[tab];
+  const offsetShown = { queue: queue.offset, hides: hides.offset, guests: guestOffset }[tab];
 
   // Removing the last rows of the last page steps back to the one before.
   const emptiedOffset = !current.loading && current.page?.items.length === 0 ? current.page.pagination.offset : 0;
-  if (emptiedOffset > 0 && filters.offset === emptiedOffset) {
+  if (emptiedOffset > 0 && offsetShown === emptiedOffset) {
     const offset = Math.max(0, emptiedOffset - PAGE_SIZE);
     if (tab === "queue") setQueue({ ...queue, offset });
-    else setHides({ ...hides, offset });
+    else if (tab === "hides") setHides({ ...hides, offset });
+    else setGuestOffset(offset);
   }
 
   const patch = (change: Partial<Filters>) => {
     setNotice(null);
     setError(null);
     if (tab === "queue") setQueue((value) => ({ ...value, offset: 0, ...change }));
-    else setHides((value) => ({ ...value, offset: 0, ...change }));
+    else if (tab === "hides") setHides((value) => ({ ...value, offset: 0, ...change }));
+    else setGuestOffset(change.offset ?? 0);
   };
   const reload = () => setVersion((value) => value + 1);
 
@@ -647,11 +728,14 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
   const tabs = [
     ["queue", "Reviews Queue"],
     ["hides", "Retained Hides"],
+    ["guests", "Guest Profiles"],
   ] as const;
+  const tabLabel = tabs.find(([value]) => value === tab)![1];
+  const emptyText = { queue: "No Reviews match.", hides: "No retained hides match.", guests: "No guest profiles." }[tab];
 
   return (
     <div className="space-y-3">
-      <div role="tablist" aria-label="Moderation views" className="grid grid-cols-2 gap-2 md:flex">
+      <div role="tablist" aria-label="Moderation views" className="grid grid-cols-3 gap-2 md:flex">
         {tabs.map(([value, label]) => (
           <button
             key={value}
@@ -659,7 +743,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
             role="tab"
             aria-selected={tab === value}
             disabled={!hydrated}
-            className={tab === value ? buttonPrimary : buttonSecondary}
+            className={`${tab === value ? buttonPrimary : buttonSecondary} px-2 md:px-4`}
             onClick={() => {
               setTab(value);
               setNotice(null);
@@ -671,7 +755,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
           </button>
         ))}
       </div>
-      <div role="tabpanel" aria-label={tab === "queue" ? "Reviews Queue" : "Retained Hides"} className="space-y-3">
+      <div role="tabpanel" aria-label={tabLabel} className="space-y-3">
         <div className="flex flex-wrap items-end gap-2">
           {tab === "queue" ? (
             <>
@@ -697,7 +781,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
                 onChange={(sort) => patch({ sort })}
               />
             </>
-          ) : (
+          ) : tab === "hides" ? (
             <>
               <button
                 type="button"
@@ -722,16 +806,18 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
                 onChange={(sort) => patch({ sort })}
               />
             </>
-          )}
+          ) : null}
         </div>
-        <ActiveFilters filters={filters} onClear={(key) => patch({ [key]: null })} />
+        {tab !== "guests" && (
+          <ActiveFilters filters={tab === "queue" ? queue : hides} onClear={(key) => patch({ [key]: null })} />
+        )}
         <p role="status" className="text-sm text-emerald-300 empty:hidden">
           {notice}
         </p>
         <ActionError message={error ?? current.error} />
         {current.loading && <p className="text-sm text-neutral-400">Loading…</p>}
         {current.page && current.page.items.length === 0 && !current.loading && (
-          <p className="text-neutral-400">{tab === "queue" ? "No Reviews match." : "No retained hides match."}</p>
+          <p className="text-neutral-400">{emptyText}</p>
         )}
         {tab === "queue" ? (
           <ul aria-label="Reviews" className="space-y-3">
@@ -749,7 +835,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
               />
             ))}
           </ul>
-        ) : (
+        ) : tab === "hides" ? (
           <ul aria-label="Retained hides" className="space-y-3">
             {retained.page?.items.map((hide) => (
               <HideCard
@@ -760,6 +846,23 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
                 onFilterCocktail={() => patch({ cocktail: { id: hide.cocktailId, name: hide.cocktailName } })}
                 onFilterAuthor={() => patch({ author: { id: hide.authorUserId, name: hide.authorDisplayName } })}
                 onRemoveGuest={() => removeGuest({ id: hide.authorUserId, name: hide.authorDisplayName })}
+              />
+            ))}
+          </ul>
+        ) : (
+          <ul aria-label="Guest profiles" className="space-y-3">
+            {guests.page?.items.map((guest) => (
+              <GuestCard
+                key={guest.userId}
+                guest={guest}
+                disabled={disabled}
+                onRemove={() =>
+                  setDialog({
+                    kind: "guest",
+                    guest: { id: guest.userId, name: guestName(guest) },
+                    resume: guest.profilePurgeEligible,
+                  })
+                }
               />
             ))}
           </ul>
@@ -822,7 +925,13 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
         </RemovalDialog>
       )}
       {dialog?.kind === "guest" && (
-        <GuestRemovalDialog guest={dialog.guest} call={call} onClose={() => setDialog(null)} onChanged={reload} />
+        <GuestRemovalDialog
+          guest={dialog.guest}
+          resume={dialog.resume ?? false}
+          call={call}
+          onClose={() => setDialog(null)}
+          onChanged={reload}
+        />
       )}
     </div>
   );

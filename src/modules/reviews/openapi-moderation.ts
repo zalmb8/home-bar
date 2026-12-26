@@ -54,6 +54,13 @@ const retainedHide = z.object({
   reason: z.string().nullable(),
 });
 const reviewResponse = z.object({ review, aggregate });
+const guestProfile = author.extend({
+  reviewCount: total,
+  hideCount: total,
+  profilePurgeEligible: z.boolean(),
+  createdAt: dateTime,
+  updatedAt: dateTime,
+});
 
 const limit = z.int().min(1).max(100).default(50).optional();
 const offset = z.int().min(0).default(0).optional();
@@ -180,6 +187,17 @@ const ROUTES: Route[] = [
       aggregate,
     }),
     errors: [400, 404],
+  },
+  {
+    method: "get",
+    path: "/api/v1/moderation/users",
+    summary: "List guest profiles with their Review and retained hide counts.",
+    description:
+      "Co-Host profiles are left out. Purge-eligible profiles come first, then by displayName; " +
+      "ties are broken by userId ascending.",
+    query: z.object({ limit, offset }),
+    response: createPaginatedSchema(guestProfile),
+    errors: [422],
   },
   {
     method: "delete",
