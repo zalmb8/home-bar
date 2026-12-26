@@ -54,6 +54,10 @@ describe("docker-compose.yml container migrate step (#30)", () => {
     }
   });
 
+  it.each(["migrate", "app"])("never pulls the locally built image for %s", (service) => {
+    expect(serviceBlock(service)).toMatch(/^ {4}pull_policy: never$/m);
+  });
+
   it("holds the app back until the migration has succeeded", () => {
     const app = serviceBlock("app");
     expect(app).toMatch(/^ {6}postgres:\n {8}condition: service_healthy$/m);

@@ -41,6 +41,7 @@ services:
   migrate:
     profiles: ["container"]
     image: ${COMPOSE_PROJECT_NAME}-app
+    pull_policy: never
     command: ["node", "dist/scripts/migrate.js"]
     restart: "no"
     environment:
@@ -52,6 +53,7 @@ services:
   app:
     profiles: ["container"]
     image: ${COMPOSE_PROJECT_NAME}-app
+    pull_policy: never
     build: .
     restart: unless-stopped
     mem_limit: 1g
