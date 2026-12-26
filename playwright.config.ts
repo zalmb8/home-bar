@@ -47,6 +47,8 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   // On failure, ci.yml uploads the report written here and test-results/.
   reporter: process.env.CI ? [["dot"], ["html", { open: "never" }]] : "list",
+  // The report goes into a public artifact: keep commit authors' emails and diffs out of it.
+  captureGitInfo: { commit: false, diff: false },
   use: {
     baseURL: ORIGIN,
     trace: "retain-on-failure",

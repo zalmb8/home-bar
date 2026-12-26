@@ -23,6 +23,7 @@ describe("playwright.config.ts", () => {
     expect(config.forbidOnly).toBe(true);
     expect(config.reporter).toEqual([["dot"], ["html", { open: "never" }]]);
     expect(config.use?.trace).toBe("retain-on-failure");
+    expect(config.captureGitInfo).toEqual({ commit: false, diff: false });
   });
 
   it("locally, allows test.only and lists results", async () => {
