@@ -19,7 +19,7 @@ describe.each([
     const response = await route[method](new Request(URL, { method }));
     expect(response.headers.get("strict-transport-security") ?? undefined).toBe(expected);
     expect(response.headers.get("x-frame-options")).toBe("DENY");
-    expect(response.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+    expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; frame-ancestors 'none'");
   });
 
 });
