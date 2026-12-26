@@ -3,8 +3,9 @@
 # - `cooldown` holds a new release back for 7 days, so a bad or compromised one can be pulled first.
 #   It applies to version updates only; security updates are exempt and are not delayed.
 #   Use `default-days` only: Dependabot rejects `semver-*-days` for github-actions and Docker.
-# - Minor and patch updates share one PR per ecosystem. Majors stay ungrouped, so a breaking
-#   upgrade gets its own review and never blocks the routine patches.
+# - Minor and patch updates share one PR per ecosystem.
+#   Majors stay ungrouped, so a breaking upgrade gets its own review. While a major is available,
+#   Dependabot offers that dependency only the major.
 version: 2
 updates:
   # Actions are pinned to commit SHAs; Dependabot proposes the newer SHA and version comment.
@@ -24,6 +25,11 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    # The Dockerfile builds sharp against Debian trixie's libvips (8.16.1), and newer sharp minors
+    # require a newer libvips. These rules apply to version updates; security updates still arrive.
+    ignore:
+      - dependency-name: "sharp"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]

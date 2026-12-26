@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 const source = readFileSync(new URL("../../.github/dependabot.yml", import.meta.url), "utf8");
 
-type Yaml = string | Yaml[] | { [key: string]: Yaml };
+type Yaml = string | number | Yaml[] | { [key: string]: Yaml };
 
 // The repo has no YAML parser, so read the block-style subset this file uses and reject anything else.
 function parseYaml(text: string): Yaml {
@@ -14,13 +14,20 @@ function parseYaml(text: string): Yaml {
     .map((line) => line.replace(/\s+#.*$/, "").trimEnd());
   let next = 0;
 
-  const scalar = (value: string): Yaml =>
-    value.startsWith("[") ? (JSON.parse(value) as string[]) : value.replace(/^"(.*)"$/, "$1");
+  const scalar = (value: string): Yaml => {
+    if (value.startsWith("[")) return JSON.parse(value) as string[];
+    const quoted = /^"([^"]*)"$/.exec(value);
+    if (quoted) return quoted[1]!;
+    if (/["']/.test(value)) throw new Error(`unsupported or unbalanced quotes: ${value}`);
+    return /^\d+$/.test(value) ? Number(value) : value;
+  };
+
+  const indentOf = (line: string | undefined): number => line?.search(/\S/) ?? -1;
 
   function block(indent: number): Yaml {
     const list: Yaml[] = [];
     const map: { [key: string]: Yaml } = {};
-    while (next < lines.length && lines[next]!.search(/\S/) === indent) {
+    while (indentOf(lines[next]) === indent) {
       const line = lines[next]!.slice(indent);
       if (line.startsWith("- ")) {
         // Re-read the item's first key at the column where its sibling keys sit.
@@ -31,11 +38,19 @@ function parseYaml(text: string): Yaml {
       const match = /^([\w-]+):(?: +(.+))?$/.exec(line);
       if (!match) throw new Error(`unsupported YAML: ${line}`);
       const [, key, value] = match;
-      if (key! in map) throw new Error(`duplicate key: ${key}`);
+      if (Object.hasOwn(map, key!)) throw new Error(`duplicate key: ${key}`);
       next += 1;
-      map[key!] = value ? scalar(value) : block(lines[next]?.search(/\S/) ?? 0);
+      if (value) {
+        map[key!] = scalar(value);
+      } else {
+        const childIndent = indentOf(lines[next]);
+        if (childIndent <= indent) throw new Error(`key without a value: ${key}`);
+        map[key!] = block(childIndent);
+      }
     }
-    return list.length > 0 ? list : map;
+    const isMap = Object.keys(map).length > 0;
+    if (isMap && list.length > 0) throw new Error("block mixes list items and mapping keys");
+    return isMap ? map : list;
   }
 
   const document = block(0);
@@ -43,44 +58,56 @@ function parseYaml(text: string): Yaml {
   return document;
 }
 
-interface Update {
-  "package-ecosystem": string;
-  directory: string;
-  schedule: { interval: string };
-  cooldown: Record<string, string>;
-  groups: Record<string, { "update-types": string[] }>;
-}
-
-const config = parseYaml(source) as unknown as { version: string; updates: Update[] };
-const ecosystems = ["github-actions", "npm", "docker", "docker-compose"];
-
-function updateFor(ecosystem: string): Update {
-  const update = config.updates.find((entry) => entry["package-ecosystem"] === ecosystem);
-  if (!update) throw new Error(`no update entry for ${ecosystem}`);
-  return update;
-}
+const guardrails = {
+  directory: "/",
+  schedule: { interval: "weekly" },
+  // `default-days` alone: Dependabot rejects `semver-*-days` outside ecosystems such as npm.
+  cooldown: { "default-days": 7 },
+  groups: { "minor-and-patch": { "update-types": ["minor", "patch"] } },
+};
 
 describe("Dependabot intake guardrails", () => {
-  it("uses config version 2 and covers exactly the four ecosystems", () => {
-    expect(config.version).toBe("2");
-    expect(config.updates.map((entry) => entry["package-ecosystem"]).sort()).toEqual([...ecosystems].sort());
+  it("is exactly the agreed policy for all four ecosystems", () => {
+    expect(parseYaml(source)).toEqual({
+      version: 2,
+      updates: [
+        { "package-ecosystem": "github-actions", ...guardrails },
+        {
+          "package-ecosystem": "npm",
+          ...guardrails,
+          // Newer sharp minors need a newer libvips than the Docker base image ships.
+          ignore: [
+            {
+              "dependency-name": "sharp",
+              "update-types": ["version-update:semver-major", "version-update:semver-minor"],
+            },
+          ],
+        },
+        { "package-ecosystem": "docker", ...guardrails },
+        { "package-ecosystem": "docker-compose", ...guardrails },
+      ],
+    });
+  });
+});
+
+describe("Dependabot config parser", () => {
+  it("keeps quoted digits as strings and reads unquoted digits as numbers", () => {
+    expect(parseYaml('a: 7\nb: "7"')).toEqual({ a: 7, b: "7" });
   });
 
-  it.each(ecosystems)("checks %s weekly at the repository root", (ecosystem) => {
-    expect(updateFor(ecosystem).directory).toBe("/");
-    expect(updateFor(ecosystem).schedule.interval).toBe("weekly");
-  });
-
-  // `default-days` alone: Dependabot rejects `semver-*-days` outside ecosystems such as npm.
-  it.each(ecosystems)("holds %s releases back for 7 days", (ecosystem) => {
-    expect(updateFor(ecosystem).cooldown).toEqual({ "default-days": "7" });
-  });
-
-  it.each(ecosystems)("groups only minor and patch updates for %s", (ecosystem) => {
-    const { groups } = updateFor(ecosystem);
-    expect(groups["minor-and-patch"]?.["update-types"]).toEqual(["minor", "patch"]);
-    for (const group of Object.values(groups)) {
-      expect(group["update-types"]).not.toContain("major");
-    }
+  it.each([
+    ["a list mixed into a mapping", "a: 1\n- b: 2", /mixes/],
+    ["a mapping key after list items", "- a: 1\nb: 2", /mixes/],
+    ["a key with no value at the end", "a:", /without a value/],
+    ["a child that is not indented", "a:\nb: 1", /without a value/],
+    ["a list that is not indented", "a:\n- b: 1", /without a value/],
+    ["an over-indented sibling", "a: 1\n  b: 2", /unexpected indentation/],
+    ["a dedent to no open block", "a:\n    b: 1\n  c: 2", /unexpected indentation/],
+    ["a missing closing quote", 'a: "weekly', /quotes/],
+    ["a missing opening quote", 'a: weekly"', /quotes/],
+    ["an unbalanced quote in a flow list", 'a: ["minor]', SyntaxError],
+    ["a duplicate key", "a: 1\na: 2", /duplicate key/],
+  ])("rejects %s", (_case, yaml, error) => {
+    expect(() => parseYaml(yaml)).toThrow(error);
   });
 });
