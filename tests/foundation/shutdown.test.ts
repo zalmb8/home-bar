@@ -13,6 +13,7 @@ vi.mock("@/modules/access/bootstrap", () => ({
 vi.mock("@/modules/media/outbox", () => ({
   startOutboxRetrySweeper: () => () => {},
   startOrphanMediaSweeper: () => () => {},
+  stopMediaOutboxDrain: async () => {},
 }));
 
 afterEach(() => {
