@@ -6,18 +6,22 @@ import { useCallback, useEffect, useRef, useState, type DragEvent } from "react"
 import { signInHref } from "@/components/access/format";
 import { buttonPrimary, buttonSecondary, cardClass, errorClass, inputClass, LocalTime, useHydrated } from "@/components/access/ui";
 import { describe, request, type Failure } from "@/components/catalog/admin/api";
+import { registerDraftCleanup } from "@/components/shell/AppHeader";
 import type { CocktailCard } from "@/modules/catalog/read-service";
 import type { IneligiblePinnedCocktail, PromotionSettings } from "@/modules/promotion/deck-service";
 
 import { loadCatalog } from "./admin-catalog";
 import {
   bodyOf,
+  clearSettingsDraft,
   draftOf,
+  loadSettingsDraft,
   movePin,
   overrideOf,
   sameDraft,
   secondsError,
   setOverride,
+  storeSettingsDraft,
   type Bounds,
   type Draft,
   type Override,
@@ -77,6 +81,10 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [previewVersion, setPreviewVersion] = useState(0);
+  // The saved `updatedAt` the unsaved edits began from, which is what a save expects to replace.
+  const [baseUpdatedAt, setBaseUpdatedAt] = useState("");
+  const [restored, setRestored] = useState<{ savedAt?: string } | null>(null);
+  const signingOut = useRef(false);
   // Only the newest settings read or write may apply its answer.
   const settingsSequence = useRef(0);
   const catalogSequence = useRef(0);
@@ -86,8 +94,8 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
     return describe(failure);
   }, []);
 
-  /** Replaces the draft with the server's settings. */
-  const readSettings = useCallback(async () => {
+  /** Replaces the draft with the server's settings, or with the unsaved one kept in this tab. */
+  const readSettings = useCallback(async (restore = true) => {
     const sequence = ++settingsSequence.current;
     const result = await request<PromotionSettings>(SETTINGS);
     if (sequence !== settingsSequence.current) return false;
@@ -96,8 +104,13 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
       return false;
     }
     const next = savedOf(result.data);
+    const stored = restore ? loadSettingsDraft() : null;
+    const kept = stored && !sameDraft(stored.draft, next.draft) ? stored : null;
     setSaved(next);
-    setDraft(next.draft);
+    setDraft(kept?.draft ?? next.draft);
+    // A draft that lost its starting version counts as out of date, so a save asks before replacing.
+    setBaseUpdatedAt(kept ? (kept.baseUpdatedAt ?? new Date(0).toISOString()) : next.updatedAt);
+    setRestored(kept ? { savedAt: kept.savedAt } : null);
     setLoadError(null);
     setExpired(false);
     return true;
@@ -117,11 +130,31 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
     void readCatalog();
   }, [readSettings, readCatalog]);
 
+  useEffect(
+    () =>
+      registerDraftCleanup(() => {
+        signingOut.current = true;
+        clearSettingsDraft();
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    if (!draft || !saved || signingOut.current) return;
+    if (sameDraft(draft, saved.draft)) clearSettingsDraft();
+    else storeSettingsDraft(draft, baseUpdatedAt);
+  }, [draft, saved, baseUpdatedAt]);
+
   function edit(change: (current: Draft) => Draft, field?: string) {
     if (!draft) return;
     const next = change(draft);
     setDraft((current) => current && change(current));
     setNotice(null);
+    // Edits undone by hand leave nothing restored, and the next one starts from what is saved now.
+    if (saved && sameDraft(next, saved.draft)) {
+      setBaseUpdatedAt(saved.updatedAt);
+      setRestored(null);
+    }
     // A Cocktail's error lasts until its override changes; an error about a whole list, until any list edit.
     const outdated = (key: string) => {
       if (field) return key === field;
@@ -140,16 +173,24 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
     setSaveError(null);
     setNotice(null);
     setFieldErrors({});
-    const result = await request<PromotionSettings>(SETTINGS, "PUT", bodyOf(submitted, overwrite ? undefined : saved.updatedAt));
+    const result = await request<PromotionSettings>(SETTINGS, "PUT", bodyOf(submitted, overwrite ? undefined : baseUpdatedAt));
     setBusy(null);
     if (sequence !== settingsSequence.current) return;
 
     if (result.ok) {
       const next = savedOf(result.data);
+      // The form may have unmounted during the save, so its storage effect cannot be relied on.
+      const kept = loadSettingsDraft();
+      if (kept && kept.baseUpdatedAt === baseUpdatedAt) {
+        if (sameDraft(kept.draft, submitted)) clearSettingsDraft();
+        else storeSettingsDraft(kept.draft, next.updatedAt);
+      }
       setSaved(next);
       setLoadError(null);
       // Edits made while the save was in flight stay, and show as unsaved.
       setDraft((current) => (current === submitted ? next.draft : current));
+      setBaseUpdatedAt(next.updatedAt);
+      setRestored(null);
       setConflictAt(null);
       setExpired(false);
       setNotice("Settings saved. Paired displays will update within 60 seconds.");
@@ -174,12 +215,24 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
     setSaveError(null);
     setNotice(null);
     setFieldErrors({});
-    const loaded = await readSettings();
+    const loaded = await readSettings(false);
     setBusy(null);
     if (!loaded) return;
     setConflictAt(null);
     setPreviewVersion((version) => version + 1);
     void readCatalog();
+  }
+
+  function discard() {
+    // After a 409 the settings on screen are known to be old, so fetch the newer ones.
+    if (conflictAt !== null) return void reload();
+    if (!saved) return;
+    setDraft(saved.draft);
+    setBaseUpdatedAt(saved.updatedAt);
+    setRestored(null);
+    setSaveError(null);
+    setFieldErrors({});
+    setNotice(null);
   }
 
   const slideError = draft && (secondsError(draft.slideDuration, bounds.slide) ?? fieldErrors["rotationSettings.slideDurationSeconds"]);
@@ -191,6 +244,12 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
     secondsError(draft.commentSeconds, bounds.comment) !== null;
   const dirty = !!draft && !!saved && !sameDraft(draft, saved.draft);
   const locked = !hydrated || busy === "reload";
+  const stale = !!saved && baseUpdatedAt !== saved.updatedAt;
+  const discardDraft = (
+    <button type="button" className={buttonSecondary} disabled={busy !== null} onClick={discard}>
+      Discard draft
+    </button>
+  );
 
   return (
     <div className="space-y-4">
@@ -201,7 +260,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
       </p>
       {expired && (
         <div role="alert" className={`${panel} border-amber-500 bg-amber-950`}>
-          <p>Session expired — please sign in again. Unsaved edits are lost when you leave this page.</p>
+          <p>Session expired — please sign in again. Unsaved edits are kept as a draft in this tab.</p>
           <a className={buttonPrimary} href={signInHref("/admin/promotion")}>
             Sign in again
           </a>
@@ -234,6 +293,28 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                 if (!invalid) void save();
               }}
             >
+              {restored && dirty && (
+                <div className={`${panel} ${stale ? "border-amber-500" : "border-neutral-600"}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="min-w-0 text-sm text-neutral-300">
+                      Restored unsaved draft
+                      {restored.savedAt && (
+                        <>
+                          {" "}
+                          from <LocalTime iso={restored.savedAt} />
+                        </>
+                      )}
+                    </p>
+                    {discardDraft}
+                  </div>
+                  {stale && (
+                    <p role="alert" className="text-sm text-amber-300">
+                      The saved settings changed after this draft was started. Discard the draft to see the current
+                      settings, or save to choose which to keep.
+                    </p>
+                  )}
+                </div>
+              )}
               <fieldset disabled={locked} className="min-w-0 space-y-4">
                 <section aria-labelledby="rotation-heading" className={cardClass}>
                   <h2 id="rotation-heading" className="text-lg font-semibold">
@@ -341,6 +422,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                     {busy === "save" ? "Saving…" : "Save Promotion Settings"}
                   </button>
                   {dirty && <span className="text-sm text-amber-300">Unsaved changes</span>}
+                  {dirty && !restored && discardDraft}
                   {invalid && <span className={errorClass}>Fix the rotation errors above to save.</span>}
                 </div>
                 {/* Always mounted, and empty until there is news, so that screen readers announce it. */}
