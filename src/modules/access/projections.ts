@@ -4,9 +4,10 @@ import { asc, eq, inArray } from "drizzle-orm";
 import { getDb, type DbExecutor } from "@/db";
 import { guestAccessPolicy, userProfiles } from "@/db/schema/access";
 import { getEnv } from "@/env";
-import { forbidden, serviceUnavailable } from "@/lib/http/errors";
+import { forbidden } from "@/lib/http/errors";
 import { toIsoUtcSeconds } from "@/lib/http/headers";
 import { computeRollingQrBucket, signRollingQrToken } from "./crypto";
+import { failClosed } from "./rate-limit";
 import type { AuthContext } from "./types";
 
 export interface MintedRollingQrToken {
@@ -35,12 +36,12 @@ function requireDisplaySessionId(authContext: AuthContext): string {
 }
 
 /** Read on every mint, never cached: rotating the House Code must take effect at once. */
-async function readAccessEpoch(txOrDb: DbExecutor): Promise<number> {
+async function readAccessEpoch(txOrDb: DbExecutor, requestId: string): Promise<number> {
   const [row] = await txOrDb
     .select({ accessEpoch: guestAccessPolicy.accessEpoch })
     .from(guestAccessPolicy)
     .where(eq(guestAccessPolicy.id, 1));
-  if (!row) throw serviceUnavailable();
+  if (!row) throw failClosed("GUEST_ACCESS_POLICY_MISSING", requestId);
   return row.accessEpoch;
 }
 
@@ -64,7 +65,7 @@ export async function mintRollingQrToken(
   nowUnix = Math.floor(Date.now() / 1000),
 ): Promise<MintedRollingQrToken> {
   const displaySessionId = requireDisplaySessionId(authContext);
-  const accessEpoch = await readAccessEpoch(txOrDb);
+  const accessEpoch = await readAccessEpoch(txOrDb, authContext.requestId);
   return rollingQrMinter(accessEpoch, displaySessionId, nowUnix).mint(cocktailId);
 }
 
@@ -75,7 +76,7 @@ export async function mintRollingQrTokensForDeck(
   nowUnix = Math.floor(Date.now() / 1000),
 ): Promise<MintedRollingQrDeck> {
   const displaySessionId = requireDisplaySessionId(authContext);
-  const accessEpoch = await readAccessEpoch(txOrDb);
+  const accessEpoch = await readAccessEpoch(txOrDb, authContext.requestId);
   const { bucketId, issuedAt, expiresAt, mint } = rollingQrMinter(accessEpoch, displaySessionId, nowUnix);
   return {
     accessEpoch,

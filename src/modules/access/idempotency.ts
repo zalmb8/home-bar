@@ -7,7 +7,7 @@ import { getDb, guardedTransaction, type DbExecutor, type DbTransaction } from "
 import { idempotencyKeys } from "@/db/schema/access";
 import { AppError, badRequest, conflict, serviceUnavailable } from "@/lib/http/errors";
 import { timingSafeEqualBytes } from "./crypto";
-import { logDbWarning } from "./rate-limit";
+import { failClosed, logDbWarning } from "./rate-limit";
 
 const KEY_FORMAT = /^[\x21-\x7e]{1,128}$/;
 const TTL_MS = 86_400_000;
@@ -21,6 +21,8 @@ interface Fingerprint {
   method: string;
   path: string;
   requestFingerprint: string | Buffer;
+  /** Only names the request in logs. */
+  requestId?: string;
 }
 
 function assertKeyFormat(key: string): void {
@@ -42,7 +44,7 @@ function replay(row: typeof idempotencyKeys.$inferSelect, input: Fingerprint, ha
     throw conflict("IDEMPOTENCY_KEY_CONFLICT", "This Idempotency-Key was already used for a different request.");
   }
   const envelope = envelopeSchema.safeParse(row.responseBody);
-  if (!envelope.success) throw serviceUnavailable();
+  if (!envelope.success) throw failClosed("IDEMPOTENCY_ENVELOPE_INVALID", input.requestId);
   return { statusCode: row.statusCode, body: envelope.data.body ?? null };
 }
 
@@ -54,6 +56,7 @@ export async function withIdempotencyKey<T>(input: {
   method: string;
   path: string;
   requestFingerprint: string | Buffer;
+  requestId?: string;
   sanitizeForCache?: (body: T) => unknown;
   execute: (tx: DbTransaction) => Promise<{ statusCode: number; body: T }>;
 }): Promise<{ statusCode: number; body: unknown; replayed: boolean }> {
@@ -110,7 +113,7 @@ export async function withIdempotencyKey<T>(input: {
     const code = (error as { code?: string; cause?: { code?: string } }).code ??
       (error as { cause?: { code?: string } }).cause?.code;
     if (executed && code?.startsWith("23")) throw error;
-    logDbWarning("idempotency_transaction_failed", error);
+    logDbWarning("idempotency_transaction_failed", error, input.requestId);
     throw serviceUnavailable();
   }
 
@@ -118,7 +121,7 @@ export async function withIdempotencyKey<T>(input: {
     try {
       await getDb().delete(idempotencyKeys).where(lte(idempotencyKeys.expiresAt, now));
     } catch (error) {
-      logDbWarning("idempotency_prune_failed", error);
+      logDbWarning("idempotency_prune_failed", error, input.requestId);
     }
   }
   return outcome;
@@ -139,7 +142,7 @@ export async function lookupIdempotencyKey(
       .from(idempotencyKeys)
       .where(and(rowFor(input.actorKey, key), gt(idempotencyKeys.expiresAt, new Date())));
   } catch (error) {
-    logDbWarning("idempotency_lookup_failed", error);
+    logDbWarning("idempotency_lookup_failed", error, input.requestId);
     throw serviceUnavailable();
   }
   return row ? { hit: true, ...replay(row, input, digest(input)) } : { hit: false };

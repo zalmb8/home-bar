@@ -79,9 +79,18 @@ export function generateUnambiguousCode(): string {
   return groupCode(code);
 }
 
-/** Length limits differ per caller, so handlers enforce them. */
+// In a `u` regex a paired surrogate is one code point, so this matches only lone ones.
+const LONE_SURROGATE = /\p{Surrogate}/u;
+
+/**
+ * Length limits differ per caller, so handlers enforce them. Lone surrogates are refused: UTF-8
+ * encodes every one as U+FFFD. Uppercasing can undo NFC, so it is applied again.
+ */
 export function canonicalizeHouseCode(raw: string): string {
-  return raw.trim().normalize("NFC").toUpperCase();
+  if (LONE_SURROGATE.test(raw)) {
+    throw validationError([{ field: "houseCode", code: "invalid_format", message: "Invalid House Code." }]);
+  }
+  return raw.trim().normalize("NFC").toUpperCase().normalize("NFC");
 }
 
 export function normalizePairingCode(raw: string): string {

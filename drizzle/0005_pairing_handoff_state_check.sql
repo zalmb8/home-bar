@@ -1,0 +1,1 @@
+ALTER TABLE "display_pairing_codes" ADD CONSTRAINT "display_pairing_codes_handoff_state_check" CHECK (("display_pairing_codes"."handoff_ciphertext" IS NULL) = ("display_pairing_codes"."handoff_nonce" IS NULL) AND ("display_pairing_codes"."status" = 'approved' OR "display_pairing_codes"."handoff_nonce" IS NULL));

@@ -1,7 +1,7 @@
 // CMP-001 access, House Code, Invite Link and Display Pairing services (CTR-002, DOM-002, STR-010),
 // plus the small HTTP helpers their route handlers share.
 import { createHmac, hkdfSync } from "node:crypto";
-import { and, count, desc, eq, gt, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
 import { v7 as uuidv7 } from "uuid";
 import type { z } from "zod";
 
@@ -56,6 +56,7 @@ import { guardedTransaction, withIdempotencyKey } from "./idempotency";
 import {
   checkDbBucket,
   extractClientIp,
+  failClosed,
   logDbWarning,
   rateLimitHeadersFor,
   recordDbBucketFailure,
@@ -65,6 +66,7 @@ import type { AuthContext, RoutePolicy } from "./types";
 
 const DISPLAY_IDLE_MS = 30 * 86_400_000;
 const PAIRING_TTL_MS = 600_000;
+const PAIRING_RETENTION_MS = 86_400_000;
 const WINDOW_SECONDS = 900;
 const HC_LIMIT = 10;
 const PAIR_APPROVE_LIMIT = 10;
@@ -205,14 +207,14 @@ function decrypting<T>(operation: string, requestId: string, work: () => T): T {
 // Guest Access policy, Guest Pass and entry tokens
 // ---------------------------------------------------------------------------
 
-async function readPolicy(txOrDb: DbExecutor = getDb()) {
+async function readPolicy(txOrDb: DbExecutor = getDb(), requestId?: string) {
   const [row] = await txOrDb.select().from(guestAccessPolicy).where(eq(guestAccessPolicy.id, 1));
-  if (!row) throw serviceUnavailable();
+  if (!row) throw failClosed("GUEST_ACCESS_POLICY_MISSING", requestId);
   return row;
 }
 
-export const readAccessEpoch = async (txOrDb: DbExecutor = getDb()): Promise<number> =>
-  (await readPolicy(txOrDb)).accessEpoch;
+export const readAccessEpoch = async (txOrDb: DbExecutor = getDb(), requestId?: string): Promise<number> =>
+  (await readPolicy(txOrDb, requestId)).accessEpoch;
 
 export function issueGuestPass(accessEpoch: number, src: GuestPassPayload["src"]) {
   const iat = Math.floor(Date.now() / 1000);
@@ -226,8 +228,8 @@ export function issueGuestPass(accessEpoch: number, src: GuestPassPayload["src"]
 
 export type EntryRedemption = { ok: false } | { ok: true; accessEpoch: number; cocktailId: string | null };
 
-export async function redeemRollingQr(token: string): Promise<EntryRedemption> {
-  const accessEpoch = await readAccessEpoch();
+export async function redeemRollingQr(token: string, requestId?: string): Promise<EntryRedemption> {
+  const accessEpoch = await readAccessEpoch(getDb(), requestId);
   const result = verifyRollingQrToken(token, accessEpoch);
   if (!result.valid || !UUID.test(result.payload.dsid)) return { ok: false };
   const [display] = await getDb()
@@ -238,16 +240,16 @@ export async function redeemRollingQr(token: string): Promise<EntryRedemption> {
   return { ok: true, accessEpoch, cocktailId: result.payload.cid };
 }
 
-export async function redeemInviteLink(token: string): Promise<EntryRedemption> {
-  const accessEpoch = await readAccessEpoch();
+export async function redeemInviteLink(token: string, requestId?: string): Promise<EntryRedemption> {
+  const accessEpoch = await readAccessEpoch(getDb(), requestId);
   return verifyInviteLinkToken(token, accessEpoch).valid
     ? { ok: true, accessEpoch, cocktailId: null }
     : { ok: false };
 }
 
 /** Takes the caller's transaction: a second pool connection inside one could exhaust the pool. */
-export async function mintInviteLink(tx: DbExecutor, ttlSeconds: number) {
-  const accessEpoch = await readAccessEpoch(tx);
+export async function mintInviteLink(tx: DbExecutor, ttlSeconds: number, requestId?: string) {
+  const accessEpoch = await readAccessEpoch(tx, requestId);
   const iat = Math.floor(Date.now() / 1000);
   const exp = iat + ttlSeconds;
   const token = signInviteLinkToken({ v: 1, ep: accessEpoch, iat, exp });
@@ -288,8 +290,8 @@ async function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
 let activeScrypts = 0;
 
 /** Caps House Code verification across all clients. A full cap is refused, not queued, and counts as no guess. */
-async function withScryptSlot<T>(work: () => Promise<T>): Promise<T> {
-  if (activeScrypts >= SCRYPT_CONCURRENCY_LIMIT) throw serviceUnavailable(1);
+async function withScryptSlot<T>(work: () => Promise<T>, requestId?: string): Promise<T> {
+  if (activeScrypts >= SCRYPT_CONCURRENCY_LIMIT) throw failClosed("SCRYPT_CAPACITY_EXHAUSTED", requestId, 1);
   activeScrypts++;
   try {
     return await work();
@@ -309,9 +311,9 @@ export async function verifyHouseCodeAttempt(
   const houseCode = await readHouseCode();
   return serialized(key, async () => {
     await assertDbBucket(key, HC_LIMIT);
-    const policy = await readPolicy();
+    const policy = await readPolicy(getDb(), requestId);
     const canonical = canonicalizeHouseCode(houseCode);
-    if (!(await withScryptSlot(() => verifyHouseCode(canonical, policy.houseCodeHash)))) {
+    if (!(await withScryptSlot(() => verifyHouseCode(canonical, policy.houseCodeHash), requestId))) {
       await recordDbBucketFailure(key, HC_LIMIT, WINDOW_SECONDS);
       throw unauthorized("HOUSE_CODE_INVALID", "The House Code is not valid.");
     }
@@ -320,7 +322,7 @@ export async function verifyHouseCodeAttempt(
 }
 
 export async function viewHouseCode(requestId: string) {
-  const policy = await readPolicy();
+  const policy = await readPolicy(getDb(), requestId);
   return {
     houseCode: decrypting("house_code_view", requestId, () =>
       decryptHouseCode(policy.houseCodeCiphertext, policy.houseCodeNonce),
@@ -362,7 +364,7 @@ async function rotateHouseCode(tx: DbTransaction, auth: AuthContext, requested: 
     })
     .where(eq(guestAccessPolicy.id, 1))
     .returning({ accessEpoch: guestAccessPolicy.accessEpoch, rotatedAt: guestAccessPolicy.rotatedAt });
-  if (!row) throw serviceUnavailable();
+  if (!row) throw failClosed("GUEST_ACCESS_POLICY_MISSING", auth.requestId);
   return { houseCode: houseCode as string | null, accessEpoch: row.accessEpoch, rotatedAt: toIsoUtcSeconds(row.rotatedAt) };
 }
 
@@ -382,6 +384,7 @@ export function rotateHouseCodeIdempotent(input: {
     method: "POST",
     path: input.path,
     requestFingerprint: fingerprint,
+    requestId: input.auth.requestId,
     sanitizeForCache: (res: Awaited<ReturnType<typeof rotateHouseCode>>) => ({ ...res, houseCode: null }),
     execute: async (tx) => ({ statusCode: 200, body: await rotateHouseCode(tx, input.auth, input.requested) }),
   });
@@ -393,12 +396,39 @@ export function rotateHouseCodeIdempotent(input: {
 
 const invalidPairingCode = () => unauthorized("PAIRING_CODE_INVALID", "The pairing code is not valid.");
 
-/** Unclaimed sealed display tokens must not linger past expiry (STR-006 SEC-N1). */
-export async function wipeElapsedApprovedPairings(now = new Date()): Promise<void> {
-  await getDb()
+/** Expires approved pairings matching `where` and drops their sealed display tokens. */
+async function expireApprovedPairings(db: DbExecutor, where?: SQL): Promise<void> {
+  await db
     .update(displayPairingCodes)
     .set({ status: "expired", handoffCiphertext: null, handoffNonce: null })
-    .where(and(eq(displayPairingCodes.status, "approved"), lte(displayPairingCodes.expiresAt, now)));
+    .where(and(eq(displayPairingCodes.status, "approved"), where));
+}
+
+/** No device holds the token of a pairing that expired unclaimed, so its display must not stay listed (#61). */
+async function revokeUnclaimedDisplays(db: DbExecutor, now: Date): Promise<void> {
+  const unclaimed = db
+    .select({ id: displayPairingCodes.displaySessionId })
+    .from(displayPairingCodes)
+    .where(and(eq(displayPairingCodes.status, "expired"), isNull(displayPairingCodes.claimedAt)));
+  // No revoked_reason: nobody revoked it.
+  await db
+    .update(promotionDisplaySessions)
+    .set({ revokedAt: now })
+    .where(and(isNull(promotionDisplaySessions.revokedAt), inArray(promotionDisplaySessions.id, unclaimed)));
+}
+
+/**
+ * Unclaimed sealed display tokens must not linger past expiry (STR-006 SEC-N1). Also prunes codes
+ * more than a day past expiry, after their unclaimed displays are revoked.
+ */
+export async function wipeElapsedApprovedPairings(now = new Date()): Promise<void> {
+  await guardedTransaction(async (tx) => {
+    await expireApprovedPairings(tx, lte(displayPairingCodes.expiresAt, now));
+    await revokeUnclaimedDisplays(tx, now);
+    await tx
+      .delete(displayPairingCodes)
+      .where(lte(displayPairingCodes.expiresAt, new Date(now.getTime() - PAIRING_RETENTION_MS)));
+  });
 }
 
 /** Counts every request, atomically: the block starts at the first request past the limit. */
@@ -454,18 +484,25 @@ export function claimPairing(pollSecret: string, requestId: string): Promise<Pai
     // Read after the lock is held: a claim that waited must not use a stale clock.
     const now = new Date();
     if (!row || row.status === "claimed" || row.status === "expired") return { status: "invalid" };
-    if (now >= row.expiresAt) {
-      // Returned, not thrown, so the wipe commits.
+    // Returned, not thrown, so the wipe commits.
+    const expire = async (): Promise<PairingClaim> => {
       await tx
         .update(displayPairingCodes)
         .set({ status: "expired", handoffCiphertext: null, handoffNonce: null })
         .where(eq(displayPairingCodes.id, row.id));
+      await revokeUnclaimedDisplays(tx, now);
       return { status: "invalid" };
-    }
+    };
+    if (now >= row.expiresAt) return expire();
     if (row.status === "pending") return { status: "pending", expiresAt: row.expiresAt };
 
     const { handoffCiphertext, handoffNonce, displaySessionId } = row;
     if (!handoffCiphertext || !handoffNonce || !displaySessionId) return { status: "invalid" };
+    const [display] = await tx
+      .select({ label: promotionDisplaySessions.label, revokedAt: promotionDisplaySessions.revokedAt })
+      .from(promotionDisplaySessions)
+      .where(eq(promotionDisplaySessions.id, displaySessionId));
+    if (!display || display.revokedAt !== null) return expire();
     const [claimed] = await tx
       .update(displayPairingCodes)
       .set({ status: "claimed", claimedAt: now, handoffCiphertext: null, handoffNonce: null })
@@ -481,15 +518,11 @@ export function claimPairing(pollSecret: string, requestId: string): Promise<Pai
     const displayToken = decrypting("pairing_claim", requestId, () =>
       openPairingHandoff(handoffCiphertext, handoffNonce),
     );
-    const [display] = await tx
-      .select({ label: promotionDisplaySessions.label })
-      .from(promotionDisplaySessions)
-      .where(eq(promotionDisplaySessions.id, displaySessionId));
     return {
       status: "claimed",
       expiresAt: row.expiresAt,
       displaySessionId,
-      label: display?.label ?? null,
+      label: display.label,
       displayToken,
     };
   });
@@ -571,6 +604,7 @@ export async function approvePairing(input: {
         method: "POST",
         path: input.path,
         requestFingerprint: rawBody,
+        requestId: input.auth.requestId,
         execute: async (tx) => ({
           statusCode: 201,
           body: await approveInTransaction(tx, input.auth, normalized, label),
@@ -605,6 +639,7 @@ function deriveDisplayStatus(
 }
 
 export async function listDisplays(params: { limit: number; offset: number; status: DisplayStatus | "all" }) {
+  await wipeElapsedApprovedPairings().catch((error) => logDbWarning("pairing_maintenance_failed", error));
   const now = new Date();
   const table = promotionDisplaySessions;
   const cutoff = sql`${new Date(now.getTime() - DISPLAY_IDLE_MS).toISOString()}::timestamptz`;
@@ -639,11 +674,15 @@ export async function listDisplays(params: { limit: number; offset: number; stat
 export async function revokeDisplay(id: string) {
   if (!UUID_V7.test(id)) throw badRequest("The display id is malformed.", { reason: "invalid_id" });
   const table = promotionDisplaySessions;
-  const [revoked] = await getDb()
-    .update(table)
-    .set({ revokedAt: new Date(), revokedReason: "individual" })
-    .where(and(eq(table.id, id), isNull(table.revokedAt)))
-    .returning({ revokedAt: table.revokedAt });
+  // Pairing rows are locked before the display, as in claim, so a revoke and a claim cannot interleave.
+  const [revoked] = await guardedTransaction(async (tx) => {
+    await expireApprovedPairings(tx, eq(displayPairingCodes.displaySessionId, id));
+    return tx
+      .update(table)
+      .set({ revokedAt: new Date(), revokedReason: "individual" })
+      .where(and(eq(table.id, id), isNull(table.revokedAt)))
+      .returning({ revokedAt: table.revokedAt });
+  });
   const [row] = revoked ? [revoked] : await getDb().select({ revokedAt: table.revokedAt }).from(table).where(eq(table.id, id));
   if (!row) throw notFound();
   return {
@@ -656,11 +695,14 @@ export async function revokeDisplay(id: string) {
 
 export async function revokeAllDisplays() {
   const now = new Date();
-  const rows = await getDb()
-    .update(promotionDisplaySessions)
-    .set({ revokedAt: now, revokedReason: "revoke_all" })
-    .where(isNull(promotionDisplaySessions.revokedAt))
-    .returning({ id: promotionDisplaySessions.id });
+  const rows = await guardedTransaction(async (tx) => {
+    await expireApprovedPairings(tx);
+    return tx
+      .update(promotionDisplaySessions)
+      .set({ revokedAt: now, revokedReason: "revoke_all" })
+      .where(isNull(promotionDisplaySessions.revokedAt))
+      .returning({ id: promotionDisplaySessions.id });
+  });
   return { revokedCount: rows.length, revokedAt: toIsoUtcSeconds(now) };
 }
 
@@ -718,7 +760,7 @@ export async function handleEntry(request: Request, source: "qr" | "invite"): Pr
 
     const token = new URL(request.url).searchParams.get("t") ?? "";
     const redeem = source === "qr" ? redeemRollingQr : redeemInviteLink;
-    const redemption = await redeem(token);
+    const redemption = await redeem(token, requestId);
     if (!redemption.ok) {
       await recordDbBucketFailure(key, ENTRY_LIMIT, WINDOW_SECONDS);
       return seeOther("/gate?error=entry_invalid", requestId);

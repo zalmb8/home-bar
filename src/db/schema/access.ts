@@ -155,6 +155,11 @@ export const displayPairingCodes = pgTable(
       "display_pairing_codes_handoff_nonce_check",
       sql`${table.handoffNonce} IS NULL OR ${octets(table.handoffNonce, 12)}`,
     ),
+    // The sealed display token exists only between approval and claim, always with its nonce.
+    check(
+      "display_pairing_codes_handoff_state_check",
+      sql`(${table.handoffCiphertext} IS NULL) = (${table.handoffNonce} IS NULL) AND (${table.status} = 'approved' OR ${table.handoffNonce} IS NULL)`,
+    ),
     index("idx_display_pairing_codes_status_expires").on(table.status, table.expiresAt),
   ],
 );

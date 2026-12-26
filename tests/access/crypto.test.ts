@@ -171,6 +171,23 @@ describe("T5: codes, AEAD and API tokens", () => {
     }
   });
 
+  it("canonicalizes every code point idempotently (#45)", () => {
+    const unstable: number[] = [];
+    for (let point = 0; point <= 0x10ffff; point++) {
+      if (point >= 0xd800 && point <= 0xdfff) continue;
+      const once = crypto.canonicalizeHouseCode(String.fromCodePoint(point));
+      if (crypto.canonicalizeHouseCode(once) !== once) unstable.push(point);
+    }
+    expect(unstable).toEqual([]);
+  });
+
+  it("refuses a lone surrogate but not a pair (#45)", () => {
+    for (const bad of ["negroni-\ud800", "\udc00negroni", "a\udc00\ud800b"]) {
+      expect(() => crypto.canonicalizeHouseCode(bad)).toThrow(expect.objectContaining({ code: "VALIDATION_ERROR" }));
+    }
+    expect(crypto.canonicalizeHouseCode("negroni \u{1F378}")).toBe("NEGRONI \u{1F378}");
+  });
+
   it("hashes with salted scrypt and verifies only the same canonical code", async () => {
     const canonical = crypto.canonicalizeHouseCode("  negroni-2026  ");
     const [first, second] = await Promise.all([crypto.hashHouseCode(canonical), crypto.hashHouseCode(canonical)]);

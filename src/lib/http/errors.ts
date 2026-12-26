@@ -65,6 +65,9 @@ export interface ValidationFieldIssue {
   field: string;
   code: string;
   message: string;
+  /** The bounds of an `out_of_range` number (ADR-004 §1.6). */
+  min?: number;
+  max?: number;
 }
 
 type ErrorDetails = Record<string, unknown>;

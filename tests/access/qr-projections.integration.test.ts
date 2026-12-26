@@ -97,8 +97,11 @@ afterEach(async () => {
 describe("T6: rolling QR minting", () => {
   it("fails closed with a retryable 503 while the policy row is missing", async () => {
     const expected = { status: 503, code: "SERVICE_UNAVAILABLE", retryable: true };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await expect(projections.mintRollingQrToken(db, display, c1)).rejects.toMatchObject(expected);
     await expect(projections.mintRollingQrTokensForDeck(db, display, [c1])).rejects.toMatchObject(expected);
+    const cause = { event: "request_failed_closed", requestId: "req_test", code: "GUEST_ACCESS_POLICY_MISSING" };
+    expect(warn.mock.calls.map(([line]) => JSON.parse(line as string))).toMatchObject([cause, cause]);
     // A seed time of 1 ms keeps the epoch at 1 for the assertions below.
     await bootstrapGuestAccessPolicy(db, new Date(1));
   });
