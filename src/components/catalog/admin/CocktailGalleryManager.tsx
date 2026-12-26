@@ -62,8 +62,11 @@ export function CocktailGalleryManager({
     },
     [],
   );
-  // Bumped by each re-read, which remounts the alt text inputs with the server's values.
-  const [reread, setReread] = useState(0);
+  // By photo id. Bumped when a re-read brings different alt text, which remounts that input with it;
+  // the others keep what is typed in them.
+  const [reread, setReread] = useState<Record<string, number>>({});
+  const shown = useRef(photos);
+  shown.current = photos;
 
   if (!cocktailId) {
     return (
@@ -80,8 +83,14 @@ export function CocktailGalleryManager({
   async function reconcile() {
     const result = await call<CocktailDetail>(`/api/v1/cocktails/${cocktailId}`);
     if (!result.ok) return;
+    const changed = result.data.photos.filter((photo) =>
+      shown.current.some((other) => other.id === photo.id && other.altText !== photo.altText),
+    );
     setPhotos(result.data.photos);
-    setReread((count) => count + 1);
+    setReread((counts) => ({
+      ...counts,
+      ...Object.fromEntries(changed.map(({ id }) => [id, (counts[id] ?? 0) + 1])),
+    }));
   }
 
   async function upload(files: File[]) {
@@ -264,7 +273,7 @@ export function CocktailGalleryManager({
               }}
             >
               <input
-                key={reread}
+                key={reread[photo.id] ?? 0}
                 name="altText"
                 aria-label={`Alt text for photo ${index + 1}`}
                 placeholder="Alt text"

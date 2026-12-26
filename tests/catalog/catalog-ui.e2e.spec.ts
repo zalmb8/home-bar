@@ -1231,6 +1231,33 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     expect(saved).toEqual({ flavor_profiles: ["smoky"], tags: ["winter"] });
   });
 
+  coHostTest("STR-024: a re-read keeps typed alt text unless the server's changed", async ({ page, context, provoke }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Alt", gin.id);
+    const body = await heavyPhoto();
+    await photo(id, body);
+    const second = await photo(id, body, 1);
+    await page.goto("/admin/cocktails");
+    await card(page, "Alt").getByRole("button", { name: "Edit" }).click();
+    const gallery = page.getByRole("list", { name: "Gallery" }).getByRole("listitem");
+    const first = page.getByLabel("Alt text for photo 1");
+    await first.fill("Typed, not saved");
+    await page.getByLabel("Alt text for photo 2").fill("Also typed");
+
+    // Another tab renamed the second photo.
+    await query("UPDATE cocktail_photos SET alt_text = 'From another tab' WHERE id = $1", [second]);
+    provoke(503);
+    await page.route("**/photos/*", (route) =>
+      route.request().method() === "PATCH"
+        ? route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } } })
+        : route.fallback(),
+    );
+    await gallery.nth(0).getByRole("button", { name: "Save" }).click();
+    await expect(page.getByLabel("Alt text for photo 2")).toHaveValue("From another tab");
+    await expect(first).toHaveValue("Typed, not saved");
+  });
+
   coHostTest("STR-024: a bottle list that fails to load can be retried", async ({ page, context, provoke }) => {
     await signInCoHost(context);
     const gin = await seedIngredient("Gin", [{ brand: "Beefeater" }]);
