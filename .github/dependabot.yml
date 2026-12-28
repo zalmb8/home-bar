@@ -32,7 +32,7 @@ updates:
     ignore:
       - dependency-name: "sharp"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      # node-addon-api 8.9 and later needs a newer C++ standard than sharp@0.33.5 compiles with,
+      # node-addon-api 8.8 and later needs C++17, but sharp@0.33.5 compiles with an older standard,
       # which breaks the source build in the Docker image. Security updates still arrive.
       - dependency-name: "node-addon-api"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
