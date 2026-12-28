@@ -112,7 +112,7 @@ describe("photo upload path headers on the built server", () => {
     if (method !== "POST") expect(values(response, "allow")).toEqual(["OPTIONS, POST"]);
   });
 
-  // A known gap: Next 16 sends its own redirects with neither `headers()` values nor middleware.
+  // A known gap: Next 16 sends its own redirects with neither `headers()` values nor the proxy.
   it("redirects the trailing-slash form with a 308", async () => {
     const response = await send("POST", `${PHOTOS}/`);
     expect([response.statusCode, response.headers.location]).toEqual([308, PHOTOS]);
