@@ -99,7 +99,7 @@ If no Co-Host can reach the UI, use the [emergency CLI and kill switches](operat
 - **No stored OAuth tokens.** Google sign-in uses PKCE `S256` with `openid profile email`; Google's tokens are discarded after the ID token is verified.
 - **Not indexed.** `X-Robots-Tag: noindex, nofollow` on responses and a disallow-all `robots.txt`.
 - **CSRF.** Cookies are `HttpOnly`, `SameSite=Lax` and `Secure` (except plain-HTTP loopback outside production). State-changing cookie requests must carry an `Origin` (or `Referer`) equal to `APP_ORIGIN`, or they get `400`.
-- **Headers.** A Content Security Policy with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `nosniff`, and HSTS when `APP_ENV=production` ([`src/middleware.ts`](../src/middleware.ts)).
+- **Headers.** A Content Security Policy with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `nosniff`, and HSTS when `APP_ENV=production` ([`src/proxy.ts`](../src/proxy.ts)).
 - **Entry tokens** are redirected out of the URL at once, with `no-store` and `no-referrer`.
 
 ## Google Avatar Ingestion (SSRF)
