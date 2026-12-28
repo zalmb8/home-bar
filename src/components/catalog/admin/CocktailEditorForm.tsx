@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { buttonDanger, buttonPrimary, buttonSecondary, cardClass, errorClass, inputClass } from "@/components/access/ui";
 import type { CocktailDetail, IngredientResource } from "@/modules/catalog/read-service";
@@ -232,7 +232,9 @@ export function CocktailEditorForm({
   const form = draft.value;
   const { pendingFlavor, pendingTag } = form;
   const latest = useRef(form);
-  latest.current = form;
+  useLayoutEffect(() => {
+    latest.current = form;
+  });
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;

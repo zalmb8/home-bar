@@ -85,6 +85,7 @@ export function CocktailReviewsSection({
     if (sequence !== latest.current) return;
     setLoading(false);
     if (!result.ok) {
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full document load drops client state after sign-in changes
       if (lostAccess(result)) return location.assign("/gate");
       if (result.code === "NOT_FOUND") return setUnavailable(true);
       return setError(describe(result));

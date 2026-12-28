@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 // The photo upload path is left out: Next buffers every matched request's body and truncates it at
-// `middlewareClientMaxBodySize` before the route runs. That path gets these headers from
+// `proxyClientMaxBodySize` before the route runs. That path gets these headers from
 // next.config.ts and its route handlers instead.
 export const config = { matcher: ["/((?!api/v1/cocktails/[^/]+/photos/?$).*)"] };
 
@@ -27,7 +27,7 @@ function contentSecurityPolicy(): string {
   ].join("; ");
 }
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   // Always server-generated: a client-supplied X-Request-Id is overwritten.
   const requestId = `req_${crypto.randomUUID().replaceAll("-", "")}`;
   const requestHeaders = new Headers(request.headers);

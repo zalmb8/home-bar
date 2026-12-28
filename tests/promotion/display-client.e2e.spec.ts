@@ -557,7 +557,13 @@ test("T20 (render error): an offline display shows the standby screen and recove
   await shellReady(page);
   await expect.poll(async () => (await storedData(page)).media.length, { timeout: 20_000 }).toBe(1);
   // The boundary is only any use offline if its chunk is in the shell before it is first needed.
-  expect((await storedData(page)).shell).toContainEqual(expect.stringMatching(/\/app\/promotion\/error-[^/]+\.js$/));
+  // Chunk names are only hashes, so find it by its retry delays.
+  const { shell } = await storedData(page);
+  const holdsBoundary = await page.evaluate(async (paths) => {
+    const sources = await Promise.all(paths.map(async (path) => (await (await caches.match(path))?.text()) ?? ""));
+    return sources.some((source) => source.includes("5e3,1e4,2e4,4e4,6e4"));
+  }, shell);
+  expect(holdsBoundary).toBe(true);
 
   await context.setOffline(true);
   // The initials of a reviewer with no avatar are worked out during render, so this makes the next render throw.

@@ -91,6 +91,7 @@ export function GatePostButton({ path, label }: { path: string; label: string })
     const result = await apiFetch(path, "POST", {});
     if (result.ok || isAlreadySignedOut(result)) {
       if (path === "/api/v1/auth/logout") clearDrafts();
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full document load drops client state after sign-in changes
       return location.assign("/gate");
     }
     setBusy(false);

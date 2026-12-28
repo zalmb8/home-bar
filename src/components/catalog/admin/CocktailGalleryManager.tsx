@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { buttonDanger, buttonSecondary, cardClass, errorClass, inputClass } from "@/components/access/ui";
 import type { CocktailDetail } from "@/modules/catalog/read-service";
@@ -66,7 +66,9 @@ export function CocktailGalleryManager({
   // the others keep what is typed in them.
   const [reread, setReread] = useState<Record<string, number>>({});
   const shown = useRef(photos);
-  shown.current = photos;
+  useLayoutEffect(() => {
+    shown.current = photos;
+  });
 
   if (!cocktailId) {
     return (

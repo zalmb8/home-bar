@@ -564,7 +564,7 @@ async function parseJson<T>(request: Request, schema: z.ZodType<T>): Promise<T> 
 }
 
 /**
- * The upload path bypasses `src/middleware.ts`, so this supplies its request id and headers.
+ * The upload path bypasses `src/proxy.ts`, so this supplies its request id and headers.
  * A client-sent X-Request-Id is replaced before anything reads it.
  */
 export async function withMiddlewareDefaults(

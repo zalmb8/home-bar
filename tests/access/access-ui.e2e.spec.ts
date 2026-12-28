@@ -714,7 +714,9 @@ test.describe("T26: Co-Host administration", () => {
       for (const path of paths) {
         // The admin response itself, not the page it redirects to.
         for (const headers of [{}, { RSC: "1" }] as Record<string, string>[]) {
-          const response = await scan.fetched("GET", await page.request.get(path, { headers, maxRedirects: 0 }));
+          // Without `_rsc`, Next 16 answers a flight request with a redirect that only adds it.
+          const url = "RSC" in headers ? `${path}?_rsc` : path;
+          const response = await scan.fetched("GET", await page.request.get(url, { headers, maxRedirects: 0 }));
           const body = await response.text();
           // HTML is a real redirect; a flight payload is a 200 that carries the redirect.
           if ("RSC" in headers) expect(body).toContain(`NEXT_REDIRECT;replace;${destination};`);

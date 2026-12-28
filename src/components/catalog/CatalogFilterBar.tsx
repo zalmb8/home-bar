@@ -135,6 +135,7 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
     scroll: false,
     prefetch: false,
     onClick: (event: ReactMouseEvent) => {
+      // eslint-disable-next-line react-hooks/refs -- false positive: `request` runs on click, not during render
       if (!opensElsewhere(event.nativeEvent)) request(target);
     },
   });

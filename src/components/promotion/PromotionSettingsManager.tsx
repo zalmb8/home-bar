@@ -126,6 +126,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
   }, [onFailure]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- state is set only after the fetch resolves
     void readSettings();
     void readCatalog();
   }, [readSettings, readCatalog]);
