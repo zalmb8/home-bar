@@ -55,14 +55,14 @@ tests/                               # Unit, PostgreSQL 18 integration, and Play
 
 | Layer | Technology |
 | :--- | :--- |
-| **Runtime & Language** | Node.js `22.x` (`>=22 <23`), TypeScript `5.9` (strict ESM) |
-| **Web Framework** | Next.js `15.5` (App Router, `output: "standalone"`), React `19.3` |
+| **Runtime & Language** | Node.js `26.x` LTS (`>=26 <27`), TypeScript `5.9` (strict ESM) |
+| **Web Framework** | Next.js `16.5` (App Router, `output: "standalone"`), React `19.3` |
 | **Styling** | Tailwind CSS `4.3` (mobile-first `360px`+ responsive layouts) |
 | **Database & ORM** | PostgreSQL `18` (`pg_trgm`), Drizzle ORM `0.45`, `drizzle-kit`, `pg` |
 | **Auth & Cryptography** | Node `crypto` (HKDF-SHA256 subkey isolation, `scrypt`, AES-256-GCM), `jose` `6` (OIDC/JWKS) |
 | **Validation & API Docs** | Zod `4` + `@asteasolutions/zod-to-openapi` (OpenAPI `3.1.0` at `/api/v1/openapi.json`) |
 | **Media & Storage** | `sharp` `0.33.5` (with `libheif` in Docker image), `@aws-sdk/client-s3` (Cloudflare R2 / S3), `tar-stream` |
-| **Testing & Quality** | Vitest `4` (`unit` & `integration` projects), Playwright `1.66` (`mobile-360`, `display-1080p` & `display-soak`), ESLint `9` |
+| **Testing & Quality** | Vitest `4` (`unit` & `integration` projects), Playwright `1.66` (`mobile-360`, `display-1080p` & `display-soak`), ESLint `10` |
 | **Deployment** | Multi-stage Docker (`1 GB` memory target), Railway |
 
 ---
@@ -70,7 +70,7 @@ tests/                               # Unit, PostgreSQL 18 integration, and Play
 ## Developer Quickstart
 
 ### Prerequisites
-- **Node.js `22.x`** (`node -v`)
+- **Node.js `26.x` LTS** (`node -v`)
 - **Docker** (for local PostgreSQL 18 dev/test instances and optional container builds)
 - **PostgreSQL 18 client tools** (`psql`, `pg_dump`) on `PATH`, for the integration tests and `scripts/backup-raw.sh`
 - **Playwright Chromium** (installed via `npx playwright install chromium` for E2E tests)
