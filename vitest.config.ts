@@ -2,7 +2,8 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-  // tsconfig keeps JSX for Next to compile; tests that import a component need it transformed.
+  // Tests that import a component need the automatic JSX runtime; set here so they do not depend on
+  // the "jsx" value in tsconfig.json, which Next manages.
   oxc: { jsx: { runtime: "automatic" } },
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

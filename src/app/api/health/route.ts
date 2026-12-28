@@ -13,7 +13,7 @@ export async function GET(req: Request): Promise<Response> {
   const libheif = getLibheifProbeState() === "ok" ? "ok" : "unavailable";
   const healthy = postgres === "ok" && libheif === "ok";
 
-  // Middleware supplies the ID; a direct invocation without it gets a fresh one.
+  // The proxy supplies the ID; a direct invocation without it gets a fresh one.
   const forwarded = req.headers.get("x-request-id");
   const requestId =
     forwarded && /^req_[0-9a-f]{32}$/.test(forwarded)
