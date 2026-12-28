@@ -14,7 +14,7 @@ Files: `*.test.ts` (unit), `*.integration.test.ts` (integration), `*.e2e.spec.ts
 - Each parallel worktree MUST use its own port range: `E2E_PORT` to `E2E_PORT + E2E_WORKERS - 1`.
 - MUST NOT drop databases, stop servers or delete temp directories that your own run did not create.
 - E2E specs MUST import `test` from `tests/support/e2e-test.ts`, which gives each worker its own server, database and media directory.
-- With `E2E_BASE_URL`, `E2E_SERVER_LOG` MUST name the file that server is writing to, or the access leak scan fails. MUST NOT bypass the scan.
+- With `E2E_BASE_URL`, `LOCAL_MEDIA_DIR` MUST be set to that server's media directory, and `E2E_SERVER_LOG` MUST name the file that server is writing to, or the access leak scan fails. MUST NOT bypass the scan.
 - A spec that only applies to one viewport belongs in `MOBILE_ONLY` or `DISPLAY_ONLY` in `playwright.config.ts`.
 
 ## Public repository hygiene (`AGENTS.md`)
@@ -40,4 +40,5 @@ E2E_PORT=3100 npm run test:e2e:soak   # display-soak; not part of test:e2e
 ```
 
 - Playwright needs `npx playwright install chromium` once.
+- Integration tests need the PostgreSQL 18 client tools `psql` and `pg_dump` on `PATH`.
 - Run the soak whenever `src/components/promotion/**` or `src/modules/promotion/client/**` changes.

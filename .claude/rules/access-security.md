@@ -6,6 +6,12 @@ paths:
   - "src/app/(gate)/**"
   - "src/app/(admin)/admin/access/**"
   - "src/app/(admin)/admin/tokens/**"
+  - "src/app/api/v1/auth/**"
+  - "src/app/api/v1/access/**"
+  - "src/app/api/v1/tokens/**"
+  - "src/app/api/v1/promotion/pairings/**"
+  - "src/app/api/v1/promotion/displays/**"
+  - "src/middleware.ts"
 ---
 
 # Access and security invariants
@@ -15,7 +21,7 @@ Read `src/modules/access/auth-middleware.ts` first: it is the default-deny entry
 ## Principals
 - A request with `Authorization: Bearer` (even an empty token) MUST be evaluated as an API Token only. It MUST NOT fall back to cookies.
 - An `api_token` query parameter or `hb_api_token` cookie MUST be rejected with `401`.
-- Every route MUST declare a `RoutePolicy`. A policy that admits `API_TOKEN` MUST set `requiredApiTokenScope`.
+- Every route except `/api/health` and `/auth/google/{start,callback}` MUST declare a `RoutePolicy`. A policy that admits `API_TOKEN` MUST set `requiredApiTokenScope`.
 - Co-Host status MUST be checked server-side on every request: the verified email against `COHOST_ALLOWLIST`. Never cache it in a cookie or session.
 - An unreadable credential store MUST fail closed (`503`), never count as "no credential".
 
@@ -39,10 +45,12 @@ Express a ban with `hardBanReason` in the route policy. Keep the existing ones (
 - Guest Pass epoch MUST be read on every request so rotation takes effect at once.
 
 ## Requests
-- Cookie-authenticated mutations MUST pass the `Origin` (or `Referer`) check against `APP_ORIGIN`.
+- Browser mutations that carry a session cookie or send an `Origin` header MUST pass the `Origin` (or `Referer`) check against `APP_ORIGIN`.
 - Responses MUST carry `X-Robots-Tag: noindex, nofollow`. `src/middleware.ts` sets it, but skips the photo upload path.
 - Authentication and rate limits MUST run before any side effect or outbound call.
-- Brute-force buckets (House Code, token `401`s, pairing, entry links) MUST be database-backed and fail closed (`rate-limit.ts`, `access-service.ts`).
+- Brute-force buckets (House Code, token `401`s, pairing create and approve, entry links) MUST be database-backed and fail closed (`rate-limit.ts`, `access-service.ts`). Pairing claim uses the in-process `pairing_claim` quota.
+- House Code and pairing-approve check-then-count MUST stay serialized per key (`serialized`).
+- Rate-limit addresses MUST come from `extractClientIp`.
 - `/auth/google/{start,callback}` MUST call `refuseOidcRequest` first. That quota is in-process, not in the database.
 - `returnTo` MUST go through `sanitizeReturnTo` (`oidc.ts`).
 

@@ -3,6 +3,9 @@ paths:
   - "src/db/**"
   - "drizzle/**"
   - "scripts/migrate*"
+  - "scripts/backup-raw.sh"
+  - "src/modules/media/export-service.ts"
+  - "drizzle.config.ts"
 ---
 
 # Database and migration invariants
@@ -15,7 +18,7 @@ Target: PostgreSQL 18 with `pg_trgm` and ICU (`en-x-icu`). Schema: `src/db/schem
 - Parallel branches MUST NOT merge migrations generated from the same base. Rebase, drop your generated migration, regenerate.
 - MUST NOT edit a migration already on `main`; add a new one.
 - Drizzle cannot express these hand-added statements. MUST keep them if you regenerate the migration that holds them:
-  - the `pg_trgm` extension and `DEFERRABLE INITIALLY DEFERRED` on `cocktail_photos_cocktail_display_order_uniq`
+  - the `pg_trgm` extension and `DEFERRABLE INITIALLY DEFERRED` on `cocktail_photos_cocktail_display_order_uniq`, and re-add `DEFERRABLE INITIALLY DEFERRED` in any new migration that recreates that constraint
   - the `promotion_mode_settings` singleton seed
 - `scripts/migrate.ts` (the pre-deploy runner) MUST keep its advisory lock and bounded timeouts, and log error codes only.
 
@@ -29,7 +32,7 @@ Target: PostgreSQL 18 with `pg_trgm` and ICU (`en-x-icu`). Schema: `src/db/schem
 ## Exports and backups
 - Portable exports (`scripts/backup-raw.sh`, `src/modules/media/export-service.ts`) MUST NOT select `user_profiles.verified_email`.
 - They MUST NOT include credential, secret or operational tables: `user_sessions`, `guest_access_policy`, `promotion_display_sessions`, `display_pairing_codes`, `api_tokens`, `rate_limit_buckets`, `idempotency_keys`, `media_deletion_outbox`.
-- `review_hides.hidden_by_api_token_id` MUST be exported as `NULL`.
+- `review_hides.hidden_by_api_token_id` MUST be `NULL` in `backup-raw.sh` and omitted from the portable export (`export-service.ts`).
 - A new or changed table MUST be checked against both export paths.
 
 ## Verify
