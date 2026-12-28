@@ -13,6 +13,7 @@
     "start": "node .next/standalone/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
+    "docs:check": "node scripts/check-docs.mjs",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:e2e": "playwright test --project=mobile-360 --project=display-1080p",

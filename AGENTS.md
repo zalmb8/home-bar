@@ -13,6 +13,26 @@ This repository, its git history, and all GitHub issues, PRs, comments, and uplo
 - **Redact live verification evidence:** when checking staging or production (for example Railway headers, health checks, or logs), scrub real domains, IPs, cookies, and tokens before posting results in an issue or PR comment.
 - **Keep local artifacts out of Git:** never stage `.env.local`, `.local-media/`, backup archives, or scratch dumps.
 
+## Documentation & Rules Index
+
+| Doc | When to read |
+| :--- | :--- |
+| [README.md](README.md) | Setting up, running the app or tests, or looking for a script or env var. |
+| [docs/architecture.md](docs/architecture.md) | Changing domain rules, module boundaries, budgets or display sizes. |
+| [docs/security.md](docs/security.md) | Touching credentials, sessions, API Tokens, rate limits or revocation. |
+| [docs/operations.md](docs/operations.md) | Changing CI, deployment, the emergency CLI, backup, restore or the soak. |
+| [docs/decisions/README.md](docs/decisions/README.md) | Before making or reversing an architectural choice. |
+| `.claude/rules/*.md` | Before editing files matched by a rule's `paths` glob (Claude Code loads these automatically). |
+
+- Update the living docs in the same PR as any code change to a documented invariant, env var, CLI script or operational behavior. A new or reversed architectural choice gets an ADR under `docs/decisions/`.
+- **`home-bar-design-hub` is archived read-only:** use `wave-orchestrator` and GitHub Issues for ongoing work (do not use `epic-orchestrator` here).
+
+## Work Tracking: GitHub Issues vs. `docs/plans/`
+
+- **Parked work (any size) and single-PR work go in GitHub Issues:** one coarse issue per parked idea, and one issue per PR once active.
+- **Coupled multi-PR work** (active now, 2+ PRs sharing seams or order) gets an ephemeral `docs/plans/<slug>.md`: read-only during parallel waves, its Decision Log updated between waves, and **deleted in the final PR** after its durable facts move into `docs/`, ADRs or `.claude/rules/`.
+- Never commit a `docs/plans/` file for a parked backlog idea, and never link to `docs/plans/*.md` from permanent docs.
+
 ## Issue Label Guide
 
 Give every GitHub issue you file exactly one type, one priority and one status label. Use only the labels below; don't create new ones.

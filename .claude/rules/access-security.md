@@ -11,7 +11,7 @@ paths:
   - "src/app/api/v1/tokens/**"
   - "src/app/api/v1/promotion/pairings/**"
   - "src/app/api/v1/promotion/displays/**"
-  - "src/middleware.ts"
+  - "src/proxy.ts"
 ---
 
 # Access and security invariants
@@ -46,7 +46,7 @@ Express a ban with `hardBanReason` in the route policy. Keep the existing ones (
 
 ## Requests
 - Browser mutations that carry a session cookie or send an `Origin` header MUST pass the `Origin` (or `Referer`) check against `APP_ORIGIN`.
-- Responses MUST carry `X-Robots-Tag: noindex, nofollow`. `src/middleware.ts` sets it, but skips the photo upload path.
+- Responses MUST carry `X-Robots-Tag: noindex, nofollow`. `src/proxy.ts` sets it, but skips the photo upload path.
 - Authentication and rate limits MUST run before any side effect or outbound call.
 - Brute-force buckets (House Code, token `401`s, pairing create and approve, entry links) MUST be database-backed and fail closed (`rate-limit.ts`, `access-service.ts`). Pairing claim uses the in-process `pairing_claim` quota.
 - House Code and pairing-approve check-then-count MUST stay serialized per key (`serialized`).
