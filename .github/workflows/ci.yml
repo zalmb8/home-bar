@@ -29,7 +29,7 @@ env:
 
     // Every expected step gets a row, so the tables of different runs stay comparable.
     const SUITES = {
-      static: ["typecheck", "lint"],
+      static: ["typecheck", "lint", "docs:check"],
       unit: ["unit"],
       integration: ["build", "integration"],
       e2e: ["e2e"],
@@ -107,9 +107,14 @@ jobs:
         id: typecheck
         run: node -e "$CI_TIMING_JS" -- run typecheck npm run typecheck
       - name: Lint
+        id: lint
         # Lint still runs, and is timed, when typecheck fails.
         if: success() || steps.typecheck.outcome == 'failure'
         run: node -e "$CI_TIMING_JS" -- run lint npm run lint
+      - name: Docs check
+        # Runs, and is timed, when typecheck or lint fails.
+        if: success() || steps.typecheck.outcome == 'failure' || steps.lint.outcome == 'failure'
+        run: node -e "$CI_TIMING_JS" -- run docs:check npm run docs:check
       - name: Record job timing
         if: always()
         env:
