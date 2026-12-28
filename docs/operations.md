@@ -1,0 +1,192 @@
+# Operations
+
+Running, deploying, revoking, backing up and soak-testing Home Bar. Local setup and tests are in the [README](../README.md); access rules are in [security.md](security.md).
+
+## Continuous Integration
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on every pull request, every push to `main` and on manual dispatch. It runs the `static` (typecheck and lint), `unit`, `integration`, `e2e`, `e2e:soak` and `docker` (production image build and container checks) suites in parallel jobs, and publishes each run's per-suite timing table in the GitHub Actions job summary.
+
+## Dependency Updates (Dependabot + Auto-Merge + Triage)
+Dependency updates are handled in three layers:
+
+1. **Intake** (`.github/dependabot.yml`): weekly updates for `github-actions`, `npm`, `docker` and `docker-compose`, each with a 7-day cooldown. Minor and patch updates are grouped per ecosystem, except the npm `0.x` packages `drizzle-orm`, `drizzle-kit`, `esbuild` and `uqr`, which get their own PRs; majors are kept separate, and `sharp`, `node-addon-api`, `node`/`@types/node` and `postgres` have targeted ignore rules.
+2. **Routine auto-merge** (`.github/workflows/dependabot-auto-merge.yml`): enables squash auto-merge on minor and patch PRs with the token of a minimal GitHub App installed on this repository only (**Contents: Read and write**, **Pull requests: Read and write** and **Workflows: Read and write**, the last for `github-actions` PRs that edit `.github/workflows/*`). Merges made this way trigger `main` CI and the Railway `staging` deploy. Set the repository variable `DEPENDABOT_AUTO_MERGE_APP_ID` and the repository secret `DEPENDABOT_AUTO_MERGE_APP_PRIVATE_KEY`, turn on **Allow auto-merge** in the repository settings, and keep the required status checks of the `Protect main` ruleset, which auto-merge waits for. The workflow runs on `pull_request_target`, so it reads these Actions values; no Dependabot secret is needed. GitHub blocks `pull_request_target` by default in public repositories, so also create an active Actions event policy (*Settings → Actions → Policies*) that allows it for `.github/workflows/dependabot-auto-merge.yml` only.
+3. **Exception triage** (`scripts/dependabot-triage-precheck.mjs`): a daily Orca Bot automation runs this as its local precheck. It wakes the bot for major bumps, failed CI, merge conflicts and stalled PRs, and otherwise skips the run.
+
+```bash
+node scripts/dependabot-triage-precheck.mjs
+```
+
+It needs an authenticated GitHub CLI (`gh`) and exits `0` when a PR needs triage, `1` when none does and `2` when the check itself failed. `--repo <owner/name>` checks a repository other than the current one, and `--stale-hours <n>` (or `DEPENDABOT_TRIAGE_STALE_HOURS`, default `3`) sets when a PR counts as stalled.
+
+## Deployment and CD (Railway Staging and Production)
+
+Railway builds `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or other deploy credential is stored in GitHub. `staging` deploys automatically and `production` is promoted by hand (step 3).
+
+1. **CI gate:** Railway's **Wait for CI** (step 3) holds each `staging` deployment until the six CI checks (`static`, `unit`, `integration`, `e2e`, `e2e-soak`, `docker`) are green, including on GitHub Free. This repository is public and the active `Protect main` ruleset also requires those six checks before a merge. A private fork on GitHub Free has no branch protection or rulesets, so there Railway's **Wait for CI** is the only gate unless the fork is on GitHub Pro or Team.
+2. **Repository variables:** under *Settings → Secrets and variables → Actions → Variables*, set `STAGING_APP_ORIGIN` and `PRODUCTION_APP_ORIGIN`, each the deployment's bare `https://` origin with no trailing slash, path or credentials. These are repository variables, not GitHub Environment variables, so they work on a private repository on GitHub Free.
+3. **Railway:** create a `staging` and a `production` environment:
+
+   | Setting | `staging` | `production` |
+   | :--- | :--- | :--- |
+   | Auto-deploy | **On**, watching `main` | **Off**: promote with the Command Palette (`Cmd+K`) → **Deploy Latest Commit**, after confirming that the head of `main` has green CI and is the commit verified on `staging`. **Redeploy** re-runs the selected deployment's existing code. |
+   | Wait for CI | **On** | Not applicable (manual promotion) |
+   | App Sleeping | **On** | **Off** (always awake) |
+
+   Each environment needs its own PostgreSQL 18 database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens (each R2 API token scoped to that environment's bucket only); never share a database or bucket between them. Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
+4. **Service settings and variables:** set these directly on each environment's service (the last two are service variables; the repository has no Railway config file):
+
+   | Setting | Value |
+   | :--- | :--- |
+   | Builder | `DOCKERFILE` (`Dockerfile`) |
+   | Pre-deploy command | `node dist/scripts/migrate.js`: runs SQL migrations before traffic shifts. Required, because `/api/health`'s database check is only `SELECT 1` and would not catch a missing migration. |
+   | Healthcheck path | `/api/health` (timeout `60s`) |
+   | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15`: the graceful shutdown drain window, which must exceed the ~9s shutdown sequence in [`src/instrumentation.ts`](../src/instrumentation.ts) |
+   | `TRUSTED_PROXY_IP_HEADER` | `x-real-ip`: Railway's public edge overwrites `X-Real-IP` with the true client IP, whereas `X-Forwarded-For` ends with a Railway edge proxy IP |
+
+[`.github/workflows/cd.yml`](../.github/workflows/cd.yml) runs [`scripts/cd-smoke.mjs`](../scripts/cd-smoke.mjs) after Railway reports a successful deployment to either environment (named `staging`, `production`, or `<project> / staging|production`). It checks `/api/health`, the security headers on `/gate`, and that `/api/v1/cocktails` answers `401` without credentials. It runs after the new version is live, so a failure does not roll the deployment back. To check an environment at any time, run **CD Smoke Verification** from the Actions tab, or locally:
+
+```bash
+APP_ORIGIN=https://bar.example.com node scripts/cd-smoke.mjs
+```
+
+## Emergency Revocation CLI and Kill Switches
+Invalidate all active Co-Host sessions or API Tokens immediately from the shell:
+```bash
+npm run cli:signout-all-cohosts
+npm run cli:revoke-all-api-tokens
+```
+
+Deployment-level kill switches are also supported via environment variables (`COHOST_SESSION_GENERATION` and `API_TOKEN_GENERATION`): bumping either value revokes older generations immediately on restart.
+
+In a deployed container the same commands are `homebar auth signout-all-cohosts` and `homebar auth revoke-all-api-tokens` (add `--json` for machine-readable output). The CLI needs only `DATABASE_URL`. `signout-all-cohosts` revokes every Google sign-in session, guests' included.
+
+Set a generation to a value that has never been used: returning to an old value accepts that generation's credentials again, unless they were also marked revoked. See the [revocation matrix](security.md#revocation).
+
+## Restoring and Sharing Media Storage
+Restore the database before starting the app. Use the newest backup you have: photos added after that backup are not in the restored database, so the sweep can delete the ones older than 24 hours. If you must restore an older backup, copy the media bucket or directory first. A background sweep, first run 60 seconds after startup, deletes stored photos older than 24 hours that the database does not reference. Never share a media bucket or directory between environments.
+
+The sweep judges `cocktails/` and `avatars/` separately. It deletes nothing under one, and logs `media_orphan_sweep_refused`, when the database references nothing there, or when the unreferenced files are both more than 10 and more than 20% of the files there that are at least 24 hours old. These are files, not photos: each cocktail photo is stored as three.
+
+These guards do not make a wrong database safe:
+
+- A database missing only a few photos is still not caught. Unreferenced files are all still deleted when there are 10 or fewer of them, or when they are 20% or less of the old files. The limits apply to each sweep on its own, so missing photos that pass 24 hours old a few at a time are deleted a few at a time, however many there are in total.
+- A refusal is not permanent. Referenced files that pass 24 hours old can bring the unreferenced share down to 20% or less, and the next sweep then deletes the unreferenced files. Act on the log line promptly: copy the media bucket or directory, then restore the right database.
+- While the sweep refuses, real orphans stay in storage too, such as a leftover avatar of a purged guest. If the database is correct, delete them by hand. An avatar `avatars/<userId>/<hash>.webp` older than 24 hours is an orphan only if no `user_profiles` row has that `id` and `avatar_hash16`.
+
+### Exact guard behaviour
+
+From [`outbox.ts`](../src/modules/media/outbox.ts):
+
+- The sweep runs 60 seconds after startup, then every 6 hours. A prefix is refused only when unreferenced old files are **more than 10 and more than 20%** of the old files under it (referenced plus unreferenced); exactly 10, or exactly 20%, is deleted. Files with unrecognized names are never deleted and are not counted.
+- If the referenced keys cannot be read, nothing is deleted. If a prefix cannot be listed, nothing under it is deleted. Three failed deletes in a row end that prefix's deletes for the pass.
+- Each avatar is checked again before deletion while its profile row is share-locked, so it is kept if a profile points at it. Sign-in takes the row lock for update and confirms the upload is still stored before saving the new avatar. A queued deletion of an avatar written in the last 10 minutes is postponed.
+- Deletions queued by the app itself are retried every 60 seconds with backoff from 30 seconds up to 1 hour.
+
+## Backups
+
+There are two formats. Both are private data (household names, reviews, photos); neither contains emails or secrets.
+
+- **Application export:** a signed-in Co-Host downloads a `.tar.gz` from `/admin/export`. It needs the app running.
+- **Raw backup:** [`scripts/backup-raw.sh`](../scripts/backup-raw.sh), below. It works when the app is down.
+
+### Offline Raw Database and Media Backup
+
+```bash
+./scripts/backup-raw.sh [--output-dir <path>] [--skip-media] [--encrypt-recipient <age-public-key>]
+```
+
+It dumps ten restorable tables from one database snapshot, adds cocktail photos and avatars, and writes `home-bar-raw-backup-<UTC time>.tar.gz` (`.age` when encrypted) to `./backups` by default. It fails, writing nothing, if a referenced media file is missing.
+
+| Requirement | Detail |
+| :--- | :--- |
+| Always | `bash`, `pg_dump` and `psql`, `tar`, `gzip`, `awk`, `sha256sum` or `shasum`, `DATABASE_URL` (a `postgresql://` URI) |
+| Versions | Both `pg_dump` and the server must be major version 18 |
+| Media from R2 (the script's default) | `aws` or `rclone`, plus `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` |
+| Media from a directory | `MEDIA_STORE_MODE=local` and `LOCAL_MEDIA_DIR` |
+| Encryption | `age` and a public key |
+
+### Operator host or container
+
+**Run full Layer-2 backups (R2 media plus `age` encryption) from an operator host**, not the app container. The image ships `postgresql-client-18` and the script, but no `aws`, `rclone` or `age`, and it runs as `USER nextjs` in a root-owned `/app`, so the default `./backups` cannot be created.
+
+In the container, back up the database only, to a writable path:
+
+```bash
+/app/scripts/backup-raw.sh --skip-media --output-dir /tmp/homebar-backup
+```
+
+That archive is unencrypted, has no photos, and sits on the container's ephemeral disk: copy it off before the next deploy.
+
+On the operator host, point `DATABASE_URL` at the database (keep it out of shell history), set the R2 variables for that environment, and pass `--encrypt-recipient`.
+
+### Restoring a raw backup
+
+1. Migrate an empty database: `DATABASE_URL="$NEW_DATABASE_URL" npm run db:migrate`
+2. Verify and load it from the extracted archive root: `shasum -a 256 -c CHECKSUMS.sha256`, then `psql "$NEW_DATABASE_URL" --set ON_ERROR_STOP=1 -f sql/restore.sql`
+3. Put `media/` back into the bucket or `LOCAL_MEDIA_DIR` **before** starting the app (see [media restore](#restoring-and-sharing-media-storage)).
+4. Start the app. It creates a new House Code and a new time-based access epoch, so old Guest Passes and entry links stay dead. Sign in, re-pair displays and mint new API Tokens.
+
+### After a full-database or provider snapshot restore
+
+A full `pg_dump` restore or a provider snapshot (such as a Railway volume or point-in-time restore) is **not** like a raw backup: it brings back the security state as it was then. The `access_epoch` and House Code are old, and revocations made since are undone, so revoked sessions, displays and API Tokens can work again.
+
+Immediately after such a restore you **MUST**:
+
+1. Set `COHOST_SESSION_GENERATION` and `API_TOKEN_GENERATION` to values never used before, and restart. This ends all restored sign-ins and API Tokens.
+2. Set a new `APP_SIGNING_SECRET` in the same restart if the House Code was rotated at any time since the snapshot, if you are not sure, or if every signed Guest Pass and entry token must die at once. Rotation only adds one to the restored epoch, so it can land on an epoch used after the snapshot and revive tokens from it. A new secret rules that out.
+3. Rotate the House Code at `/admin/access`. Until then the old code still unlocks the gate, and after a new secret the stored code cannot be displayed (`503`).
+4. Revoke all displays at `/admin/displays`, then re-pair the ones you still use.
+5. Create new API Tokens for your scripts.
+
+## Real-time Soak Against a 512 MB Container
+
+Start the test database and set the environment first:
+
+```bash
+docker compose up -d --wait postgres_test
+
+export TEST_DATABASE_URL="postgresql://homebar:homebar@127.0.0.1:5433/homebar_test"
+export APP_SIGNING_SECRET="0000000000000000000000000000000000000000000000000000000000000001"
+export COHOST_ALLOWLIST="cohost@example.com"
+export LOCAL_MEDIA_DIR="$(mktemp -d)"
+```
+
+Then, in the same shell:
+
+```bash
+DATABASE_URL="$TEST_DATABASE_URL" npm run db:migrate
+docker build -t home-bar-soak .
+
+# Published on loopback only: the signing secret above is public.
+# --memory-swap equal to --memory allows no swap, so outgrowing 512 MB kills the server.
+# Attach to the postgres_test Compose network so the container reaches it by service name.
+soak_net="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$(docker compose ps -q postgres_test)")"
+docker run -d --name home-bar-soak --memory=512m --memory-swap=512m \
+  --network "$soak_net" \
+  -p 127.0.0.1:3100:3000 \
+  -e DATABASE_URL="${TEST_DATABASE_URL/127.0.0.1:5433/postgres_test:5432}" \
+  -e APP_SIGNING_SECRET -e COHOST_ALLOWLIST \
+  -e GOOGLE_CLIENT_ID=test-client -e GOOGLE_CLIENT_SECRET=test-secret \
+  -e APP_ENV=test -e APP_ORIGIN=http://127.0.0.1:3100 \
+  -e MEDIA_STORE_MODE=local -e TRUSTED_PROXY_IP_HEADER=x-forwarded-for \
+  -v "$LOCAL_MEDIA_DIR":/var/lib/homebar/media -e LOCAL_MEDIA_DIR=/var/lib/homebar/media \
+  home-bar-soak
+curl -sf -o /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:3100/robots.txt
+
+E2E_BASE_URL=http://127.0.0.1:3100 SOAK_REALTIME_MINUTES=480 \
+  npx playwright test tests/promotion/display-soak.e2e.spec.ts --project=display-soak -g "real-time soak"
+
+# Run the rest whether the soak passed or failed.
+# Expect "false 0 true": not killed for memory, never restarted, still running.
+docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}} {{.State.Running}}' home-bar-soak
+# Removing the container deletes its log, so save it first. A failed save keeps the container.
+soak_log="$(mktemp)"
+docker logs home-bar-soak > "$soak_log" 2>&1 && docker rm -f home-bar-soak
+echo "Server log: $soak_log"
+```
+
+The soak polls `GET /api/health` every 5 seconds and once more at the end, and fails if the server does not answer `200`.
+
+On Linux, `mktemp -d` makes a directory that the container's user (uid 1001) probably cannot read, so run `chmod 755 "$LOCAL_MEDIA_DIR"` first.
+
+The server variables are explained in the [README's end-to-end test section](../README.md#playwright-end-to-end-tests).
