@@ -2,7 +2,7 @@
 
 # Prebuilt sharp binaries cannot decode HEVC/HEIC, so sharp is compiled against
 # Debian's libvips + libheif (ADR-001, ADR-003).
-FROM node:22-trixie-slim AS build-base
+FROM node:26-trixie-slim AS build-base
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     libvips-dev libheif-dev libde265-dev libde265-0 pkg-config python3 make g++ ca-certificates \
@@ -42,7 +42,7 @@ RUN node -e ' \
   for (const dir of seen) fs.cpSync(dir, path.join("/sharp-tree", path.relative("/app", dir)), { recursive: true }); \
 '
 
-FROM node:22-trixie-slim AS runner
+FROM node:26-trixie-slim AS runner
 # pg_dump must be major 18 (from PGDG) to match the PostgreSQL 18 server: an older pg_dump refuses it.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \
