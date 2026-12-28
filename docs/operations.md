@@ -77,16 +77,16 @@ These guards do not make a wrong database safe:
 
 From [`outbox.ts`](../src/modules/media/outbox.ts):
 
-- The sweep runs 60 seconds after startup, then every 6 hours. A prefix is refused only when unreferenced old files are **more than 10 and more than 20%** of the old files under it (referenced plus unreferenced); exactly 10, or exactly 20%, is deleted. Files with unrecognized names are never deleted and are not counted.
+- The sweep runs 60 seconds after startup, then every 6 hours. A prefix is refused when the database references nothing under it, or when unreferenced old files are **more than 10 and more than 20%** of the old files under it (referenced plus unreferenced). Otherwise, exactly 10, or exactly 20%, is deleted. Files with unrecognized names are never deleted and are not counted.
 - If the referenced keys cannot be read, nothing is deleted. If a prefix cannot be listed, nothing under it is deleted. Three failed deletes in a row end that prefix's deletes for the pass.
 - Each avatar is checked again before deletion while its profile row is share-locked, so it is kept if a profile points at it. Sign-in takes the row lock for update and confirms the upload is still stored before saving the new avatar. A queued deletion of an avatar written in the last 10 minutes is postponed.
 - Deletions queued by the app itself are retried every 60 seconds with backoff from 30 seconds up to 1 hour.
 
 ## Backups
 
-There are two formats. Both are private data (household names, reviews, photos); neither contains emails or secrets.
+There are two formats. Both are private data (household names, Google account IDs, reviews, photos); neither contains emails or secrets.
 
-- **Application export:** a signed-in Co-Host downloads a `.tar.gz` from `/admin/export`. It needs the app running.
+- **Application export:** a signed-in Co-Host downloads a `.tar.gz` from `/admin/export`. It needs the app running. It is for portability: the repository has no importer. For a restorable backup, use the raw backup.
 - **Raw backup:** [`scripts/backup-raw.sh`](../scripts/backup-raw.sh), below. It works when the app is down.
 
 ### Offline Raw Database and Media Backup
@@ -122,7 +122,7 @@ On the operator host, point `DATABASE_URL` at the database (keep it out of shell
 ### Restoring a raw backup
 
 1. Migrate an empty database: `DATABASE_URL="$NEW_DATABASE_URL" npm run db:migrate`
-2. Verify and load it from the extracted archive root: `shasum -a 256 -c CHECKSUMS.sha256`, then `psql "$NEW_DATABASE_URL" --set ON_ERROR_STOP=1 -f sql/restore.sql`
+2. Extract it into an empty directory: `tar -xzf <archive>`, or for `.age`, `age -d -i <identity-file> <archive> | tar -xzf -`. Verify and load it from the extracted archive root: `shasum -a 256 -c CHECKSUMS.sha256`, then `psql "$NEW_DATABASE_URL" --set ON_ERROR_STOP=1 -f sql/restore.sql`
 3. Put `media/` back into the bucket or `LOCAL_MEDIA_DIR` **before** starting the app (see [media restore](#restoring-and-sharing-media-storage)).
 4. Start the app. It creates a new House Code and a new time-based access epoch, so old Guest Passes and entry links stay dead. Sign in, re-pair displays and mint new API Tokens.
 
@@ -130,12 +130,14 @@ On the operator host, point `DATABASE_URL` at the database (keep it out of shell
 
 A full `pg_dump` restore or a provider snapshot (such as a Railway volume or point-in-time restore) is **not** like a raw backup: it brings back the security state as it was then. The `access_epoch` and House Code are old, and revocations made since are undone, so revoked sessions, displays and API Tokens can work again.
 
+Before the app starts against the restored database, copy the media bucket or directory (see [media restore](#restoring-and-sharing-media-storage)): the sweep can delete photos added after the snapshot.
+
 Immediately after such a restore you **MUST**:
 
 1. Set `COHOST_SESSION_GENERATION` and `API_TOKEN_GENERATION` to values never used before, and restart. This ends all restored sign-ins and API Tokens.
 2. Set a new `APP_SIGNING_SECRET` in the same restart if the House Code was rotated at any time since the snapshot, if you are not sure, or if every signed Guest Pass and entry token must die at once. Rotation only adds one to the restored epoch, so it can land on an epoch used after the snapshot and revive tokens from it. A new secret rules that out.
-3. Rotate the House Code at `/admin/access`. Until then the old code still unlocks the gate, and after a new secret the stored code cannot be displayed (`503`).
-4. Revoke all displays at `/admin/displays`, then re-pair the ones you still use.
+3. Revoke all displays at `/admin/displays`, then re-pair the ones you still use.
+4. Rotate the House Code at `/admin/access`. Until then the old code still unlocks the gate, and after a new secret the stored code cannot be displayed (`503`).
 5. Create new API Tokens for your scripts.
 
 ## Real-time Soak Against a 512 MB Container
@@ -150,6 +152,8 @@ export APP_SIGNING_SECRET="00000000000000000000000000000000000000000000000000000
 export COHOST_ALLOWLIST="cohost@example.com"
 export LOCAL_MEDIA_DIR="$(mktemp -d)"
 ```
+
+On Linux, `mktemp -d` makes a directory that the container's user (uid 1001) probably cannot read, so run `chmod 755 "$LOCAL_MEDIA_DIR"` first.
 
 Then, in the same shell:
 
@@ -186,7 +190,5 @@ echo "Server log: $soak_log"
 ```
 
 The soak polls `GET /api/health` every 5 seconds and once more at the end, and fails if the server does not answer `200`.
-
-On Linux, `mktemp -d` makes a directory that the container's user (uid 1001) probably cannot read, so run `chmod 755 "$LOCAL_MEDIA_DIR"` first.
 
 The server variables are explained in the [README's end-to-end test section](../README.md#playwright-end-to-end-tests).

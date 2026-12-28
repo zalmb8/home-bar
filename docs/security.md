@@ -8,7 +8,7 @@ Home Bar is private by default. Design rationale is in [ADR-0002](decisions/ADR-
 | :--- | :--- | :--- | :--- |
 | `hb_identity` cookie | Google-signed-in Co-Host or Bar Guest | 14 days, 7 days idle | Co-Host: administration. Guest: identity for Reviews only (still needs a Guest Pass) |
 | `hb_guest_pass` cookie | Bar Guest | 24 hours, ends on House Code rotation | Gated reads |
-| `hb_display` cookie | Paired TV or tablet | Until revoked, or 30 days without a Check-In | Promotion Deck, eligible Hero Photos and avatars, Rolling QR Tokens |
+| `hb_display` cookie | Paired TV or tablet | Until revoked, 30 days without a Check-In, or 365 days after pairing | Promotion Deck, eligible Hero Photos and avatars, Rolling QR Tokens |
 | `Authorization: Bearer hb_tok_*` | API Client | 1 hour to 365 days | API routes within its scope |
 
 **No credential mixing.** A request with a `Bearer` header is evaluated as an API Token only: it never falls back to cookies, even when the token fails. API Tokens in a query string or cookie are rejected. Promotion Mode routes accept only `hb_display`. Routes are default-deny: each declares which principals it admits.
@@ -17,7 +17,7 @@ A non-allowlisted Google user without a Guest Pass stays locked out, signed in o
 
 ## Co-Host Allowlist
 
-`COHOST_ALLOWLIST` is a comma-separated list of emails in deployment configuration, read-only at runtime; no page or API edits it. Only an email Google reports as verified can match, and the match is made on **every request**, so removing an account takes effect once the new configuration is live. That account's API Tokens stay active, marked as created by a former Co-Host, until revoked or expired.
+`COHOST_ALLOWLIST` is a comma-separated list of emails in deployment configuration, read-only at runtime; no page or API edits it. Only an email Google reports as verified can match, and the match is made on **every request**, so removing an account takes effect once the new configuration is live. That account's API Tokens stay active, marked as created by a former Co-Host, until revoked or expired. Displays they paired and Invite Links they created also stay active, and they still know the House Code. To cut them off fully, revoke those tokens and displays, then rotate the House Code.
 
 ## API Token Limits
 
@@ -33,7 +33,7 @@ Three hard bans apply to every scope, including `admin`:
 | `write` | Cocktail and photo curation, ingredients, bottles and stock, Promotion Mode settings, Invite Links |
 | `admin` | Cocktail deletion, Review moderation and hidden Reviews, guest profile purge, House Code view and rotation, display pairing and revocation |
 
-The portable export (`GET /api/v1/admin/export`) accepts only a Co-Host browser.
+The portable export (`POST /api/v1/admin/export`) accepts only a Co-Host browser.
 
 ## House Code
 
@@ -57,8 +57,11 @@ Failed-guess limits are stored in PostgreSQL, so restarts do not reset them, and
 | API Token reads | 120 per minute, burst 30 |
 | API Token writes | 30 per minute, burst 10 |
 | Photo uploads, per token or Co-Host | 10 per minute |
+| Portable export, per Co-Host | 2 per 15 min |
+| Deck polls, per display | 10 per minute |
+| Pairing claim polls, per IP and per pairing browser | 30 per minute |
 
-The last four rows are in memory and reset on restart. At most three House Code checks run at once; further attempts get `503`.
+The last seven rows are in memory and reset on restart. At most three House Code checks run at once; further attempts get `503`.
 
 ### Google sign-in routes
 
@@ -81,10 +84,12 @@ Single Invite Links cannot be revoked.
 
 ### Full household lockdown
 
-1. Rotate the House Code (`/admin/access`).
-2. Revoke all displays (`/admin/displays`).
-3. Revoke all API Tokens (`/admin/tokens`).
-4. If a Co-Host device is lost or stolen, also change `COHOST_SESSION_GENERATION` to a value never used before and redeploy.
+Work in this order, so that whatever can create new access ends first.
+
+1. If a Co-Host device is lost or stolen, secure its Google account (sign the device out of Google, or remove the address from `COHOST_ALLOWLIST`). Then end every Google session with `signout-all-cohosts`, or by setting `COHOST_SESSION_GENERATION` to a value never used before and redeploying. Sign in again on a trusted device.
+2. Revoke all API Tokens (`/admin/tokens`).
+3. Revoke all displays (`/admin/displays`).
+4. Rotate the House Code (`/admin/access`).
 
 If no Co-Host can reach the UI, use the [emergency CLI and kill switches](operations.md#emergency-revocation-cli-and-kill-switches). After restoring a database, follow [the restore security step](operations.md#after-a-full-database-or-provider-snapshot-restore).
 

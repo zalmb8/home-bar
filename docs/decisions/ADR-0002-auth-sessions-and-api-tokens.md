@@ -15,7 +15,7 @@ Four kinds of caller (Google user, unlocked guest, paired display, script) need 
 - All signing and encryption keys MUST be HKDF-SHA256 subkeys of `APP_SIGNING_SECRET` (at least 32 bytes), one per purpose: OIDC transaction, Guest Pass, Invite Link, Rolling QR, House Code encryption, pairing handoff. An idempotency fingerprint subkey is derived the same way.
 
 **Credential storage**
-- Credentials that need individual revocation or audit (user, display and API Token sessions) MUST be random opaque tokens stored only as SHA-256.
+- Credentials that need individual revocation or audit (user, display and API Token sessions) MUST be random opaque tokens stored only as SHA-256, except a newly approved display token, which is also held AES-256-GCM encrypted until it is claimed or its pairing expires.
 - Guest Passes, Invite Links and Rolling QR Tokens are stateless HMAC-signed tokens and MUST be checked against the current access epoch read from the database on every use.
 
 **Google sign-in**
@@ -43,7 +43,7 @@ Four kinds of caller (Google user, unlocked guest, paired display, script) need 
 - Sessions and API Tokens record `COHOST_SESSION_GENERATION` / `API_TOKEN_GENERATION` at creation and MUST be rejected when the value differs. The CLI offers the same revocation without a restart.
 
 **Errors**
-- Missing, invalid, expired or revoked credentials are `401`; a valid credential without permission is `403`. An unreadable credential store MUST fail closed.
+- Missing, invalid, expired or revoked credentials are `401`; a valid credential without permission is `403`. An unreadable credential store MUST fail closed. The exception to this split is that a caller who still needs to unlock the bar or sign in gets `401` (`AUTH_REQUIRED`, `GOOGLE_AUTH_REQUIRED`).
 
 ## Consequences
 

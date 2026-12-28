@@ -12,14 +12,14 @@ Browsers, unattended displays and scripts share one API. Displays must stay fres
 **Conventions**
 - API routes MUST live under `/api/v1/` with `camelCase` JSON, ISO-8601 UTC timestamps, and `{ items, pagination }` lists (`limit` 1–100, default 50; `offset`). Out-of-range values MUST be rejected with `422`, never clamped.
 - Photo uploads use `multipart/form-data`.
-- Every route MUST be registered in the OpenAPI 3.1 document (`GET /api/v1/openapi.json`, API Token or Co-Host only; never live data). It covers, among others, `GET /api/v1/moderation/users` and the `413 PAYLOAD_TOO_LARGE` responses.
+- Every `/api/v1/` route MUST be registered in the OpenAPI 3.1 document (`GET /api/v1/openapi.json`, API Token or Co-Host only; never live data). It covers, among others, `GET /api/v1/moderation/users` and the `413 PAYLOAD_TOO_LARGE` responses.
 - Invite Link `ttlSeconds` MUST be `3600..604800`; outside it, `422 VALIDATION_ERROR` with a field entry carrying `code: "out_of_range"`, `min` and `max`.
 - Some mutating `POST` routes accept `Idempotency-Key` (`<= 128` printable ASCII, kept 24 hours); reuse with a different request is `409`. API Token creation does not.
 
 **Errors**
 - Every API error MUST be `{ "error": { "code", "message", "retryable", "requestId", "details" } }`. Clients branch on `code`. Messages MUST NOT carry secrets, emails or internals.
 - `retryable` is true only for `429` and `5xx`; honor `Retry-After`.
-- A display session MUST be validated before scope. `401 DISPLAY_SESSION_{INVALID,REVOKED,EXPIRED}` means wipe the cache and show pairing. `403 FORBIDDEN_SCOPE` from a healthy display MUST NOT wipe it.
+- A display session MUST be validated before scope. `401 DISPLAY_SESSION_{INVALID,REVOKED,EXPIRED}` or `403 PROMOTION_DISPLAY_REQUIRED` (no display cookie, but a sign-in or Guest Pass cookie) means wipe the cache and show pairing. `403 FORBIDDEN_SCOPE` from a healthy display MUST NOT wipe it.
 - The code list is in [`errors.ts`](../../src/lib/http/errors.ts).
 
 **Limits and write throttling**

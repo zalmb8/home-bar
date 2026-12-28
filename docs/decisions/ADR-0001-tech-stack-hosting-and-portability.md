@@ -18,11 +18,11 @@ One household, under 500 Cocktails and 50 concurrent guests, on a budget of `$0â
 - Data MUST stay portable in two open-format layers:
   1. **Application export** (Co-Host, `/admin/export`): a `.tar.gz` with `manifest.json`, structured JSON and media.
   2. **Raw backup** (`scripts/backup-raw.sh`): SQL for an allowlist of restorable tables plus media, usable when the app is down.
-- Neither layer MUST contain emails, House Code material, sessions, pairing codes, display credentials, API Token records or deployment secrets.
+- Both layers MUST NOT contain emails, House Code material, sessions, pairing codes, display credentials, API Token records or deployment secrets.
 
 ## Consequences
 
 - One language and one origin keep cookies and validation simple.
 - Cost is about `$5â€“$8.50` a month (Railway Hobby plus usage; media fits R2's free tier). Idle time is not free.
 - A single instance: in-memory quotas and concurrency limits are per process, so scaling horizontally needs a new decision.
-- Backups are private data: they hold reviewer names, avatars, reviews and photos.
+- Backups are private data: they hold reviewer names, Google account IDs, avatars, reviews and photos.
