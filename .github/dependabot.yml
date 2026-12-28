@@ -3,7 +3,7 @@
 # - `cooldown` holds a new release back for 7 days, so a bad or compromised one can be pulled first.
 #   It applies to version updates only; security updates are exempt and are not delayed.
 #   Use `default-days` only: Dependabot rejects `semver-*-days` for github-actions and Docker.
-# - Minor and patch updates share one PR per ecosystem.
+# - Minor and patch updates share one PR per ecosystem, except the npm `0.x` packages excluded below.
 #   Majors stay ungrouped, so a breaking upgrade gets its own review. While a major is available,
 #   Dependabot offers that dependency only the major.
 version: 2
@@ -25,14 +25,27 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    # Above the default of 5, so open major bumps do not starve other updates.
+    open-pull-requests-limit: 10
     # The Dockerfile builds sharp against Debian trixie's libvips (8.16.1), and newer sharp minors
     # require a newer libvips. These rules apply to version updates; security updates still arrive.
     ignore:
       - dependency-name: "sharp"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # node-addon-api 8.8 and later needs C++17, but sharp@0.33.5 compiles with an older standard,
+      # which breaks the source build in the Docker image. Security updates still arrive.
+      - dependency-name: "node-addon-api"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Node majors are upgraded on purpose, with the Dockerfile, CI, package.json and @types/node
+      # together, so the types never move to a non-LTS or different major on their own.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
+        # These 0.x packages can break on a minor bump, so each gets its own PR instead of
+        # blocking routine patches in this group.
+        exclude-patterns: ["drizzle-orm", "drizzle-kit", "esbuild", "uqr"]
 
   # Base images in the Dockerfile.
   - package-ecosystem: "docker"
@@ -41,6 +54,10 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    # Node LTS majors are upgraded on purpose, with the Dockerfile, CI and package.json together.
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
@@ -52,6 +69,11 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    # PostgreSQL 18 is supported through November 2030. A major upgrade is coordinated across
+    # Railway, the Dockerfile, CI and scripts/backup-raw.sh (#296).
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
