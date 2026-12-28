@@ -1,9 +1,9 @@
-// VER-001: the headers src/middleware.ts puts on every matched response.
+// VER-001: the headers src/proxy.ts puts on every matched response.
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { config, middleware } from "../../src/middleware";
+import { config, proxy } from "../../src/proxy";
 
 const HSTS = "max-age=31536000; includeSubDomains";
 const CSP =
@@ -12,14 +12,14 @@ const CSP =
   "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 function run(pathname = "/", headers: Record<string, string> = {}) {
-  return middleware(new NextRequest(`http://127.0.0.1${pathname}`, { headers }));
+  return proxy(new NextRequest(`http://127.0.0.1${pathname}`, { headers }));
 }
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("middleware headers", () => {
+describe("proxy headers", () => {
   it("keeps crawlers out and forbids MIME sniffing", () => {
     const { headers } = run();
     expect(headers.get("x-robots-tag")).toBe("noindex, nofollow");
@@ -80,7 +80,7 @@ describe("middleware headers", () => {
   });
 });
 
-describe("middleware matcher", () => {
+describe("proxy matcher", () => {
   const matches = (url: string) => unstable_doesMiddlewareMatch({ config, url });
 
   it.each(["/api/v1/cocktails/abc/photos", "/api/v1/cocktails/abc/photos/"])("leaves out %s", (url) => {

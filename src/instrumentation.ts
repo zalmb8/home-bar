@@ -98,7 +98,7 @@ type SignalListener = (signal: NodeJS.Signals) => void;
 
 /**
  * Next's server installs SIGTERM/SIGINT listeners before register() runs, and they call
- * process.exit(0) once the HTTP server has drained, without waiting for anything else. This takes
+ * process.exit(143 or 130) once the HTTP server has drained, without waiting for anything else. This takes
  * over both signals so that one sequence runs: Next's drain, shutdown hooks, closeDb(), exit.
  */
 function installShutdownHandlers(closeDb: () => Promise<void>): void {
@@ -115,14 +115,18 @@ function installShutdownHandlers(closeDb: () => Promise<void>): void {
   }
 }
 
+// What Next exits with after a clean drain. A literal map: this file also compiles for Edge.
+const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = { SIGTERM: 143, SIGINT: 130 };
+
 /** Runs the inherited listeners and resolves when they ask to exit, or after DRAIN_TIMEOUT_MS. */
 function drain(signal: NodeJS.Signals, inherited: SignalListener[], exit: typeof process.exit) {
   return new Promise<void>((resolve) => {
     if (inherited.length === 0) return resolve();
     const timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);
-    // Holds back the successful exit that ends Next's cleanup. Failure codes still exit at once.
+    // Holds back the exit that ends Next's cleanup: 0 or the signal's own code. Any other code is a
+    // failure and still exits at once.
     process.exit = ((code?: number) => {
-      if (code) exit(code);
+      if (code && code !== SIGNAL_EXIT_CODES[signal]) exit(code);
       clearTimeout(timer);
       resolve();
     }) as typeof process.exit;

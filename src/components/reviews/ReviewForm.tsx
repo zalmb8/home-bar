@@ -117,6 +117,7 @@ export function ReviewForm({
     const draft = readReviewDraft(draftKey);
     if (!draft) return;
     if (draft.rating === saved.rating && normalizeText(draft.comment) === saved.comment) return clearDraft(draftKey);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- stored drafts can only be read after hydration
     setRating(draft.rating);
     setComment(draft.comment);
     setRestored({ savedAt: readDraftMeta(draftKey).savedAt });
@@ -147,6 +148,7 @@ export function ReviewForm({
   }
 
   function fail(result: Failure) {
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full document load drops client state after sign-in changes
     if (lostAccess(result)) return location.assign("/gate");
     if (result.code === "GOOGLE_AUTH_REQUIRED") return onSignedOut();
     if (result.code === "NOT_FOUND") return setUnavailable(true);

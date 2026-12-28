@@ -1,4 +1,4 @@
-// #83: the headers on the photo upload path, which src/middleware.ts leaves out. Needs
+// #83: the headers on the photo upload path, which src/proxy.ts leaves out. Needs
 // `npm run build` first: only the real server merges next.config.ts headers with the route's.
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -112,13 +112,13 @@ describe("photo upload path headers on the built server", () => {
     if (method !== "POST") expect(values(response, "allow")).toEqual(["OPTIONS, POST"]);
   });
 
-  // A known gap: Next 15.5 sends its own redirects with neither `headers()` values nor middleware.
+  // A known gap: Next 16 sends its own redirects with neither `headers()` values nor the proxy.
   it("redirects the trailing-slash form with a 308", async () => {
     const response = await send("POST", `${PHOTOS}/`);
     expect([response.statusCode, response.headers.location]).toEqual([308, PHOTOS]);
   });
 
-  it("buffers at most 512 KiB of a body on a middleware path", async () => {
+  it("buffers at most 512 KiB of a body on a proxy path", async () => {
     const response = await send("POST", "/api/v1/ingredients", "x".repeat(700_000));
     expect(response.statusCode).toBe(401);
     await vi.waitFor(() => expect(output).toMatch(/Request body exceeded 512KB/));

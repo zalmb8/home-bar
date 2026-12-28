@@ -407,7 +407,9 @@ test.describe("T27 viewer and detail", () => {
       await arrive();
       for (const path of ["/?makeableOnly=false", `/cocktails/${ids.negroni}`, "/cocktails/not-a-uuid"]) {
         for (const headers of [{}, { RSC: "1" }] as Record<string, string>[]) {
-          const response = await context.request.get(path, { maxRedirects: 0, headers });
+          // Without `_rsc`, Next 16 answers a flight request with a redirect that only adds it.
+          const url = headers.RSC ? `${path}${path.includes("?") ? "&" : "?"}_rsc` : path;
+          const response = await context.request.get(url, { maxRedirects: 0, headers });
           const body = await response.text();
           // HTML is a real redirect; a flight payload is a 200 that carries the redirect.
           if (headers.RSC) {

@@ -294,6 +294,7 @@ function BottleRow({ bottle, ingredient, call, toast, apply }: CardProps & { bot
   const last = ingredient.bottleCount === 1;
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- stored drafts can only be read after hydration
     if (listDraftKeys().includes(draftKeys.bottle(bottle.id))) setEditing(true);
   }, [bottle.id]);
 
@@ -406,6 +407,7 @@ function IngredientCard(props: CardProps) {
 
   useEffect(() => {
     const keys = listDraftKeys();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- stored drafts can only be read after hydration
     if (keys.includes(draftKeys.ingredient(ingredient.id))) setEditing(true);
     if (keys.includes(draftKeys.newBottle(ingredient.id))) setAdding(true);
   }, [ingredient.id]);
@@ -692,9 +694,11 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
   const extra = resumed.filter((one) => !list.page.items.some((item) => item.id === one.id));
 
   // Read again whenever other cards are shown, since leaving a card leaves its draft behind.
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- stored drafts can only be read after hydration
   useEffect(() => setDrafts(storedInventoryDrafts()), [list.page.items, resumed]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- stored drafts can only be read after hydration
     if (listDraftKeys().includes(draftKeys.newIngredient)) setAdding(true);
   }, []);
 

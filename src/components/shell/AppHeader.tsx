@@ -64,6 +64,7 @@ export function AppHeader() {
       return setError(`Sign out failed. ${describeFailure(result)}`);
     }
     clearDrafts();
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full document load drops client state after sign-in changes
     location.assign("/gate");
   }
 
