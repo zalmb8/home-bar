@@ -363,8 +363,8 @@ export async function createPortableBackupExportStream(options: ExportStreamOpti
     pack.finalize();
   }
 
-  // Not Readable.toWeb: on Node 22 a cancel with chunks still buffered makes it enqueue on the closed
-  // stream, which is an uncaughtException.
+  // Not Readable.toWeb: seen on Node 22, a cancel with chunks still buffered makes it enqueue on the
+  // closed stream, which is an uncaughtException.
   const chunks: AsyncIterator<Uint8Array> = gzip[Symbol.asyncIterator]();
   const stream = new ReadableStream<Uint8Array>(
     {

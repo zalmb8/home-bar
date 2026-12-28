@@ -996,7 +996,7 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-// Needs `npm run build` first: only the real server runs Next's middleware and body handling.
+// Needs `npm run build` first: only the real server runs Next's proxy and body handling.
 describe("RES-1: photo upload on the built standalone server", () => {
   let origin: string;
   const serverPath = path.resolve(".next/standalone/server.js");
@@ -1127,7 +1127,7 @@ describe("RES-1: photo upload on the built standalone server", () => {
     expect(res.ms).toBeLessThan(5_000);
   });
 
-  it("keeps the middleware on every other path", async () => {
+  it("keeps the proxy on every other path", async () => {
     for (const url of ["/api/health", `/api/v1/cocktails/${uuidv7()}/photos/order`]) {
       const response = await fetch(`${origin}${url}`);
       expect(response.headers.get("x-content-type-options")).toBe("nosniff");

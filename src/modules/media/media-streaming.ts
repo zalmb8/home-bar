@@ -79,8 +79,8 @@ function logStorage(event: string, requestId: string, key: string, error?: unkno
 
 /**
  * Pipes the stored object to the client one chunk per pull, releasing it at once if the client goes
- * away. Not Readable.toWeb: on Node 22 a cancel with chunks still buffered makes it enqueue on the
- * closed stream, which is an uncaughtException.
+ * away. Not Readable.toWeb: seen on Node 22, a cancel with chunks still buffered makes it enqueue
+ * on the closed stream, which is an uncaughtException.
  */
 function streamBody(source: Readable, signal: AbortSignal): ReadableStream<Uint8Array> {
   const chunks: AsyncIterator<Uint8Array> = source[Symbol.asyncIterator]();
