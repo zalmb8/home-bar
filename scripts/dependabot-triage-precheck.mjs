@@ -1,4 +1,4 @@
-// Precheck for the daily Orca Bot Dependabot triage automation (README: Dependency Updates).
+// Precheck for the daily Orca Bot Dependabot triage automation (docs/operations.md: Dependency Updates).
 // Exit 0: at least one open Dependabot PR needs triage, so wake the bot. Exit 1: nothing to do.
 // Exit 2: the check itself failed, so the run is skipped rather than started with broken data.
 import { execFileSync } from "node:child_process";

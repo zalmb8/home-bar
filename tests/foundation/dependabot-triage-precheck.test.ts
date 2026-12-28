@@ -1,4 +1,4 @@
-// The precheck that decides whether the daily Dependabot triage bot wakes (README: Dependency Updates).
+// The precheck that decides whether the daily Dependabot triage bot wakes (docs/operations.md: Dependency Updates).
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
