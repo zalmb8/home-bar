@@ -1,0 +1,52 @@
+---
+paths:
+  - "src/modules/access/**"
+  - "src/app/auth/**"
+  - "src/app/enter/**"
+  - "src/app/(gate)/**"
+  - "src/app/(admin)/admin/access/**"
+  - "src/app/(admin)/admin/tokens/**"
+---
+
+# Access and security invariants
+
+Read `src/modules/access/auth-middleware.ts` first: it is the default-deny entry point.
+
+## Principals
+- A request with `Authorization: Bearer` (even an empty token) MUST be evaluated as an API Token only. It MUST NOT fall back to cookies.
+- An `api_token` query parameter or `hb_api_token` cookie MUST be rejected with `401`.
+- Every route MUST declare a `RoutePolicy`. A policy that admits `API_TOKEN` MUST set `requiredApiTokenScope`.
+- Co-Host status MUST be checked server-side on every request: the verified email against `COHOST_ALLOWLIST`. Never cache it in a cookie or session.
+- An unreadable credential store MUST fail closed (`503`), never count as "no credential".
+
+## Secrets and PII
+- Email addresses and raw OAuth tokens MUST NOT reach HTML, API payloads, cookies, logs or exports. An email-like name MUST NOT become a display name.
+- Raw session and API tokens MUST NOT be stored; store their SHA-256.
+- Log fixed reason codes and error codes only (`logDbWarning`), never driver or provider messages.
+
+## API Token hard bans
+API Tokens MUST NOT, whatever their scope:
+1. Manage API tokens (`openapi-tokens.ts`).
+2. Use Promotion Mode or mint Rolling QR Tokens (`src/modules/promotion/openapi-promotion.ts`).
+3. Author reviews (`src/modules/reviews/openapi-reviews.ts`).
+
+Express a ban with `hardBanReason` in the route policy. Keep the existing ones (also admin export and browser-only auth, pairing and entry routes).
+
+## House Code
+- MUST canonicalize with `canonicalizeHouseCode` (`crypto.ts`): trim, NFC, uppercase, NFC again; lone surrogates rejected.
+- A new custom code MUST be 12 to 64 code points (`HOUSE_CODE_LENGTH`, `house-code.ts`). Unlocking still accepts older, shorter codes.
+- The public unlock path MUST verify against the `scrypt` hash with a constant-time compare, inside the concurrency cap, and MUST NOT decrypt the stored ciphertext.
+- Guest Pass epoch MUST be read on every request so rotation takes effect at once.
+
+## Requests
+- Cookie-authenticated mutations MUST pass the `Origin` (or `Referer`) check against `APP_ORIGIN`.
+- Responses MUST carry `X-Robots-Tag: noindex, nofollow`. `src/middleware.ts` sets it, but skips the photo upload path.
+- Authentication and rate limits MUST run before any side effect or outbound call.
+- Brute-force buckets (House Code, token `401`s, pairing, entry links) MUST be database-backed and fail closed (`rate-limit.ts`, `access-service.ts`).
+- `/auth/google/{start,callback}` MUST call `refuseOidcRequest` first. That quota is in-process, not in the database.
+- `returnTo` MUST go through `sanitizeReturnTo` (`oidc.ts`).
+
+## Verify
+- `npm test`
+- `docker compose up -d --wait postgres_test && npm run build`
+- `TEST_DATABASE_URL="postgresql://homebar:homebar@127.0.0.1:5433/homebar_test" DATABASE_URL="postgresql://homebar:homebar@127.0.0.1:5433/homebar_test" npm run test:integration -- tests/access`
