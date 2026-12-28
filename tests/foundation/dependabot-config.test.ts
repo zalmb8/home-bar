@@ -75,16 +75,39 @@ describe("Dependabot intake guardrails", () => {
         {
           "package-ecosystem": "npm",
           ...guardrails,
-          // Newer sharp minors need a newer libvips than the Docker base image ships.
+          "open-pull-requests-limit": 10,
           ignore: [
+            // Newer sharp minors need a newer libvips than the Docker base image ships.
             {
               "dependency-name": "sharp",
               "update-types": ["version-update:semver-major", "version-update:semver-minor"],
             },
+            // Newer node-addon-api does not compile with sharp's C++ standard.
+            {
+              "dependency-name": "node-addon-api",
+              "update-types": ["version-update:semver-major", "version-update:semver-minor"],
+            },
+            { "dependency-name": "@types/node", "update-types": ["version-update:semver-major"] },
+          ],
+          groups: {
+            "minor-and-patch": {
+              ...guardrails.groups["minor-and-patch"],
+              "exclude-patterns": ["drizzle-orm", "drizzle-kit", "esbuild", "uqr"],
+            },
+          },
+        },
+        {
+          "package-ecosystem": "docker",
+          ...guardrails,
+          ignore: [{ "dependency-name": "node", "update-types": ["version-update:semver-major"] }],
+        },
+        {
+          "package-ecosystem": "docker-compose",
+          ...guardrails,
+          ignore: [
+            { "dependency-name": "postgres", "update-types": ["version-update:semver-major"] },
           ],
         },
-        { "package-ecosystem": "docker", ...guardrails },
-        { "package-ecosystem": "docker-compose", ...guardrails },
       ],
     });
   });
