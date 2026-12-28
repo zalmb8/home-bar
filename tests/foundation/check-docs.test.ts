@@ -61,8 +61,20 @@ describe("checkDocs", () => {
       ]);
     });
 
-    it.each(["../outside.md", "docs/Guide.md"])("rejects %s", (target) => {
-      expect(errorsFor({ "README.md": `[x](${target})\n` })).toHaveLength(1);
+    it("rejects a link that escapes the repository", () => {
+      expect(errorsFor({ "README.md": "[x](../outside.md)\n" })).toEqual([
+        "README.md:1: link escapes the repository: ../outside.md",
+      ]);
+    });
+
+    it("rejects a path spelled with the wrong case", () => {
+      expect(errorsFor({ "README.md": "[x](docs/Guide.md)\n" })).toHaveLength(1);
+    });
+
+    it("keeps literal angle brackets in a slug but drops HTML tags and comments", () => {
+      const headings = '# Map<K, V> cache\n# <a href="x">Link</a><br/> <!-- note -->end\n';
+      const links = "[x](h.md#mapk-v-cache) [y](h.md#link-end)\n";
+      expect(errorsFor({ "docs/h.md": headings, "docs/links.md": links })).toEqual([]);
     });
 
     it("slugs headings the way GitHub does", () => {
@@ -95,6 +107,15 @@ describe("checkDocs", () => {
     });
   });
 
+  it("fails in a directory that is not the repository root", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "check-docs-"));
+    roots.push(root);
+    expect(checkDocs(root)).toEqual({
+      ok: false,
+      errors: ["AGENTS.md:1: not found; run from the repository root"],
+    });
+  });
+
   describe("rule frontmatter", () => {
     const ruleErrors = (content: string, files: Record<string, string> = {}) =>
       errorsFor({ ...files, ".claude/rules/app.md": content });
@@ -113,6 +134,26 @@ describe("checkDocs", () => {
       ["a directory without /**", rule("src"), "glob matches no file: src"],
     ])("rejects %s", (_name, content, message) => {
       expect(ruleErrors(content)).toEqual([expect.stringContaining(message)]);
+    });
+
+    it("validates rules in subdirectories", () => {
+      expect(errorsFor({ ".claude/rules/web/ui.md": rule("src/gone/**") })).toEqual([
+        ".claude/rules/web/ui.md:3: glob matches no file: src/gone/**",
+      ]);
+    });
+
+    it.each(["src/index.{ts,js}", "src/[id].ts", "src/**}"])("requires quotes around %s in an inline list", (glob) => {
+      expect(ruleErrors(`---\npaths: [${glob}]\n---\n`)).toEqual([
+        ".claude/rules/app.md:2: quote the glob in a [...] list",
+      ]);
+    });
+
+    it("accepts a quoted brace glob in an inline list", () => {
+      expect(ruleErrors('---\npaths: ["src/index.{ts,js}", src/*.ts]\n---\n')).toEqual([]);
+    });
+
+    it("does not let a glob match only local media", () => {
+      expect(ruleErrors(rule(".local-media/**"), { ".local-media/a.jpg": "" })).toHaveLength(1);
     });
 
     it("matches route-group directories literally", () => {

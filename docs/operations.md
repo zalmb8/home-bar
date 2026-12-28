@@ -3,7 +3,7 @@
 Running, deploying, revoking, backing up and soak-testing Home Bar. Local setup and tests are in the [README](../README.md); access rules are in [security.md](security.md).
 
 ## Continuous Integration
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on every pull request, every push to `main` and on manual dispatch. It runs the `static` (typecheck and lint), `unit`, `integration`, `e2e`, `e2e:soak` and `docker` (production image build and container checks) suites in parallel jobs, and publishes each run's per-suite timing table in the GitHub Actions job summary.
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on every pull request, every push to `main` and on manual dispatch. It runs the `static` (typecheck, lint and docs:check), `unit`, `integration`, `e2e`, `e2e:soak` and `docker` (production image build and container checks) suites in parallel jobs, and publishes each run's per-suite timing table in the GitHub Actions job summary.
 
 ## Dependency Updates (Dependabot + Auto-Merge + Triage)
 Dependency updates are handled in three layers:

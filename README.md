@@ -123,6 +123,7 @@ docker compose --profile container up --build
 ```bash
 npm run typecheck
 npm run lint
+npm run docs:check
 npm run build
 ```
 

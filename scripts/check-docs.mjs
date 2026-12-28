@@ -11,7 +11,7 @@ const ADR_DIR = "docs/decisions";
 const ADR_INDEX = `${ADR_DIR}/README.md`;
 const PLANS_DIR = "docs/plans";
 // Untracked output and dependencies: a rule glob that only matches these is dead.
-const SKIPPED_DIRS = new Set([".git", "node_modules", ".next", "dist", "coverage", "playwright-report", "test-results"]);
+const SKIPPED_DIRS = new Set([".git", "node_modules", ".local-media", ".next", "dist", "coverage", "playwright-report", "test-results"]);
 
 /**
  * Every file under `dir`, as `/`-separated paths relative to `rootDir`.
@@ -126,7 +126,7 @@ function anchorsOf(text) {
     const plain = heading
       .replace(/(`+)(.+?)\1/g, (_, __, content) => `\0${code.push(content) - 1}\0`)
       .replace(/!?\[([^\]]*)\](?:\([^)]*(?:\([^)]*\)[^)]*)*\)|\[[^\]]*\])/g, "$1")
-      .replace(/<[^>]*>/g, "")
+      .replace(/<!--.*?-->|<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g, "")
       .replace(/(?<![\p{L}\p{N}])(_{1,2})(?=\S)(.+?)(?<=\S)\1(?![\p{L}\p{N}])/gu, "$2")
       // NUL cannot occur in a heading, so it safely marks where a code span was.
       .replace(/\0(\d+)\0/g, (_, index) => code[Number(index)] ?? "");
@@ -269,7 +269,11 @@ function parseRule(text) {
         const flow = /^\[(.*)\](?:\s+#.*)?$/.exec(rest);
         if (rest === "") inList = true;
         else if (flow) {
-          for (const part of flow[1]?.match(/(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^,])+/g) ?? []) addGlob(line, part);
+          for (const part of flow[1]?.match(/(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^,])+/g) ?? []) {
+            // Unquoted braces and brackets are YAML flow syntax, not part of the string.
+            if (/^\s*[^"'\s].*[{}[\]]/.test(part)) problem(line, "quote the glob in a [...] list");
+            else addGlob(line, part);
+          }
         } else problem(line, "`paths` must be a list");
       }
     } else problem(line, `invalid frontmatter line: ${content.trim()}`);
@@ -294,9 +298,8 @@ export function checkDocs(rootDir) {
   const read = (/** @type {string} */ file) => readFileSync(path.join(root, file), "utf8");
 
   const files = listFiles(root);
-  const rules = files.filter(
-    (file) => path.posix.dirname(file) === RULES_DIR && file.endsWith(".md"),
-  );
+  if (!files.includes("AGENTS.md")) report("AGENTS.md", 1, "not found; run from the repository root");
+  const rules = files.filter((file) => file.startsWith(`${RULES_DIR}/`) && file.endsWith(".md"));
   const docs = [
     ...ROOT_DOCS.filter((file) => files.includes(file)),
     ...rules,
