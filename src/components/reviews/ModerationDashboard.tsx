@@ -16,6 +16,7 @@ import {
   Pager,
   useHydrated,
 } from "@/components/access/ui";
+import { countPhrase } from "@/components/access/format";
 import { describe, request, type Failure, type Result } from "@/components/catalog/admin/api";
 import { clearDrafts } from "@/components/shell/AppHeader";
 import type {
@@ -230,26 +231,26 @@ function ReviewCard({
       )}
       <div className={cardActions}>
         <button type="button" className={cardButton} disabled={disabled} onClick={onHide}>
-          {hidden ? "Edit hide reason" : "Soft-Hide"}
+          {hidden ? "Edit hide reason" : "Hide"}
         </button>
         {hidden && (
           <button type="button" className={cardButton} disabled={disabled} onClick={onUnhide}>
-            Un-Hide
+            Show again
           </button>
         )}
         <button type="button" className={`${buttonDanger} px-3`} disabled={disabled} onClick={onDelete}>
-          Hard-Delete
+          Delete
         </button>
       </div>
       <div className={`${cardActions} border-t border-neutral-800 pt-3`}>
         <button type="button" className={cardButton} disabled={disabled} onClick={onFilterCocktail}>
-          This Cocktail only
+          This cocktail only
         </button>
         <button type="button" className={cardButton} disabled={disabled} onClick={onFilterAuthor}>
           This author only
         </button>
         <button type="button" className={`${buttonDanger} px-3`} disabled={disabled} onClick={onRemoveGuest}>
-          Remove Guest Data...
+          Remove guest data…
         </button>
       </div>
     </li>
@@ -277,12 +278,11 @@ function HideCard({
       <p className="font-medium wrap-anywhere">
         <bdi>{hide.authorDisplayName}</bdi>
       </p>
-      <p className="font-mono text-xs break-all text-neutral-400">User ID: {hide.authorUserId}</p>
       <p>
         <span
           className={`${pill} ${hide.hasActiveReview ? "border-neutral-600 text-neutral-300" : "border-amber-500 text-amber-300"}`}
         >
-          {hide.hasActiveReview ? "Active Hidden Review" : "Author Self-Deleted — Retained Hide"}
+          {hide.hasActiveReview ? "Active hidden review" : "Guest deleted review — still hidden"}
         </span>
       </p>
       <div className="space-y-1 text-sm">
@@ -293,16 +293,16 @@ function HideCard({
       </div>
       <div className={cardActions}>
         <button type="button" className={cardButton} disabled={disabled} onClick={onClear}>
-          Clear Retained Hide
+          Clear hide
         </button>
         <button type="button" className={cardButton} disabled={disabled} onClick={onFilterCocktail}>
-          This Cocktail only
+          This cocktail only
         </button>
         <button type="button" className={cardButton} disabled={disabled} onClick={onFilterAuthor}>
           This author only
         </button>
         <button type="button" className={`${buttonDanger} px-3`} disabled={disabled} onClick={onRemoveGuest}>
-          Remove Guest Data...
+          Remove guest data…
         </button>
       </div>
     </li>
@@ -334,14 +334,14 @@ function GuestCard({
         </div>
       </div>
       <p className="font-mono text-xs break-all text-neutral-400">User ID: {guest.userId}</p>
-      <p className="text-sm">
-        Reviews: {guest.reviewCount} · Retained hides: {guest.hideCount}
-      </p>
+      {(guest.reviewCount > 0 || guest.hideCount > 0) && (
+        <p className="text-sm">{countPhrase([guest.reviewCount, "review"], [guest.hideCount, "hidden review"])}</p>
+      )}
       <p>
         <span
           className={`${pill} ${ready ? "border-amber-500 text-amber-300" : "border-neutral-600 text-neutral-300"}`}
         >
-          {ready ? "Ready to purge" : "Has Reviews or hides"}
+          {ready ? "Ready to purge" : "Has reviews or hidden reviews"}
         </span>
       </p>
       <div className="flex">
@@ -396,9 +396,9 @@ function HideDialog({
   }
 
   return (
-    <Modal title={rehide ? "Update hide reason" : "Soft-Hide Review"} onDismiss={onClose} dismissable={!busy}>
+    <Modal title={rehide ? "Update hide reason" : "Hide review"} onDismiss={onClose} dismissable={!busy}>
       <p className="text-sm">
-        Soft-hiding excludes this Review from guests, Aggregate Ratings, and Promotion Mode. The hide stays active even
+        Hiding excludes this Review from guests, Aggregate Ratings, and Promotion Mode. The hide stays active even
         if the author edits or self-deletes and resubmits.
       </p>
       <p className="text-sm text-neutral-400 wrap-anywhere">
@@ -431,7 +431,7 @@ function HideDialog({
           Cancel
         </button>
         <button type="button" className={buttonPrimary} disabled={busy || tooLong} onClick={save}>
-          {rehide ? "Save reason" : "Hide Review"}
+          {rehide ? "Save reason" : "Hide review"}
         </button>
       </div>
     </Modal>
@@ -490,6 +490,11 @@ interface Conflict {
   isActiveCoHost?: boolean;
   remainingReviews?: number;
   retainedHides?: number;
+}
+
+function removedSummary({ deletedReviews, deletedHides }: Removal): string {
+  const deleted = countPhrase([deletedReviews, "review"], [deletedHides, "hidden review"]);
+  return deleted ? `Step 1 done: deleted ${deleted}.` : "Step 1 done: there was nothing to delete.";
 }
 
 /**
@@ -558,15 +563,15 @@ function GuestRemovalDialog({
     </button>
   );
   const actions = "flex flex-wrap justify-end gap-2";
-  const counts = conflict && (
-    <p>
-      Remaining reviews: {conflict.remainingReviews ?? 0}. Retained hides: {conflict.retainedHides ?? 0}.
-    </p>
+  const remaining = countPhrase(
+    [conflict?.remainingReviews ?? 0, "review"],
+    [conflict?.retainedHides ?? 0, "hidden review"],
   );
+  const counts = remaining && <p>Remaining: {remaining}.</p>;
   const warning = "space-y-1 rounded-lg border border-amber-500 bg-amber-950/40 p-3 text-sm";
 
   return (
-    <Modal title="Remove Guest Reviews & Profile" onDismiss={onClose} dismissable={!busy}>
+    <Modal title="Remove guest reviews and profile" onDismiss={onClose} dismissable={!busy}>
       <p className="font-medium wrap-anywhere">
         <bdi>{guest.name}</bdi>
       </p>
@@ -580,13 +585,13 @@ function GuestRemovalDialog({
             </div>
           )}
           <p className="text-sm">
-            Step 1: permanently delete every Review and retained hide of this person, across all Cocktails. This cannot
-            be undone.
+            Step 1: permanently delete every Review by this person, including hidden ones, across all Cocktails. This
+            cannot be undone.
           </p>
           <ActionError message={error} />
           <div className={actions}>
             {close("Cancel")}
-            {danger("Delete Reviews & hides", removeReviews)}
+            {danger("Delete all reviews", removeReviews)}
           </div>
         </>
       ) : (
@@ -594,14 +599,14 @@ function GuestRemovalDialog({
           {(removal || !conflict) && (
             <p role="status" className="text-sm text-emerald-300">
               {removal
-                ? `Step 1 done: deleted ${removal.deletedReviews} review(s) and ${removal.deletedHides} retained hide(s).`
-                : "This guest has no Reviews or retained hides left."}
+                ? removedSummary(removal)
+                : "This guest has no reviews or hidden reviews left."}
             </p>
           )}
           {removal && !removal.profilePurgeEligible ? (
             <>
               <p className="text-sm">
-                All Reviews and retained hides removed. Active Household Co-Host profiles cannot be purged.
+                All reviews and hidden reviews removed. Active Household Co-Host profiles cannot be purged.
               </p>
               <div className={actions}>{close("Close")}</div>
             </>
@@ -615,7 +620,7 @@ function GuestRemovalDialog({
             </>
           ) : (
             <section aria-label="Step 2" className="space-y-3 rounded-lg border border-red-500 p-3">
-              <h3 className="font-semibold">Step 2: Permanently Purge Guest Profile &amp; Avatar</h3>
+              <h3 className="font-semibold">Step 2: Permanently purge guest profile and avatar</h3>
               <p className="text-sm">
                 Removes the guest&apos;s profile, active sessions and stored avatar copy, which also excludes them from
                 future exports. This cannot be undone.
@@ -633,8 +638,8 @@ function GuestRemovalDialog({
               <ActionError message={error} />
               <div className={actions}>
                 {close("Keep profile")}
-                {!conflict && danger("Purge Guest Profile", purgeProfile)}
-                {conflict && !conflict.isActiveCoHost && danger("Re-run Step 1", removeReviews)}
+                {!conflict && danger("Purge guest profile", purgeProfile)}
+                {conflict && !conflict.isActiveCoHost && danger("Re-run step 1", removeReviews)}
               </div>
             </section>
           )}
@@ -729,12 +734,12 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
   const disabled = !hydrated || busy;
   const removeGuest = (guest: Named) => setDialog({ kind: "guest", guest });
   const tabs = [
-    ["queue", "Reviews Queue"],
-    ["hides", "Retained Hides"],
-    ["guests", "Guest Profiles"],
+    ["queue", "Reviews queue"],
+    ["hides", "Hidden reviews"],
+    ["guests", "Guest profiles"],
   ] as const;
   const tabLabel = tabs.find(([value]) => value === tab)![1];
-  const emptyText = { queue: "No Reviews match.", hides: "No retained hides match.", guests: "No guest profiles." }[tab];
+  const emptyText = { queue: "No Reviews match.", hides: "No hidden reviews match.", guests: "No guest profiles." }[tab];
 
   return (
     <div className="space-y-3">
@@ -797,7 +802,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
                 <span aria-hidden="true" className="text-lg text-amber-300">
                   {hides.orphanedOnly ? "☑" : "☐"}
                 </span>
-                Orphaned tombstones only
+                Only reviews the guest deleted
               </button>
               <Select
                 label="Sort"
@@ -839,7 +844,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
             ))}
           </ul>
         ) : tab === "hides" ? (
-          <ul aria-label="Retained hides" className="space-y-3">
+          <ul aria-label="Hidden reviews" className="space-y-3">
             {retained.page?.items.map((hide) => (
               <HideCard
                 key={hide.id}
@@ -893,7 +898,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
       )}
       {dialog?.kind === "delete" && (
         <RemovalDialog
-          title="Hard-Delete Review?"
+          title="Delete review?"
           confirmLabel="Delete permanently"
           path={`/api/v1/reviews/${dialog.review.id}`}
           call={call}
@@ -901,7 +906,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
           onDone={done("Review permanently deleted.")}
         >
           <p className="text-sm">
-            Permanently deletes this Review AND clears any retained hide so this guest can submit a fresh, visible
+            Permanently deletes this Review AND clears any hide on it, so this guest can submit a fresh, visible
             Review later.
           </p>
           <p className="text-sm text-neutral-400 wrap-anywhere">
@@ -911,15 +916,15 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
       )}
       {dialog?.kind === "clear" && (
         <RemovalDialog
-          title="Clear Retained Hide?"
+          title="Clear hide?"
           confirmLabel="Clear hide"
           path={`/api/v1/moderation/hides/${dialog.hide.id}`}
           call={call}
           onClose={() => setDialog(null)}
-          onDone={done("Retained hide cleared.")}
+          onDone={done("Hide cleared.")}
         >
           <p className="text-sm">
-            Removes the retained hide for this guest on this Cocktail so they can submit a visible Review (or restores
+            Removes the hide for this guest on this Cocktail so they can submit a visible Review (or restores
             their active hidden Review to visible).
           </p>
           <p className="text-sm text-neutral-400 wrap-anywhere">

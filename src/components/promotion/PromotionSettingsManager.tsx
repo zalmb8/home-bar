@@ -42,7 +42,7 @@ const OVERRIDES: [Override, string][] = [
 ];
 const REASONS: Record<IneligiblePinnedCocktail["reasons"][number], string> = {
   NOT_MAKEABLE: "Missing required ingredients",
-  NO_HERO_PHOTO: "No Hero Photo",
+  NO_HERO_PHOTO: "No cover photo",
 };
 
 interface Saved {
@@ -279,7 +279,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                 // With a draft on screen this is a reload: form locked, banners cleared, preview refetched.
                 onClick={() => void (saved ? reload() : readSettings())}
               >
-                Try Again
+                Try again
               </button>
             </div>
           )}
@@ -378,7 +378,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
 
               {conflictAt !== null && (
                 <div role="alert" className={`${panel} border-amber-500 bg-amber-950`}>
-                  <p className="font-semibold">Settings changed elsewhere (409 CONFLICT)</p>
+                  <p className="font-semibold">Another host just changed these settings</p>
                   <p className="text-sm">
                     Someone saved newer settings
                     {conflictAt && (
@@ -391,7 +391,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                   </p>
                   <div className="grid gap-2 sm:flex sm:flex-wrap">
                     <button type="button" className={buttonSecondary} disabled={busy !== null} onClick={() => void reload()}>
-                      Reload Latest Settings
+                      Reload latest settings
                     </button>
                     <button
                       type="button"
@@ -399,7 +399,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                       disabled={busy !== null || invalid}
                       onClick={() => void save(true)}
                     >
-                      Overwrite with My Changes
+                      Overwrite with my changes
                     </button>
                   </div>
                 </div>
@@ -413,14 +413,14 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                     </p>
                   ))}
                   <button type="button" className={buttonSecondary} disabled={busy !== null || invalid} onClick={() => void save()}>
-                    Try Again
+                    Try again
                   </button>
                 </div>
               )}
               <div>
                 <div className="flex flex-wrap items-center gap-3">
                   <button type="submit" className={buttonPrimary} disabled={!hydrated || busy !== null || invalid}>
-                    {busy === "save" ? "Saving…" : "Save Promotion Settings"}
+                    {busy === "save" ? "Saving…" : "Save promotion settings"}
                   </button>
                   {dirty && <span className="text-sm text-amber-300">Unsaved changes</span>}
                   {dirty && !restored && discardDraft}
@@ -572,7 +572,7 @@ function PinnedOrder({
   return (
     <section aria-labelledby="pinned-heading" className={cardClass}>
       <h2 id="pinned-heading" ref={heading} tabIndex={-1} className="text-lg font-semibold">
-        Pinned Rotation Order
+        Pinned rotation order
       </h2>
       <p className="text-sm text-neutral-400">
         {draft.pinned.length ? "Pinned cocktails lead every rotation. Drag them or use the buttons." : "No pinned cocktails."}
@@ -695,7 +695,7 @@ function Overrides({
   return (
     <section aria-labelledby="overrides-heading" className={cardClass}>
       <h2 id="overrides-heading" ref={heading} tabIndex={-1} className="text-lg font-semibold">
-        Cocktail Overrides
+        Cocktail overrides
       </h2>
       {catalogError && (
         <div role="alert" className="space-y-2">
@@ -769,9 +769,9 @@ function Overrides({
                       </p>
                       <p className="flex flex-wrap gap-2">
                         <span className={item.isMakeable ? `${pill} border-emerald-500 text-emerald-300` : amberPill}>
-                          {item.isMakeable ? "Makeable" : "Missing Ingredients"}
+                          {item.isMakeable ? "Makeable" : "Missing ingredients"}
                         </span>
-                        {item.photoCount === 0 && <span className={amberPill}>No Hero Photo</span>}
+                        {item.photoCount === 0 && <span className={amberPill}>No cover photo</span>}
                       </p>
                     </div>
                   </div>

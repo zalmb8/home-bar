@@ -363,13 +363,13 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
   await assertLayout(page);
 
   // Soft-hide with a reason.
-  await spam.getByRole("button", { name: "Soft-Hide" }).click();
+  await spam.getByRole("button", { name: "Hide", exact: true }).click();
   await dialog.getByLabel(/^Reason/).fill("x".repeat(251));
   await expect(dialog.getByText("251 / 250")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Hide Review" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Hide review" })).toBeDisabled();
   await dialog.getByLabel(/^Reason/).fill(`Spam ${LONG_WORD}`);
   await assertLayout(page);
-  await dialog.getByRole("button", { name: "Hide Review" }).click();
+  await dialog.getByRole("button", { name: "Hide review" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(spam).toContainText("Hidden by Co-Host");
   await expect(spam).toContainText(`Reason: Spam ${LONG_WORD}`);
@@ -387,14 +387,14 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
   expect(bodies).toEqual(["{}", '{"reason":null}']);
 
   // Un-hide, then hide again.
-  await spam.getByRole("button", { name: "Un-Hide" }).click();
-  await expect(spam.getByRole("button", { name: "Soft-Hide" })).toBeVisible();
-  await spam.getByRole("button", { name: "Soft-Hide" }).click();
-  await dialog.getByRole("button", { name: "Hide Review" }).click();
+  await spam.getByRole("button", { name: "Show again" }).click();
+  await expect(spam.getByRole("button", { name: "Hide", exact: true })).toBeVisible();
+  await spam.getByRole("button", { name: "Hide", exact: true }).click();
+  await dialog.getByRole("button", { name: "Hide review" }).click();
   await expect(spam).toContainText("Hidden by Co-Host");
 
   // Filters pivot from a card and clear again.
-  await spam.getByRole("button", { name: "This Cocktail only" }).click();
+  await spam.getByRole("button", { name: "This cocktail only" }).click();
   await expect(reviews).toHaveCount(2);
   await assertLayout(page);
   await page.getByRole("button", { name: /Cocktail: Negroni/ }).click();
@@ -417,39 +417,41 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
     "INSERT INTO review_hides (id, cocktail_id, author_user_id, hidden_by_actor_type) VALUES ($1, $2, $3, 'cohost')",
     [uuidv7(), negroni, hostId],
   );
-  await page.getByRole("tab", { name: "Retained Hides" }).click();
+  await page.getByRole("tab", { name: "Hidden reviews" }).click();
   await expect(hides).toHaveCount(2);
-  await expect(hides.filter({ hasText: "Active Hidden Review" })).toHaveCount(1);
+  await expect(hides.filter({ hasText: "Active hidden review" })).toHaveCount(1);
   await assertNoLeaks(page);
-  await page.getByRole("checkbox", { name: "Orphaned tombstones only" }).check();
+  await expect(hides.first()).not.toContainText("User ID");
+  await expect(hides.filter({ hasText: "Jordan Guest" })).not.toContainText(guestId);
+  await page.getByRole("checkbox", { name: "Only reviews the guest deleted" }).check();
   await expect(hides).toHaveCount(1);
-  await expect(hides).toContainText("Author Self-Deleted — Retained Hide");
+  await expect(hides).toContainText("Guest deleted review — still hidden");
   await expect(hides).toContainText("Jordan Guest");
   await assertLayout(page);
-  await hides.getByRole("button", { name: "Clear Retained Hide" }).click();
+  await hides.getByRole("button", { name: "Clear hide", exact: true }).click();
   await assertLayout(page);
   await dialog.getByRole("button", { name: "Clear hide" }).click();
-  await expect(page.getByText("No retained hides match.")).toBeVisible();
+  await expect(page.getByText("No hidden reviews match.")).toBeVisible();
   expect(await count("review_hides", guestId)).toBe(0);
 
   // Confirmed hard-delete.
-  await page.getByRole("tab", { name: "Reviews Queue" }).click();
+  await page.getByRole("tab", { name: "Reviews queue" }).click();
   await expect(reviews).toHaveCount(2);
   await seedReview(negroni, guestId, 6, "Delete me");
-  await page.getByRole("tab", { name: "Reviews Queue" }).click();
-  await reviews.filter({ hasText: "Delete me" }).getByRole("button", { name: "Hard-Delete" }).click();
+  await page.getByRole("tab", { name: "Reviews queue" }).click();
+  await reviews.filter({ hasText: "Delete me" }).getByRole("button", { name: "Delete", exact: true }).click();
   await assertLayout(page);
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(reviews).toHaveCount(3);
-  await reviews.filter({ hasText: "Delete me" }).getByRole("button", { name: "Hard-Delete" }).click();
+  await reviews.filter({ hasText: "Delete me" }).getByRole("button", { name: "Delete", exact: true }).click();
   await dialog.getByRole("button", { name: "Delete permanently" }).click();
   await expect(reviews).toHaveCount(2);
 
   // A Co-Host: Step 1 only.
   const purges: string[] = [];
   page.on("request", (request) => request.url().includes("/api/v1/users/") && purges.push(request.url()));
-  await reviews.filter({ hasText: "Host review" }).getByRole("button", { name: "Remove Guest Data..." }).click();
-  await dialog.getByRole("button", { name: "Delete Reviews & hides" }).click();
+  await reviews.filter({ hasText: "Host review" }).getByRole("button", { name: "Remove guest data…" }).click();
+  await dialog.getByRole("button", { name: "Delete all reviews" }).click();
   await expect(dialog).toContainText("Active Household Co-Host profiles cannot be purged.");
   await assertLayout(page);
   await dialog.getByRole("button", { name: "Close" }).click();
@@ -457,16 +459,16 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
   await expect(reviews).toHaveCount(1);
 
   // A guest: Step 1, a conflicting new Review, Step 1 again, then Step 2.
-  await reviews.getByRole("button", { name: "Remove Guest Data..." }).click();
+  await reviews.getByRole("button", { name: "Remove guest data…" }).click();
   await assertLayout(page);
-  await dialog.getByRole("button", { name: "Delete Reviews & hides" }).click();
-  await expect(dialog).toContainText("deleted 1 review(s)");
+  await dialog.getByRole("button", { name: "Delete all reviews" }).click();
+  await expect(dialog).toContainText("Step 1 done: deleted 1 review.");
   await seedReview(negroni, guestId, 6, "Came back");
-  await dialog.getByRole("button", { name: "Purge Guest Profile" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("Remaining reviews: 1. Retained hides: 0.");
+  await dialog.getByRole("button", { name: "Purge guest profile", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Remaining: 1 review.");
   await assertLayout(page);
-  await dialog.getByRole("button", { name: "Re-run Step 1" }).click();
-  await dialog.getByRole("button", { name: "Purge Guest Profile" }).click();
+  await dialog.getByRole("button", { name: "Re-run step 1" }).click();
+  await dialog.getByRole("button", { name: "Purge guest profile", exact: true }).click();
   await expect(dialog).toContainText("Guest profile purged.");
   await assertLayout(page);
   await dialog.getByRole("button", { name: "Close" }).click();
@@ -479,7 +481,7 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
 
   // A session that ends mid-moderation leaves for the gate.
   await query("DELETE FROM user_sessions");
-  await page.getByRole("tab", { name: "Retained Hides" }).click();
+  await page.getByRole("tab", { name: "Hidden reviews" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/gate`);
   await guestContext.close();
 });
@@ -496,38 +498,38 @@ test("T24 Co-Host resumes a skipped profile purge from Guest Profiles (#101)", a
   await page.goto("/admin/moderation");
   const reviews = page.getByTestId("moderation-review");
   const dialog = page.getByRole("dialog");
-  await reviews.filter({ hasText: "Remove me" }).getByRole("button", { name: "Remove Guest Data..." }).click();
-  await dialog.getByRole("button", { name: "Delete Reviews & hides" }).click();
+  await reviews.filter({ hasText: "Remove me" }).getByRole("button", { name: "Remove guest data…" }).click();
+  await dialog.getByRole("button", { name: "Delete all reviews" }).click();
   await dialog.getByRole("button", { name: "Keep profile" }).click();
   await expect(reviews).toHaveCount(1);
-  await page.getByRole("tab", { name: "Retained Hides" }).click();
-  await expect(page.getByText("No retained hides match.")).toBeVisible();
+  await page.getByRole("tab", { name: "Hidden reviews" }).click();
+  await expect(page.getByText("No hidden reviews match.")).toBeVisible();
 
-  await page.getByRole("tab", { name: "Guest Profiles" }).click();
+  await page.getByRole("tab", { name: "Guest profiles" }).click();
   const guests = page.getByTestId("guest-profile");
   const jordan = guests.filter({ hasText: "Jordan Guest" });
   // The signed-in Co-Host is not listed.
   await expect(guests).toHaveCount(2);
   await expect(guests.first()).toContainText("Jordan Guest");
   await expect(jordan).toContainText("Ready to purge");
-  await expect(guests.last()).toContainText("Reviews: 1 · Retained hides: 0");
+  await expect(guests.last()).toContainText("1 review");
   await assertLayout(page);
   await assertNoLeaks(page);
 
   // New activity since the list loaded sends the dialog back to Step 1.
   await seedReview(negroni, guestId, 6, "Came back");
   await jordan.getByRole("button", { name: "Purge guest profile" }).click();
-  await expect(dialog.getByRole("button", { name: "Delete Reviews & hides" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Delete all reviews" })).toHaveCount(0);
   await assertLayout(page);
-  await dialog.getByRole("button", { name: "Purge Guest Profile" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("Remaining reviews: 1. Retained hides: 0.");
+  await dialog.getByRole("button", { name: "Purge guest profile", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Remaining: 1 review.");
   await assertLayout(page);
   await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(jordan).toContainText("Reviews: 1");
+  await expect(jordan).toContainText("1 review");
 
   await jordan.getByRole("button", { name: "Remove guest…" }).click();
-  await dialog.getByRole("button", { name: "Delete Reviews & hides" }).click();
-  await dialog.getByRole("button", { name: "Purge Guest Profile" }).click();
+  await dialog.getByRole("button", { name: "Delete all reviews" }).click();
+  await dialog.getByRole("button", { name: "Purge guest profile", exact: true }).click();
   await expect(dialog).toContainText("Guest profile purged.");
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(guests).toHaveCount(1);

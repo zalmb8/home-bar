@@ -13,6 +13,7 @@ import {
   Pager,
   useHydrated,
 } from "@/components/access/ui";
+import { countPhrase } from "@/components/access/format";
 import type { IngredientResource, StockedBottleSummary } from "@/modules/catalog/read-service";
 
 import { describe, type Failure } from "./api";
@@ -36,8 +37,7 @@ interface InitialPage {
 
 const categoryLabel = (category: string) => category.replaceAll("_", " ");
 
-const affected = (count: number) =>
-  `Stock updated — ${count} ${count === 1 ? "cocktail" : "cocktails"} changed Makeable status.`;
+const affected = (count: number) => `Saved. ${countPhrase([count, "drink"]) || "No drinks"} affected.`;
 
 /** Deleting something a recipe uses: name every Cocktail in the way. */
 function ReferenceConflict({ failure, verb }: { failure: Failure; verb: string }) {
@@ -150,12 +150,12 @@ function StockToggle<T extends StockResponse>({
       <button
         type="button"
         aria-pressed={shown}
-        aria-label={`${name}: ${shown ? "In Stock" : "Out of Stock"}`}
+        aria-label={`${name}: ${shown ? "In stock" : "Out of stock"}`}
         className={`${shown ? buttonPrimary : buttonSecondary} min-w-32`}
         disabled={!hydrated || pending !== null}
         onClick={toggle}
       >
-        {shown ? "In Stock" : "Out of Stock"}
+        {shown ? "In stock" : "Out of stock"}
       </button>
       <Problem failure={failure} />
     </div>
@@ -431,7 +431,6 @@ function IngredientCard(props: CardProps) {
         <h2 className="min-w-0 break-words font-semibold">{ingredient.name}</h2>
         <div className="flex flex-wrap gap-1">
           <Badge on={false}>{categoryLabel(ingredient.category)}</Badge>
-          <Badge on={false}>{direct ? "Direct" : "Bottle-Derived"}</Badge>
         </div>
       </div>
       {direct ? (
@@ -448,7 +447,7 @@ function IngredientCard(props: CardProps) {
       ) : (
         <p>
           <Badge on={ingredient.inStock}>
-            {ingredient.inStock ? "In Stock" : "Out of Stock"} — {ingredient.inStockBottleCount} of{" "}
+            {ingredient.inStock ? "In stock" : "Out of stock"} — {ingredient.inStockBottleCount} of{" "}
             {ingredient.bottleCount} {ingredient.bottleCount === 1 ? "bottle" : "bottles"}
           </Badge>
         </p>
@@ -467,7 +466,7 @@ function IngredientCard(props: CardProps) {
           disabled={!hydrated}
           onClick={() => setAdding(true)}
         >
-          + Add Stocked Bottle
+          Add bottle
         </button>
         <button
           type="button"
@@ -519,7 +518,7 @@ function IngredientCard(props: CardProps) {
                 className={buttonSecondary}
                 onClick={() => set({ inStock: !value.inStock })}
               >
-                {value.inStock ? "Starts In Stock" : "Starts Out of Stock"}
+                {value.inStock ? "Starts in stock" : "Starts out of stock"}
               </button>
             </>
           )}
@@ -741,7 +740,7 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
           </DraftForm>
         ) : (
           <button type="button" className={buttonPrimary} disabled={!hydrated} onClick={() => setAdding(true)}>
-            New Ingredient
+            New ingredient
           </button>
         )}
         <DraftBanner
@@ -804,8 +803,8 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
             onChange={(event) => list.setFilter("inStock", event.target.value)}
           >
             <option value="">All</option>
-            <option value="true">In Stock</option>
-            <option value="false">Out of Stock</option>
+            <option value="true">In stock</option>
+            <option value="false">Out of stock</option>
           </select>
         </div>
         {list.error && (

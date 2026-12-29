@@ -5,7 +5,7 @@ import { expect, test, type Page } from "../support/e2e-test";
 
 import { closeSeedDb, query, signInCoHost } from "../support/sessions";
 
-const BUTTON = "Download Portable Backup (.tar.gz)";
+const BUTTON = "Download backup";
 
 test.skip(({ viewport }) => viewport?.width !== 360, "360px suite: runs under mobile-360");
 

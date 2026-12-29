@@ -129,7 +129,7 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
             disabled={!hydrated}
             onClick={() => setEditing({ detail: null, revision: 0, saved: false, session: ++session.current })}
           >
-            New Cocktail
+            New cocktail
           </button>
           <input
             type="search"

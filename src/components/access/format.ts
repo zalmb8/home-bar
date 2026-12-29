@@ -20,3 +20,10 @@ export function initialsOf(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   return words.slice(0, 2).map((word) => Array.from(word)[0]!.toUpperCase()).join("") || "?";
 }
+
+/** "2 reviews and 1 photo". Zero counts are left out, so this is empty when every count is zero. */
+export const countPhrase = (...counts: [count: number, noun: string][]) =>
+  counts
+    .filter(([count]) => count > 0)
+    .map(([count, noun]) => `${count} ${noun}${count === 1 ? "" : "s"}`)
+    .join(" and ");

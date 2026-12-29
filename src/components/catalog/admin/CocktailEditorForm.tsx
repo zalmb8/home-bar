@@ -279,7 +279,12 @@ export function CocktailEditorForm({
     issues.find((issue) => issue.field === field || issue.field.startsWith(`${field}[`))?.message;
 
   function localIssues(): FieldIssue[] {
-    return form.recipeItems.flatMap((row, index) => {
+    const missing: FieldIssue[] = [];
+    if (!form.name.trim()) missing.push({ field: "name", message: "Enter a name" });
+    if (!form.preparationSteps.some((step) => step.trim())) {
+      missing.push({ field: "preparationSteps", message: "Add at least one step" });
+    }
+    const rows = form.recipeItems.flatMap((row, index) => {
       const found: FieldIssue[] = [];
       if (!row.ingredientId) found.push({ field: `recipeItems[${index}].ingredientId`, message: "Choose an ingredient" });
       if (row.quantity.trim() === "" ? !isUnmeasured(row.unit) : !(Number(row.quantity) > 0)) {
@@ -290,6 +295,7 @@ export function CocktailEditorForm({
       }
       return found;
     });
+    return [...missing, ...rows];
   }
 
   async function save() {
@@ -362,7 +368,7 @@ export function CocktailEditorForm({
         void save();
       }}
     >
-      <h2 className="break-words text-xl font-semibold">{detail ? `Edit ${detail.name}` : "New Cocktail"}</h2>
+      <h2 className="break-words text-xl font-semibold">{detail ? `Edit ${detail.name}` : "New cocktail"}</h2>
       <RestoredBanner
         restored={draft.restored && !busy}
         savedAt={draft.savedAt}
@@ -448,7 +454,7 @@ export function CocktailEditorForm({
                   }}
                 />
               )}
-              <Field label="Pinned Stocked Bottle" error={issueFor(`${at}.pinnedBottleId`)}>
+              <Field label="Specific bottle" error={issueFor(`${at}.pinnedBottleId`)}>
                 <select
                   className={inputClass}
                   disabled={bottles.length === 0 && !row.pinnedBottleId}
@@ -461,7 +467,7 @@ export function CocktailEditorForm({
                       {ingredient
                         ? "Bottle no longer available"
                         : unloaded[row.ingredientId]
-                          ? "Pinned bottle (not loaded)"
+                          ? "Specific bottle (not loaded)"
                           : "Loading bottle…"}
                     </option>
                   )}

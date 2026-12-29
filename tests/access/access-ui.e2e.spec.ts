@@ -4,7 +4,6 @@ import { expect, test as base, type APIResponse, type Page, type Request, type R
 import { v7 as uuidv7 } from "uuid";
 
 import {
-  accessEpoch,
   addGuestPass,
   closeSeedDb,
   coHostEmail,
@@ -382,7 +381,6 @@ test.describe("T26: Co-Host administration", () => {
     await signInCoHost(context);
     const sent = watchRequests(page);
     const original = await houseCode();
-    const epoch = await accessEpoch();
 
     expect(await serverPayloads(page, scan, "/admin/access")).not.toContain(original);
     await page.goto("/admin/access", { waitUntil: "networkidle" });
@@ -429,7 +427,8 @@ test.describe("T26: Co-Host administration", () => {
     const rotated = await houseCode();
     expect(rotated).not.toBe(original);
     await expect(page.getByTestId("house-code")).toHaveText(rotated);
-    await expect(page.getByText(`Access epoch ${epoch + 1}`)).toBeVisible();
+    await expect(page.getByText(/^Changed /)).toBeVisible();
+    await expect(page.getByText("Access epoch")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Create Invite Link" }).click();
     await expect(page.getByTestId("invite-url")).toContainText("/enter/invite?t=");
@@ -495,7 +494,7 @@ test.describe("T26: Co-Host administration", () => {
     await page.getByRole("button", { name: "Dismiss" }).click();
     await expect(fallback).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Copy Link" }).click();
+    await page.getByRole("button", { name: "Copy link" }).click();
     await expect(fallback).toHaveValue(url);
   });
 
@@ -769,7 +768,7 @@ test.describe("T26: Co-Host administration", () => {
             expect(response.status()).toBe(307);
             expect(response.headers()["location"]).toBe(destination);
           }
-          for (const data of ["Hidden integration", "Hidden Display", "Access epoch", "accessEpoch", "House Code"]) {
+          for (const data of ["Hidden integration", "Hidden Display", "accessEpoch", "House Code"]) {
             expect(body).not.toContain(data);
           }
         }
