@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-import { buttonSecondary, errorClass, inputClass } from "@/components/access/ui";
+import { Button, errorTextClass, inputFieldClass } from "@/components/ui";
 import type { IngredientResource } from "@/modules/catalog/read-service";
 
 import { describe } from "./api";
@@ -54,26 +54,26 @@ export function IngredientPicker({ call, onPick }: { call: Call; onPick: (ingred
   }, [call, query]);
 
   return (
-    <div className="space-y-2 rounded-lg border border-neutral-700 p-2">
+    <div className="space-y-2 border-t border-border-subtle pt-3">
       <input
         type="search"
         autoFocus
         aria-label="Search ingredients"
         placeholder="Search ingredients"
         maxLength={100}
-        className={inputClass}
+        className={inputFieldClass}
         value={text}
         onChange={(event) => setText(event.target.value)}
         // Enter must not submit the surrounding cocktail form.
         onKeyDown={(event) => event.key === "Enter" && event.preventDefault()}
       />
       {error && (
-        <p role="alert" className={errorClass}>
+        <p role="alert" className={errorTextClass}>
           {error}
         </p>
       )}
       {found?.items.length === 0 && (
-        <p className="text-sm text-neutral-400">
+        <p className="text-sm text-ink-muted">
           No ingredients found. Add it on the{" "}
           <a className="inline-flex min-h-[44px] items-center underline" href="/admin/inventory">
             Inventory page
@@ -81,28 +81,22 @@ export function IngredientPicker({ call, onPick }: { call: Call; onPick: (ingred
           .
         </p>
       )}
-      <ul aria-label="Ingredient results" className="max-h-64 space-y-1 overflow-y-auto">
+      <ul aria-label="Ingredient results" className="max-h-64 divide-y divide-border-subtle overflow-y-auto">
         {found?.items.map((ingredient) => (
           <li key={ingredient.id}>
-            <button
-              type="button"
-              className={`${buttonSecondary} w-full !justify-start break-words text-left`}
-              onClick={() => onPick(ingredient)}
-            >
-              {ingredient.name}
-            </button>
+            <Button variant="ghost" className="w-full" onClick={() => onPick(ingredient)}>
+              <span className="w-full text-left wrap-anywhere">{ingredient.name}</span>
+            </Button>
           </li>
         ))}
       </ul>
       {/* Hidden while a newer search is pending, so two result sets never mix. */}
       {found?.hasMore && found.q === query.q && found.q === text.trim() && (
-        <button
-          type="button"
-          className={buttonSecondary}
+        <Button
           onClick={() => setQuery((current) => ({ ...current, offset: found.items.length }))}
         >
           Load more
-        </button>
+        </Button>
       )}
     </div>
   );

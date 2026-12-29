@@ -3,17 +3,24 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
-  buttonDanger,
-  buttonSecondary,
-  cardClass,
-  ConfirmModal,
-  errorClass,
-  inputClass,
-} from "@/components/access/ui";
+  Badge,
+  Button,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ConfirmDialog,
+  describeActionError,
+  errorTextClass,
+  inputFieldClass,
+  surfaceCardClass,
+  TrashIcon,
+  useToast,
+} from "@/components/ui";
 import type { CocktailDetail } from "@/modules/catalog/read-service";
 
 import { describe, type Failure } from "./api";
-import { Badge, isSignedOut, type Call } from "./shared";
+import { isSignedOut, type Call } from "./shared";
+
+const card = `space-y-3 ${surfaceCardClass}`;
 
 type Photo = CocktailDetail["photos"][number];
 
@@ -63,6 +70,9 @@ export function CocktailGalleryManager({
   const [cancelled, setCancelled] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const inFlight = useRef<AbortController | null>(null);
+  const toast = useToast();
+  // Where focus goes once a deleted photo's tile is gone.
+  const heading = useRef<HTMLHeadingElement>(null);
   useEffect(
     () => () => {
       inFlight.current?.abort();
@@ -80,9 +90,9 @@ export function CocktailGalleryManager({
 
   if (!cocktailId) {
     return (
-      <section aria-label="Photos" className={cardClass}>
+      <section aria-label="Photos" className={card}>
         <h2 className="text-lg font-semibold">Photos</h2>
-        <p className="text-neutral-400">Save cocktail first to add photos</p>
+        <p className="text-ink-muted">Save cocktail first to add photos</p>
       </section>
     );
   }
@@ -152,6 +162,7 @@ export function CocktailGalleryManager({
       if (!refused(failure)) await reconcile();
     }
     setBusy(false);
+    return failure;
   }
 
   const move = (index: number, direction: 1 | -1) =>
@@ -194,18 +205,20 @@ export function CocktailGalleryManager({
     });
 
   return (
-    <section aria-label="Photos" className={cardClass}>
-      <h2 className="text-lg font-semibold">Photos</h2>
-      <p className="text-sm text-neutral-400">
+    <section aria-label="Photos" className={card}>
+      <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">
+        Photos
+      </h2>
+      <p className="text-sm text-ink-muted">
         {photos.length} / {MAX_PHOTOS} · up to 10 MB each
       </p>
       <label className="block space-y-1 text-sm">
-        <span className="block text-neutral-300">{busy ? "Working…" : "Add photos"}</span>
+        <span className="block text-ink-muted">{busy ? "Working…" : "Add photos"}</span>
         <input
           type="file"
           multiple
           accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
-          className={`${inputClass} text-sm`}
+          className={`${inputFieldClass} text-sm`}
           disabled={busy || full}
           onChange={(event) => {
             const files = [...(event.target.files ?? [])];
@@ -217,31 +230,27 @@ export function CocktailGalleryManager({
         />
       </label>
       {uploading && (
-        <button
-          type="button"
-          className={buttonSecondary}
+        <Button
           onClick={() => {
             inFlight.current?.abort();
             setCancelled(true);
           }}
         >
           Cancel upload
-        </button>
+        </Button>
       )}
       {cancelled && (
-        <p role="status" className="text-sm text-amber-300">
+        <p role="status" className="text-sm text-accent-2">
           Upload cancelled. A photo that was already sent may still be saved.
         </p>
       )}
       {problems.length > 0 && (
         <ul className="space-y-2">
           {problems.map((problem) => (
-            <li key={problem.id} role="alert" className="space-y-2 rounded-lg border border-red-500 p-2">
-              <p className={`${errorClass} break-words`}>{problem.message}</p>
+            <li key={problem.id} role="alert" className="space-y-2 rounded-lg border border-danger-border p-2">
+              <p className={`${errorTextClass} break-words`}>{problem.message}</p>
               {problem.retry && (
-                <button
-                  type="button"
-                  className={buttonSecondary}
+                <Button
                   disabled={busy || full}
                   onClick={() => {
                     setProblems((list) => list.filter((other) => other.id !== problem.id));
@@ -249,20 +258,20 @@ export function CocktailGalleryManager({
                   }}
                 >
                   Retry
-                </button>
+                </Button>
               )}
             </li>
           ))}
         </ul>
       )}
       {error && (
-        <p role="alert" className={errorClass}>
+        <p role="alert" className={errorTextClass}>
           {error}
         </p>
       )}
       <ul aria-label="Gallery" className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {photos.map((photo, index) => (
-          <li key={photo.id} className="min-w-0 space-y-2 rounded-lg border border-neutral-700 p-2">
+          <li key={photo.id} className="min-w-0 space-y-2">
             {/* eslint-disable-next-line @next/next/no-img-element -- gated media, already sized and encoded */}
             <img
               src={photo.variants.thumb.url}
@@ -272,11 +281,11 @@ export function CocktailGalleryManager({
               className="aspect-[3/4] w-full rounded-md object-cover"
             />
             {photo.isHero ? (
-              <Badge on>Cover</Badge>
+              <Badge tone="ready">Cover</Badge>
             ) : (
-              <button type="button" className={`${buttonSecondary} w-full`} disabled={busy} onClick={() => setHero(photo.id)}>
+              <Button className="w-full" disabled={busy} onClick={() => setHero(photo.id)}>
                 Use as cover
-              </button>
+              </Button>
             )}
             <form
               className="flex gap-2"
@@ -292,39 +301,43 @@ export function CocktailGalleryManager({
                 placeholder="Alt text"
                 maxLength={200}
                 defaultValue={photo.altText ?? ""}
-                className={inputClass}
+                className={inputFieldClass}
               />
-              <button type="submit" className={buttonSecondary} disabled={busy}>
+              <Button type="submit" disabled={busy}>
                 Save
-              </button>
+              </Button>
             </form>
             <div className="grid grid-cols-2 gap-2">
-              <button type="button" className={buttonSecondary} disabled={busy || index === 0} onClick={() => move(index, -1)}>
+              <Button disabled={busy || index === 0} onClick={() => move(index, -1)}>
+                <ChevronLeftIcon />
                 Move earlier
-              </button>
-              <button
-                type="button"
-                className={buttonSecondary}
+              </Button>
+              <Button
                 disabled={busy || index === photos.length - 1}
                 onClick={() => move(index, 1)}
               >
                 Move later
-              </button>
+                <ChevronRightIcon />
+              </Button>
             </div>
-            <button type="button" className={`${buttonDanger} w-full`} disabled={busy} onClick={() => setDeletingId(photo.id)}>
+            <Button variant="danger" className="w-full" disabled={busy} onClick={() => setDeletingId(photo.id)}>
+              <TrashIcon />
               Delete photo
-            </button>
+            </Button>
           </li>
         ))}
       </ul>
       {deleting && (
-        <ConfirmModal
+        <ConfirmDialog
+          fallbackFocusRef={heading}
           title={deleting.altText ? `Delete "${deleting.altText}"?` : `Delete photo ${deletingIndex + 1}?`}
           confirmLabel="Delete permanently"
           busy={busy}
           onConfirm={async () => {
-            await remove(deleting.id);
+            toast.dismiss();
+            const failure = await remove(deleting.id);
             setDeletingId(null);
+            if (failure) toast.show({ message: describeActionError("delete the photo", describe(failure)), tone: "error" });
           }}
           onCancel={() => setDeletingId(null)}
         >
@@ -336,7 +349,7 @@ export function CocktailGalleryManager({
                 : "It is the cover photo, and the cocktail is left without one."}
             </p>
           )}
-        </ConfirmModal>
+        </ConfirmDialog>
       )}
     </section>
   );

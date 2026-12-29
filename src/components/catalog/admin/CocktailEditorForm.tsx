@@ -2,13 +2,25 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { buttonDanger, buttonPrimary, buttonSecondary, cardClass, errorClass, inputClass } from "@/components/access/ui";
+import {
+  Button,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  errorTextClass,
+  inputFieldClass,
+  surfaceCardClass,
+  TrashIcon,
+} from "@/components/ui";
 import type { CocktailDetail, IngredientResource } from "@/modules/catalog/read-service";
 
 import { describe, type FieldIssue } from "./api";
 import { clearDraft, draftKeys, draftWipes, readDraft, writeDraft } from "./draft-storage";
 import { IngredientPicker } from "./IngredientPicker";
 import { Field, isSignedOut, RestoredBanner, useDraft, type Call } from "./shared";
+
+const card = `space-y-3 ${surfaceCardClass}`;
 
 // The server's list (UNMEASURED_UNITS); importing it would pull the database schema into the bundle.
 const UNMEASURED = ["top", "rinse", "to taste", "garnish"];
@@ -120,33 +132,29 @@ function MoveButtons<T>({
 }) {
   return (
     <div className="flex flex-wrap gap-2">
-      <button
-        type="button"
+      <Button
         aria-label={`Move ${label} up`}
-        className={buttonSecondary}
         disabled={index === 0}
         onClick={() => onChange(moved(list, index, -1))}
       >
-        ↑
-      </button>
-      <button
-        type="button"
+        <ChevronUpIcon />
+      </Button>
+      <Button
         aria-label={`Move ${label} down`}
-        className={buttonSecondary}
         disabled={index === list.length - 1}
         onClick={() => onChange(moved(list, index, 1))}
       >
-        ↓
-      </button>
-      <button
-        type="button"
+        <ChevronDownIcon />
+      </Button>
+      <Button
         aria-label={`Remove ${label}`}
-        className={buttonDanger}
+        variant="danger"
         disabled={list.length === 1}
         onClick={() => onChange(list.filter((_, other) => other !== index))}
       >
+        <TrashIcon />
         Remove
-      </button>
+      </Button>
     </div>
   );
 }
@@ -178,7 +186,7 @@ function Chips({
         <div className="min-w-0 flex-1">
           <Field label={`${label} (up to ${max})`}>
             <input
-              className={inputClass}
+              className={inputFieldClass}
               maxLength={40}
               value={pending}
               disabled={values.length >= max}
@@ -191,22 +199,22 @@ function Chips({
             />
           </Field>
         </div>
-        <button type="button" aria-label={`Add to ${label}`} className={buttonSecondary} onClick={add}>
+        <Button aria-label={`Add to ${label}`}  onClick={add}>
           Add
-        </button>
+        </Button>
       </div>
       {values.length > 0 && (
         <ul className="flex flex-wrap gap-2">
           {values.map((value) => (
             <li key={value}>
-              <button
-                type="button"
+              <Button
                 aria-label={`Remove ${value}`}
-                className={`${buttonSecondary} max-w-full break-all`}
+                className="max-w-full break-all"
                 onClick={() => onChange(values.filter((other) => other !== value))}
               >
-                {value} ✕
-              </button>
+                {value}
+                <CloseIcon />
+              </Button>
             </li>
           ))}
         </ul>
@@ -365,7 +373,7 @@ export function CocktailEditorForm({
   }
 
   const text = (name: "name" | "description" | "preparationNotes" | "attribution" | "baseSpirit") => ({
-    className: inputClass,
+    className: inputFieldClass,
     value: form[name],
     onChange: (event: { target: { value: string } }) => draft.set({ [name]: event.target.value }),
   });
@@ -392,11 +400,11 @@ export function CocktailEditorForm({
         }}
       />
       {saved && (
-        <p role="status" className="text-sm text-emerald-300">
+        <p role="status" className="text-sm text-ready">
           Cocktail saved.{keptEdits && " Changes made while saving are not saved yet."}
         </p>
       )}
-      <div className={cardClass}>
+      <div className={card}>
         <Field label="Name" error={issueFor("name")}>
           <input maxLength={120} {...text("name")} />
         </Field>
@@ -414,7 +422,7 @@ export function CocktailEditorForm({
           setPending={(pendingFlavor) => draft.set({ pendingFlavor })}
           onChange={(flavorProfiles) => draft.set({ flavorProfiles })}
         />
-        {issueFor("flavorProfiles") && <p className={errorClass}>{issueFor("flavorProfiles")}</p>}
+        {issueFor("flavorProfiles") && <p className={errorTextClass}>{issueFor("flavorProfiles")}</p>}
         <Chips
           label="Tags"
           max={15}
@@ -423,34 +431,32 @@ export function CocktailEditorForm({
           setPending={(pendingTag) => draft.set({ pendingTag })}
           onChange={(tags) => draft.set({ tags })}
         />
-        {issueFor("tags") && <p className={errorClass}>{issueFor("tags")}</p>}
+        {issueFor("tags") && <p className={errorTextClass}>{issueFor("tags")}</p>}
       </div>
 
       <fieldset className="min-w-0 space-y-3">
         <legend className="mb-2 text-lg font-semibold">Ingredients</legend>
-        {issues.some((issue) => issue.field === "recipeItems") && <p className={errorClass}>{issueFor("recipeItems")}</p>}
+        {issues.some((issue) => issue.field === "recipeItems") && <p className={errorTextClass}>{issueFor("recipeItems")}</p>}
         {form.recipeItems.map((row, index) => {
           const ingredient = ingredients[row.ingredientId];
           const bottles = ingredient?.bottles ?? [];
           const at = `recipeItems[${index}]`;
           const label = `ingredient ${index + 1}`;
           return (
-            <div key={row.key} role="group" aria-label={`Ingredient ${index + 1}`} className={cardClass}>
+            <div key={row.key} role="group" aria-label={`Ingredient ${index + 1}`} className={card}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="min-w-0 break-words font-medium">
                   {ingredient?.name ?? row.ingredientName ?? ""}
-                  {!row.ingredientId && <span className="text-neutral-400">No ingredient chosen</span>}
+                  {!row.ingredientId && <span className="text-ink-muted">No ingredient chosen</span>}
                 </p>
-                <button
-                  type="button"
-                  className={buttonSecondary}
+                <Button
                   aria-expanded={picking === row.key}
                   onClick={() => setPicking(picking === row.key ? null : row.key)}
                 >
                   {picking === row.key ? "Close search" : row.ingredientId ? "Change ingredient" : "Choose ingredient"}
-                </button>
+                </Button>
               </div>
-              {issueFor(`${at}.ingredientId`) && <p className={errorClass}>{issueFor(`${at}.ingredientId`)}</p>}
+              {issueFor(`${at}.ingredientId`) && <p className={errorTextClass}>{issueFor(`${at}.ingredientId`)}</p>}
               {picking === row.key && (
                 <IngredientPicker
                   call={call}
@@ -468,7 +474,7 @@ export function CocktailEditorForm({
               )}
               <Field label="Specific bottle" error={issueFor(`${at}.pinnedBottleId`)}>
                 <select
-                  className={inputClass}
+                  className={inputFieldClass}
                   disabled={bottles.length === 0 && !row.pinnedBottleId}
                   value={row.pinnedBottleId ?? ""}
                   onChange={(event) => setRow(index, { pinnedBottleId: event.target.value || null })}
@@ -492,17 +498,15 @@ export function CocktailEditorForm({
               </Field>
               {!ingredient && unloaded[row.ingredientId] && (
                 <div role="alert" className="flex flex-wrap items-center gap-2">
-                  <p className={`${errorClass} min-w-0 break-words`}>Could not load bottles. {unloaded[row.ingredientId]}</p>
-                  <button
-                    type="button"
-                    className={buttonSecondary}
+                  <p className={`${errorTextClass} min-w-0 break-words`}>Could not load bottles. {unloaded[row.ingredientId]}</p>
+                  <Button
                     onClick={() => {
                       clearUnloaded(row.ingredientId);
                       void loadIngredient(row.ingredientId);
                     }}
                   >
                     Retry
-                  </button>
+                  </Button>
                 </div>
               )}
               <div className="grid grid-cols-2 gap-2">
@@ -512,7 +516,7 @@ export function CocktailEditorForm({
                     inputMode="decimal"
                     step="any"
                     min="0"
-                    className={inputClass}
+                    className={inputFieldClass}
                     value={row.quantity}
                     onChange={(event) => setRow(index, { quantity: event.target.value })}
                   />
@@ -520,58 +524,55 @@ export function CocktailEditorForm({
                 <Field label="Unit" error={issueFor(`${at}.unit`)}>
                   <input
                     maxLength={32}
-                    className={inputClass}
+                    className={inputFieldClass}
                     value={row.unit}
                     onChange={(event) => setRow(index, { unit: event.target.value })}
                   />
                 </Field>
               </div>
-              {issueFor(`${at}.quantity`) && <p className={errorClass}>{issueFor(`${at}.quantity`)}</p>}
-              <p className="text-xs text-neutral-400">
+              {issueFor(`${at}.quantity`) && <p className={errorTextClass}>{issueFor(`${at}.quantity`)}</p>}
+              <p className="text-xs text-ink-muted">
                 Quantity may be blank only when the unit is {UNMEASURED.map((unit) => `“${unit}”`).join(", ")}.
               </p>
               <Field label="Preparation note" error={issueFor(`${at}.preparationNote`)}>
                 <input
                   maxLength={150}
-                  className={inputClass}
+                  className={inputFieldClass}
                   value={row.preparationNote}
                   onChange={(event) => setRow(index, { preparationNote: event.target.value })}
                 />
               </Field>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
+                <Button
                   aria-pressed={row.isRequired}
-                  className={buttonSecondary}
                   onClick={() => setRow(index, { isRequired: !row.isRequired })}
                 >
+                  {row.isRequired && <CheckIcon className="text-ready" />}
                   {row.isRequired ? "Required" : "Optional"}
-                </button>
+                </Button>
                 <MoveButtons label={label} list={form.recipeItems} index={index} onChange={setRows} />
               </div>
             </div>
           );
         })}
-        <button
-          type="button"
-          className={buttonSecondary}
+        <Button
           disabled={form.recipeItems.length >= 50}
           onClick={() => setRows([...form.recipeItems, newRow(uniqueKey())])}
         >
           Add ingredient
-        </button>
+        </Button>
       </fieldset>
 
       <fieldset className="min-w-0 space-y-3">
         <legend className="mb-2 text-lg font-semibold">Preparation</legend>
-        {issueFor("preparationSteps") && <p className={errorClass}>{issueFor("preparationSteps")}</p>}
+        {issueFor("preparationSteps") && <p className={errorTextClass}>{issueFor("preparationSteps")}</p>}
         {form.preparationSteps.map((step, index) => (
           <div key={index} className="space-y-2">
             <Field label={`Step ${index + 1}`}>
               <textarea
                 rows={2}
                 maxLength={500}
-                className={inputClass}
+                className={inputFieldClass}
                 value={step}
                 onChange={(event) =>
                   draft.set({
@@ -590,14 +591,12 @@ export function CocktailEditorForm({
             />
           </div>
         ))}
-        <button
-          type="button"
-          className={buttonSecondary}
+        <Button
           disabled={form.preparationSteps.length >= 30}
           onClick={() => draft.set({ preparationSteps: [...form.preparationSteps, ""] })}
         >
           Add step
-        </button>
+        </Button>
         <Field label="Preparation notes" error={issueFor("preparationNotes")}>
           <textarea rows={2} maxLength={1000} {...text("preparationNotes")} />
         </Field>
@@ -607,13 +606,13 @@ export function CocktailEditorForm({
       </fieldset>
 
       {error && (
-        <p role="alert" className={errorClass}>
+        <p role="alert" className={errorTextClass}>
           {error}
         </p>
       )}
-      <button type="submit" className={`${buttonPrimary} w-full md:w-auto`} disabled={busy}>
+      <Button type="submit" variant="primary" className="w-full md:w-auto" disabled={busy}>
         {busy ? "Saving…" : "Save cocktail"}
-      </button>
+      </Button>
     </form>
   );
 }

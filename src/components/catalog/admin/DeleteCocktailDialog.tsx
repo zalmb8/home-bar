@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { countPhrase } from "@/components/access/format";
-import { buttonDanger, buttonSecondary, errorClass, Modal } from "@/components/access/ui";
+import { Button, errorTextClass, type FocusRef, Sheet } from "@/components/ui";
 import type { CocktailDetail } from "@/modules/catalog/read-service";
 
 import { describe } from "./api";
@@ -28,11 +28,15 @@ export function DeleteCocktailDialog({
   call,
   onClose,
   onDeleted,
+  returnFocusRef,
+  fallbackFocusRef,
 }: {
   cocktail: { id: string; name: string };
   call: Call;
   onClose: () => void;
   onDeleted: () => void;
+  returnFocusRef?: FocusRef;
+  fallbackFocusRef?: FocusRef;
 }) {
   const [counts, setCounts] = useState<Counts | null>(null);
   const [changed, setChanged] = useState(false);
@@ -71,7 +75,13 @@ export function DeleteCocktailDialog({
   }
 
   return (
-    <Modal title={`Delete ${cocktail.name}?`} onDismiss={onClose} dismissable={!busy}>
+    <Sheet
+      title={`Delete ${cocktail.name}?`}
+      onDismiss={onClose}
+      dismissable={!busy}
+      returnFocusRef={returnFocusRef}
+      fallbackFocusRef={fallbackFocusRef}
+    >
       {counts ? (
         <p className="break-words">
           Permanently delete {cocktail.name}?{alsoRemoved(counts)}
@@ -80,24 +90,24 @@ export function DeleteCocktailDialog({
         !error && <p>Checking reviews and photos…</p>
       )}
       {changed && counts && (
-        <p role="alert" className="rounded-lg border-2 border-red-500 bg-red-950 p-3 font-medium">
+        <p role="alert" className="rounded-lg border border-danger-border bg-danger/12 p-3 font-medium">
           New review activity detected!{counts.reviews > 0 && ` Updated count: ${countPhrase([counts.reviews, "review"])}.`}{" "}
           Confirm again to permanently delete.
         </p>
       )}
       {error && (
-        <p role="alert" className={errorClass}>
+        <p role="alert" className={errorTextClass}>
           {error}
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" className={buttonSecondary} disabled={busy} onClick={onClose}>
+        <Button disabled={busy} onClick={onClose}>
           Cancel
-        </button>
-        <button type="button" className={buttonDanger} disabled={busy || !counts} onClick={confirm}>
+        </Button>
+        <Button variant="danger-solid" disabled={!counts} pending={busy} onClick={confirm}>
           Delete permanently
-        </button>
+        </Button>
       </div>
-    </Modal>
+    </Sheet>
   );
 }

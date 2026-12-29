@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { signInHref } from "@/components/access/format";
-import { buttonPrimary, buttonSecondary } from "@/components/access/ui";
+import { useHydrated } from "@/components/access/ui";
+import { Button, buttonClasses, errorTextClass, formatHostDateTime, formatUtcDateTime } from "@/components/ui";
 import { registerDraftCleanup } from "@/components/shell/AppHeader";
 
 import { request, type Failure, type Result } from "./api";
@@ -38,11 +39,11 @@ export function useCatalogApi() {
 export function Guarded({ expired, forbidden, children }: { expired: boolean; forbidden: boolean; children: ReactNode }) {
   if (forbidden) {
     return (
-      <div role="alert" className="rounded-lg border border-red-500 bg-red-950 p-3">
+      <div role="alert" className="rounded-xl border border-danger-border bg-danger/12 p-4">
         <p>This account is no longer a Household Co-Host. Unsaved drafts were cleared.</p>
         {/* A full navigation, so the server decides afresh what this account may see. */}
         {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-        <a className={`${buttonSecondary} mt-2`} href="/">
+        <a className={`${buttonClasses()} mt-2`} href="/">
           Go to the catalog
         </a>
       </div>
@@ -51,9 +52,9 @@ export function Guarded({ expired, forbidden, children }: { expired: boolean; fo
   return (
     <>
       {expired && (
-        <div role="alert" className="rounded-lg border border-amber-500 bg-amber-950 p-3">
+        <div role="alert" className="rounded-xl border border-warn-border bg-warn-tint p-4">
           <p>Your Co-Host session expired. Sign in with Google to continue where you left off.</p>
-          <a className={`${buttonPrimary} mt-2`} href={signInHref(location.pathname)}>
+          <a className={`${buttonClasses()} mt-2`} href={signInHref(location.pathname)}>
             Sign in with Google
           </a>
         </div>
@@ -108,8 +109,6 @@ export function useDraft<T extends object>(key: string, baseline: T, updatedAt?:
   };
 }
 
-const formatTime = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-
 export function RestoredBanner({
   restored,
   savedAt,
@@ -121,19 +120,19 @@ export function RestoredBanner({
   stale?: boolean;
   onDiscard: () => void;
 }) {
+  const hydrated = useHydrated();
   if (!restored) return null;
   return (
     <div
-      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${stale ? "border-amber-500" : "border-neutral-600"}`}
+      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${stale ? "border-warn-border" : "border-border-control"}`}
     >
-      <p className="min-w-0 text-sm text-neutral-300">
-        Restored unsaved draft{savedAt && ` from ${formatTime(savedAt)}`}
+      <p className="min-w-0 text-sm text-ink-muted">
+        Restored unsaved draft
+        {savedAt && ` from ${hydrated ? formatHostDateTime(savedAt) : formatUtcDateTime(savedAt)}`}
       </p>
-      <button type="button" className={buttonSecondary} onClick={onDiscard}>
-        Discard draft
-      </button>
+      <Button onClick={onDiscard}>Discard draft</Button>
       {stale && (
-        <p role="alert" className="w-full text-sm text-amber-300">
+        <p role="alert" className="w-full text-sm text-accent-2">
           The saved record changed after this draft was started (photo and stock changes count too). Saving may overwrite
           newer edits; discard the draft to see the current version.
         </p>
@@ -146,23 +145,11 @@ export function Field({ label, error, children }: { label: string; error?: strin
   return (
     <div className="min-w-0 space-y-1">
       <label className="block space-y-1 text-sm">
-        <span className="block text-neutral-300">{label}</span>
+        <span className="block text-ink-muted">{label}</span>
         {children}
       </label>
-      {error && <p className="text-sm text-red-300">{error}</p>}
+      {error && <p className={errorTextClass}>{error}</p>}
     </div>
-  );
-}
-
-export function Badge({ on, children }: { on: boolean; children: ReactNode }) {
-  return (
-    <span
-      className={`inline-block rounded-full border px-2 py-0.5 text-xs ${
-        on ? "border-emerald-500 text-emerald-300" : "border-neutral-600 text-neutral-400"
-      }`}
-    >
-      {children}
-    </span>
   );
 }
 

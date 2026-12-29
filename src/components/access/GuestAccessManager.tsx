@@ -1,23 +1,27 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 
+import {
+  Button,
+  Chip,
+  ConfirmDialog,
+  errorTextClass,
+  inputFieldClass,
+  surfaceCardClass,
+  useToast,
+} from "@/components/ui";
 import { HOUSE_CODE_LENGTH } from "@/modules/access/house-code";
 import { describeFailure, mayHaveApplied } from "./api";
 import {
-  buttonDanger,
-  buttonPrimary,
-  buttonSecondary,
-  cardClass,
-  ConfirmModal,
   CopyButton,
-  errorClass,
-  inputClass,
   LocalTime,
   SessionExpiredBanner,
   useAdminApi,
   useHydrated,
 } from "./ui";
+
+const card = `space-y-3 ${surfaceCardClass}`;
 
 const CODE_HINT = `Leave blank to auto-generate, or enter ${HOUSE_CODE_LENGTH.min}–${HOUSE_CODE_LENGTH.max} characters`;
 const TTL_PRESETS = [
@@ -42,6 +46,10 @@ interface Invite {
 export function GuestAccessManager({ initial }: { initial: { accessEpoch: number; rotatedAt: string } }) {
   const { expired, call } = useAdminApi();
   const hydrated = useHydrated();
+  const toast = useToast();
+  const codeHeading = useRef<HTMLHeadingElement>(null);
+  // Set after a rotation, so that closing the dialog scrolls to the new code.
+  const afterRotate = useRef<HTMLElement | null>(null);
   const [meta, setMeta] = useState(initial);
   const [code, setCode] = useState<string | null>(null);
   const [codeError, setCodeError] = useState<string | null>(null);
@@ -78,6 +86,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
     setRotating(true);
     setRotateError(null);
     setRotated(false);
+    afterRotate.current = null;
     const result = await call<HouseCode>("/api/v1/access/house-code", "POST", {
       houseCode: custom === "" ? null : custom,
       confirmEpochRotation: true,
@@ -95,8 +104,10 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
       );
     } else if (!result.ok) setRotateError(describeFailure(result));
     setRotating(false);
+    if (result.ok) afterRotate.current = codeHeading.current;
     setConfirming(false);
     if (!result.ok) return;
+    toast.show({ message: "House Code rotated." });
     setMeta(result.data);
     setCode(result.data.houseCode);
     setCustom("");
@@ -120,48 +131,40 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
     <>
       <SessionExpiredBanner expired={expired} />
 
-      <section className={cardClass} aria-labelledby="active-code">
-        <h2 id="active-code" className="text-lg font-semibold">
+      <section className={card} aria-labelledby="active-code">
+        <h2 id="active-code" ref={codeHeading} tabIndex={-1} className="text-lg font-semibold">
           Active House Code
         </h2>
         <p data-testid="house-code" className="break-all font-mono text-2xl">
           {code ?? "••••-••••"}
         </p>
-        <p className="text-sm text-neutral-400">
+        {rotated && code !== null && <p className="text-sm text-ready">This is the new code. Share it with your guests.</p>}
+        <p className="text-sm text-ink-muted">
           Changed <LocalTime iso={meta.rotatedAt} />
         </p>
         <div className="flex flex-wrap items-start gap-2">
-          <button
-            type="button"
-            className={buttonSecondary}
+          <Button
             disabled={!hydrated}
             onClick={async () => setCode(code === null ? await fetchCode() : null)}
           >
             {code === null ? "Reveal" : "Hide"}
-          </button>
+          </Button>
           {/* Remounted on hide and rotation, so no copy field outlives the code it showed. */}
           <CopyButton key={`${meta.accessEpoch}-${code === null}-${rotateError}`} label="Copy" value={code ?? fetchCode} />
         </div>
-        {codeError && <p className={errorClass}>{codeError}</p>}
+        {codeError && <p role="alert" className={errorTextClass}>{codeError}</p>}
       </section>
 
-      <section className={cardClass} aria-labelledby="invite-link">
+      <section className={card} aria-labelledby="invite-link">
         <h2 id="invite-link" className="text-lg font-semibold">
           Invite Link
         </h2>
         <form method="post" onSubmit={mint} className="space-y-3">
           <div role="group" aria-label="Link lifetime" className="flex flex-wrap gap-2">
             {[...TTL_PRESETS, ["Custom", "custom"] as const].map(([label, value]) => (
-              <button
-                key={label}
-                type="button"
-                aria-pressed={preset === value}
-                disabled={!hydrated}
-                className={preset === value ? buttonPrimary : buttonSecondary}
-                onClick={() => setPreset(value)}
-              >
+              <Chip key={label} selected={preset === value} disabled={!hydrated} onClick={() => setPreset(value)}>
                 {label}
-              </button>
+              </Chip>
             ))}
           </div>
           {preset === "custom" && (
@@ -175,33 +178,33 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
                 step="any"
                 value={hours}
                 onChange={(event) => setHours(event.target.value)}
-                className={inputClass}
+                className={inputFieldClass}
               />
             </label>
           )}
-          {ttlInvalid && <p className={errorClass}>Choose between 1 hour and 7 days (168 hours).</p>}
-          <button type="submit" className={buttonPrimary} disabled={!hydrated || minting || ttlInvalid}>
+          {ttlInvalid && <p className={errorTextClass}>Choose between 1 hour and 7 days (168 hours).</p>}
+          <Button type="submit" variant="primary" disabled={!hydrated || minting || ttlInvalid}>
             Create Invite Link
-          </button>
+          </Button>
         </form>
-        {inviteError && <p className={errorClass}>{inviteError}</p>}
+        {inviteError && <p role="alert" className={errorTextClass}>{inviteError}</p>}
         {invite && (
           <div className="space-y-2">
             <p data-testid="invite-url" className="break-all font-mono text-sm">
               {invite.inviteUrl}
             </p>
-            <p className="text-sm text-neutral-400">
+            <p className="text-sm text-ink-muted">
               Expires <LocalTime iso={invite.expiresAt} />
             </p>
             <CopyButton key={invite.inviteUrl} label="Copy link" value={invite.inviteUrl} />
           </div>
         )}
-        <p className="text-sm text-neutral-400">
+        <p className="text-sm text-ink-muted">
           Individual Invite Links cannot be revoked. Rotating the House Code revokes all of them.
         </p>
       </section>
 
-      <section className={cardClass} aria-labelledby="rotate-code">
+      <section className={card} aria-labelledby="rotate-code">
         <h2 id="rotate-code" className="text-lg font-semibold">
           Rotate House Code
         </h2>
@@ -215,28 +218,30 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
             autoComplete="off"
             spellCheck={false}
             aria-invalid={customInvalid}
-            className={inputClass}
+            className={inputFieldClass}
           />
         </label>
-        <p className={customInvalid ? errorClass : "text-sm text-neutral-400"}>{CODE_HINT}</p>
-        <p className="text-sm text-neutral-400">
+        <p className={customInvalid ? errorTextClass : "text-sm text-ink-muted"}>{CODE_HINT}</p>
+        <p className="text-sm text-ink-muted">
           Avoid codes that are easy to guess, such as a cocktail name and a year.
         </p>
-        <button
-          type="button"
-          className={buttonDanger}
+        <Button
+          variant="danger"
           disabled={!hydrated || customInvalid}
-          onClick={() => setConfirming(true)}
+          onClick={() => {
+            afterRotate.current = null;
+            setConfirming(true);
+          }}
         >
           Rotate House Code
-        </button>
-        {rotated && <p role="status">House Code rotated. Share the new code with your guests.</p>}
-        {rotateError && <p className={errorClass}>{rotateError}</p>}
+        </Button>
+        {rotateError && <p role="alert" className={errorTextClass}>{rotateError}</p>}
         {confirming && (
-          <ConfirmModal
+          <ConfirmDialog
             title="Rotate the House Code?"
             confirmLabel="Confirm rotation"
             busy={rotating}
+            returnFocusRef={afterRotate}
             onConfirm={rotate}
             onCancel={() => setConfirming(false)}
           >
@@ -244,7 +249,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
               Immediately invalidates all active Guest Passes, Invite Links, and Rolling QR Tokens. Household Co-Hosts,
               Paired Displays, and API Tokens remain active.
             </p>
-          </ConfirmModal>
+          </ConfirmDialog>
         )}
       </section>
     </>

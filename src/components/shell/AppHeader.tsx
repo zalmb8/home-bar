@@ -5,8 +5,9 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { apiFetch, describeFailure, isAlreadySignedOut } from "@/components/access/api";
-import { buttonSecondary, errorClass, useHydrated } from "@/components/access/ui";
-import { PAGE_CONTAINER } from "@/components/ui/frame";
+import { useHydrated } from "@/components/access/ui";
+import { Button } from "@/components/ui/Button";
+import { errorTextClass, PAGE_CONTAINER } from "@/components/ui/frame";
 
 const cleanups = new Set<() => unknown>();
 
@@ -79,17 +80,17 @@ export function AppHeader() {
               key={href}
               href={href}
               prefetch={false}
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-2 text-sm underline-offset-4 hover:underline"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-2 text-sm text-ink-muted underline-offset-4 hover:text-ink hover:underline"
             >
               {label}
             </Link>
           ))}
-          <button type="button" className={`${buttonSecondary} mr-2 ml-auto`} disabled={!hydrated || busy} onClick={signOut}>
+          <Button className="mr-2 ml-auto" disabled={!hydrated || busy} onClick={signOut}>
             Sign out
-          </button>
+          </Button>
         </nav>
         {error && (
-          <p role="alert" className={errorClass}>
+          <p role="alert" className={errorTextClass}>
             {error}
           </p>
         )}

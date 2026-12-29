@@ -304,9 +304,9 @@ test.describe("T26: Co-Host administration", () => {
       "Invite Link",
       "Rotate House Code",
     ]);
-    // The primary style is the amber fill; rotating is destructive and must not carry it.
-    await expect(page.getByRole("button", { name: "Rotate House Code" })).toHaveClass(/border-red-500/);
-    await expect(page.getByRole("button", { name: "Rotate House Code" })).not.toHaveClass(/bg-amber-400/);
+    // The primary style is the solid accent fill; rotating is destructive and must not carry it.
+    await expect(page.getByRole("button", { name: "Rotate House Code" })).toHaveClass(/border-danger-border/);
+    await expect(page.getByRole("button", { name: "Rotate House Code" })).not.toHaveClass(/(^| )bg-accent( |$)/);
 
     await page.getByRole("button", { name: "Reveal" }).click();
     await expect(page.getByTestId("house-code")).toHaveText(original);
@@ -342,6 +342,12 @@ test.describe("T26: Co-Host administration", () => {
     await expect(page.getByTestId("house-code")).toHaveText(rotated);
     await expect(changedAt).not.toHaveAttribute("datetime", "2020-01-01T00:00:00Z");
     await expect(page.getByText("Access epoch")).toHaveCount(0);
+    // A dismissal after a successful rotation returns to the trigger, not to the new code.
+    await rotate.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(rotate).toBeFocused();
 
     await page.getByRole("button", { name: "Create Invite Link" }).click();
     await expect(page.getByTestId("invite-url")).toContainText("/enter/invite?t=");
@@ -439,17 +445,68 @@ test.describe("T26: Co-Host administration", () => {
     await assertLayout(page);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(revoke).toBeVisible();
+    await expect(revoke).toBeFocused();
+    expect(deletes()).toHaveLength(0);
+
+    await revoke.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(revoke).toBeFocused();
     expect(deletes()).toHaveLength(0);
 
     await revoke.click();
     await dialog.getByRole("button", { name: "Revoke display" }).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByText("No displays to show.")).toBeVisible();
+    // The revoked row is gone, so focus lands on the list's heading rather than the page.
+    await expect(page.getByRole("heading", { name: "Paired Displays", level: 2 })).toBeFocused();
     expect(deletes()).toHaveLength(1);
     await page.getByRole("button", { name: "Revoked", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Living Room TV" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Revoke", exact: true })).toHaveCount(0);
+  });
+
+  test("a failed revocation raises an error toast after the dialog closes", async ({ page, context, problems }) => {
+    problems.expectAbort("/api/v1/promotion/displays");
+    await signInCoHost(context);
+    await seedDisplay("Kitchen Tablet");
+    await page.route("**/api/v1/promotion/displays", (route) =>
+      route.request().method() === "DELETE" ? route.abort() : route.continue(),
+    );
+    await page.goto("/admin/displays");
+    const trigger = page.getByRole("button", { name: "Revoke All Displays" });
+    await trigger.click();
+    await page.getByRole("dialog").getByRole("button", { name: "Revoke all" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("alert").filter({ hasText: "Couldn’t revoke all displays." })).toBeVisible();
+    await expect(trigger).toBeFocused();
+    await assertLayout(page);
+  });
+
+  test("cancelling after a confirmed revocation returns focus to the trigger", async ({ page, context }) => {
+    await signInCoHost(context);
+    await seedDisplay("Kitchen Tablet");
+    await seedDisplay("Hallway TV");
+    await page.goto("/admin/displays");
+    const dialog = page.getByRole("dialog");
+    const revoke = page.getByRole("button", { name: "Revoke", exact: true });
+    await expect(revoke).toHaveCount(2);
+    await revoke.first().click();
+    await dialog.getByRole("button", { name: "Revoke display" }).click();
+    await expect(revoke).toHaveCount(1);
+
+    await revoke.click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(revoke).toBeFocused();
+
+    const all = page.getByRole("button", { name: "Revoke All Displays" });
+    await all.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(all).toBeFocused();
   });
 
   test("revoke-all needs confirmation, and a paired browser can unpair itself", async ({ page, context }) => {
