@@ -131,8 +131,8 @@ async function fitsPhone(page: Page) {
   const widest = await page.evaluate(() =>
     Math.max(
       ...[...document.querySelectorAll("body *")]
-        // The thumbnail rail scrolls inside its own box.
-        .filter((element) => !element.closest('ul[aria-label="Photos"] li'))
+        // Off-screen slides scroll inside the photo strip; the strip itself is measured.
+        .filter((element) => !element.closest('[data-testid="photo-strip"] > *'))
         .map((element) => element.getBoundingClientRect().right),
     ),
   );
@@ -314,6 +314,27 @@ test.describe("T27 viewer and detail", () => {
     }
   });
 
+  test("ends a Makeable drink with related drinks", async ({ context, page }) => {
+    const [gin] = await query<{ id: string }>("SELECT id FROM canonical_ingredients WHERE name = 'Gin'");
+    const gimlet = await cocktail("Gimlet", [{ ingredientId: gin!.id }], { baseSpirit: "gin" });
+    try {
+      await guest(context);
+      await page.goto(`/cocktails/${ids.negroni}`);
+      const related = page.getByRole("region", { name: "Related drinks" });
+      await expect(related.getByRole("heading", { level: 2 })).toHaveText(["Related drinks", "Gimlet"]);
+      const reviews = (await page.locator('[data-slot="cocktail-reviews"]').boundingBox())!;
+      expect((await related.boundingBox())!.y).toBeGreaterThanOrEqual(reviews.y + reviews.height);
+      await fitsPhone(page);
+      await related.getByRole("link", { name: /Gimlet/ }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Gimlet");
+      // The back link leads to the catalog, not to the drink just left.
+      await page.getByRole("link", { name: "Drinks", exact: true }).click();
+      await expect(page).toHaveURL(`${ORIGIN}/`);
+    } finally {
+      await query("DELETE FROM cocktails WHERE id = $1", [gimlet]);
+    }
+  });
+
   test("renders recipe, bottles, gallery and unavailable state on detail", async ({ context, page }) => {
     const problems = watchProblems(page);
     await guest(context);
@@ -324,30 +345,59 @@ test.describe("T27 viewer and detail", () => {
     await expect(page.getByText("Optional")).toBeVisible();
     await expect(page.getByText("Be the first to rate!")).toHaveCount(2);
     await expect(page.locator('[data-slot="cocktail-reviews"]')).toHaveCount(1);
-    const active = page.getByRole("img", { name: "Negroni" });
-    const first = await active.getAttribute("src");
-    expect(first).toMatch(/\/detail$/);
-    await expect(active).toHaveAttribute("width", "480");
+    const slides = page.getByTestId("photo-strip").getByRole("img", { name: "Negroni" });
+    await expect(slides).toHaveCount(2);
+    await expect(slides.first()).toHaveAttribute("src", /\/detail$/);
+    await expect(slides.first()).toHaveAttribute("width", "480");
+    const dot = (n: number) => page.getByRole("button", { name: `Show photo ${n} of 2` });
+    const showing = async (n: 1 | 2) => {
+      await expect(dot(n)).toHaveAttribute("aria-current", "true");
+      await expect(dot(3 - n)).not.toHaveAttribute("aria-current");
+      await expect(slides.nth(n - 1)).toBeInViewport({ ratio: 0.9 });
+      await expect(slides.nth(2 - n)).not.toBeInViewport({ ratio: 0.1 });
+    };
+    await showing(1);
     await page.getByRole("button", { name: "Next photo" }).click();
-    await expect(active).not.toHaveAttribute("src", first!);
+    await showing(2);
     await page.getByRole("button", { name: "Previous photo" }).click();
-    await expect(active).toHaveAttribute("src", first!);
-    await page.getByRole("button", { name: "Show photo 2 of 2" }).click();
-    await expect(active).not.toHaveAttribute("src", first!);
+    await showing(1);
+    await dot(2).click();
+    await showing(2);
+    // A swipe scrolls the strip natively; the dot follows.
+    await page.getByTestId("photo-strip").hover();
+    await page.mouse.wheel(-400, 0);
+    await showing(1);
     await fitsPhone(page);
 
     await page.goto(`/cocktails/${ids.mule}`);
-    await expect(page.getByText("Currently Unavailable")).toBeVisible();
+    const title = page.getByRole("heading", { level: 1 });
+    const notice = page.getByRole("status").filter({ hasText: "Not tonight:" });
+    await expect(notice).toHaveText("Not tonight: we're out of Tito's.");
+    expect((await notice.boundingBox())!.y).toBeGreaterThan((await title.boundingBox())!.y);
+    await expect(page.getByText("Currently Unavailable")).toHaveCount(0);
+    await expect(page.getByText(/substitut|instead/i)).toHaveCount(0);
+    const others = page.getByRole("region", { name: "Other drinks to try" });
+    await expect(others.getByRole("heading", { level: 2 })).toHaveText([
+      "Other drinks to try",
+      // Shares the mule's vodka, so it ranks above the fill-in.
+      `${LONG_WORD} Martini`,
+      "Negroni",
+    ]);
     await expect(page.getByText("Requires bottle:")).toBeVisible();
     await expect(page.getByText("(corn-based)")).toBeVisible();
-    await expect(page.getByTestId("photo-placeholder")).toBeVisible();
-    await expect(page.locator("main img")).toHaveCount(0);
+    await expect(page.getByText("Out of stock", { exact: true })).toBeVisible();
+    // No photo, so no empty box above the title (the related cards may draw their own).
+    await expect(page.getByTestId("photo-strip")).toHaveCount(0);
+    await expect(page.getByTestId("photo-placeholder")).toHaveCount(await others.getByTestId("photo-placeholder").count());
     await fitsPhone(page);
-    await page.getByRole("link", { name: "Back to Makeable Cocktails" }).click();
+    await page.getByRole("link", { name: "Drinks", exact: true }).click();
     await expect(cards(page)).toHaveCount(2);
 
     await page.goto(`/cocktails/${ids.goose}`);
     await expect(page.getByText("(wheat-based)")).toBeVisible();
+    await expect(page.getByTestId("photo-placeholder")).toHaveCount(0);
+    // Nothing shares anything with it, so there is no related section.
+    await expect(page.getByRole("region", { name: "Related drinks" })).toHaveCount(0);
     await fitsPhone(page);
     expect(problems).toEqual([]);
   });
@@ -1883,18 +1933,18 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
       }
 
       const makeable = await openFromCatalog(page, "House 03");
-      await page.getByRole("link", { name: "Makeable Cocktails", exact: true }).click();
+      await page.getByRole("link", { name: "Drinks", exact: true }).click();
       await expectRestored(page, makeable);
 
       const unavailable = await openFromCatalog(page, "House 04");
-      await page.getByRole("link", { name: "Back to Makeable Cocktails" }).click();
+      await page.getByRole("link", { name: "Drinks", exact: true }).click();
       await expectRestored(page, unavailable);
 
       // A reload keeps the catalog behind the page. Scroll is not asserted: after a reload the
       // browser's own Back button does not restore it either.
       const reloaded = await openFromCatalog(page, "House 03");
       await page.reload({ waitUntil: "networkidle" });
-      await page.getByRole("link", { name: "Makeable Cocktails", exact: true }).click();
+      await page.getByRole("link", { name: "Drinks", exact: true }).click();
       await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);
       await expect(cards(page)).toHaveText(reloaded.shown);
       expect(problems).toEqual([]);
@@ -1905,7 +1955,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
       if (api === "without") {
         await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
       }
-      const back = page.getByRole("link", { name: "Makeable Cocktails", exact: true });
+      const back = page.getByRole("link", { name: "Drinks", exact: true });
       const path = `/cocktails/${ids.get("House 03")}`;
       const atRoot = async () => {
         await expect(page).toHaveURL(`${ORIGIN}/`);
@@ -1941,7 +1991,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
       await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
     });
 
-    const back = (page: Page) => page.getByRole("link", { name: "Makeable Cocktails", exact: true });
+    const back = (page: Page) => page.getByRole("link", { name: "Drinks", exact: true });
     const detail = () => `/cocktails/${ids.get("House 03")}`;
 
     test("not the earlier shared-link entry for the same drink", async ({ page }) => {
@@ -2021,7 +2071,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
         await route.continue().catch(() => {});
       },
     );
-    const back = page.getByRole("link", { name: "Makeable Cocktails", exact: true });
+    const back = page.getByRole("link", { name: "Drinks", exact: true });
     await back.click();
     await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);
     await back.click({ noWaitAfter: true });
@@ -2033,7 +2083,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
   test("leaves modified and middle clicks to the browser", async ({ context, page }) => {
     await guest(context);
     await openFromCatalog(page, "House 03");
-    const back = page.getByRole("link", { name: "Makeable Cocktails", exact: true });
+    const back = page.getByRole("link", { name: "Drinks", exact: true });
     for (const options of [{ modifiers: ["ControlOrMeta" as const] }, { button: "middle" as const }]) {
       const opened = context.waitForEvent("page");
       await back.click(options);

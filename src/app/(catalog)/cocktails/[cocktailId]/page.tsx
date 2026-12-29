@@ -7,7 +7,8 @@ import { CatalogHeader } from "@/components/catalog/CatalogHeader";
 import { missingNames, RatingSummary } from "@/components/catalog/CocktailCard";
 import { CocktailPhotoGallery } from "@/components/catalog/CocktailPhotoGallery";
 import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
-import { noticeClass, stockLabel, stockTone, textLink } from "@/components/catalog/styles";
+import { RelatedDrinksSection } from "@/components/catalog/RelatedDrinksSection";
+import { stockLabel, stockTone, textLink } from "@/components/catalog/styles";
 import type { CocktailDetail } from "@/components/catalog/types";
 import { CocktailReviewsSection } from "@/components/reviews/CocktailReviewsSection";
 import {
@@ -15,12 +16,12 @@ import {
   ArrowLeftIcon,
   Badge,
   badgeClasses,
-  buttonClasses,
   PAGE_CONTAINER,
   surfaceCardClass,
   textClass,
 } from "@/components/ui";
-import { getCocktailDetail } from "@/modules/catalog/read-service";
+import { logDbWarning } from "@/modules/access/rate-limit";
+import { getCocktailDetail, getRelatedMakeableCocktails } from "@/modules/catalog/read-service";
 import { listVisibleReviews } from "@/modules/reviews/projections";
 
 export const dynamic = "force-dynamic";
@@ -31,43 +32,60 @@ function RecipeLine({ item }: { item: RecipeItem }) {
   const { pinnedBottle, availableBottles } = item;
   const amount = item.quantity === null ? item.unit : `${item.quantity} ${item.unit}`;
   return (
-    <li className={`space-y-1 p-3 break-words ${item.isSatisfied ? "" : "bg-warn-tint"}`}>
-      <p>
-        <span className="text-ink-muted tabular-nums">{amount}</span> <span className="font-medium">{item.ingredient.name}</span>
-        {!item.isRequired && <Badge className="ml-2">Optional</Badge>}
-      </p>
-      {item.preparationNote && <p className="text-sm text-ink-muted">{item.preparationNote}</p>}
-      {!item.isSatisfied && (
-        <p className="flex items-center gap-1 text-sm font-semibold text-accent-2">
-          <AlertTriangleIcon />
-          Not available
+    <li
+      className={`grid grid-cols-[5.5rem_minmax(0,1fr)] items-baseline gap-x-3 px-3 py-2.5 break-words ${
+        item.isSatisfied ? "" : "bg-warn-tint"
+      }`}
+    >
+      <p className="font-semibold text-ink tabular-nums wrap-anywhere">{amount}</p>
+      <div className="min-w-0 space-y-1">
+        <p>
+          <span className="font-medium text-ink">{item.ingredient.name}</span>
+          {!item.isRequired && <Badge className="ml-2">Optional</Badge>}
         </p>
-      )}
-      {pinnedBottle ? (
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <p className="min-w-0">
-            <span className="text-ink-muted">Requires bottle:</span> {pinnedBottle.brandName}
-            {pinnedBottle.note && <span className="text-ink-muted"> ({pinnedBottle.note})</span>}
+        {item.preparationNote && <p className="text-sm text-ink-muted">{item.preparationNote}</p>}
+        {!item.isSatisfied && (
+          <p className="flex items-center gap-1 text-sm font-semibold text-accent-2">
+            <AlertTriangleIcon />
+            Out of stock
           </p>
-          <Badge tone={stockTone(pinnedBottle.inStock)}>{stockLabel(pinnedBottle.inStock)}</Badge>
-        </div>
-      ) : (
-        availableBottles.length > 0 && (
-          <div className="text-sm">
-            <p className="text-ink-muted">On hand:</p>
-            <ul className="list-disc pl-5">
-              {availableBottles.map((bottle) => (
-                <li key={bottle.id}>
-                  {bottle.brandName}
-                  {bottle.note && <span className="text-ink-muted"> ({bottle.note})</span>}
-                </li>
-              ))}
-            </ul>
+        )}
+        {pinnedBottle ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <p className="min-w-0">
+              <span className="text-ink-muted">Requires bottle:</span> {pinnedBottle.brandName}
+              {pinnedBottle.note && <span className="text-ink-muted"> ({pinnedBottle.note})</span>}
+            </p>
+            <Badge tone={stockTone(pinnedBottle.inStock)}>{stockLabel(pinnedBottle.inStock)}</Badge>
           </div>
-        )
-      )}
+        ) : (
+          availableBottles.length > 0 && (
+            <div className="text-sm">
+              <p className="text-ink-muted">On hand:</p>
+              <ul className="list-disc pl-5">
+                {availableBottles.map((bottle) => (
+                  <li key={bottle.id}>
+                    {bottle.brandName}
+                    {bottle.note && <span className="text-ink-muted"> ({bottle.note})</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
+        )}
+      </div>
     </li>
   );
+}
+
+/** Related drinks are an extra: a failed read leaves them out rather than failing the drink page. */
+async function readRelatedDrinks(cocktailId: string, fallbackToAnyMakeable: boolean, requestId: string) {
+  try {
+    return await getRelatedMakeableCocktails(cocktailId, { limit: 4, fallbackToAnyMakeable, requestId });
+  } catch (error) {
+    logDbWarning("related_drinks_read_failed", error, requestId);
+    return [];
+  }
 }
 
 export default async function CocktailDetailPage({
@@ -93,6 +111,8 @@ export default async function CocktailDetailPage({
     }),
   );
 
+  const relatedDrinks = await readRelatedDrinks(cocktail.id, !cocktail.isMakeable, auth.requestId);
+
   const query = await searchParams;
   const search = toURLSearchParams(query);
   search.delete("authError");
@@ -107,22 +127,12 @@ export default async function CocktailDetailPage({
       <CatalogHeader auth={auth} returnTo={returnTo} />
       <main className={`${PAGE_CONTAINER} space-y-3 py-3 break-words`}>
         <AuthErrorNotice code={query.authError} returnTo={returnTo} canRetry={auth.principalType === "GUEST_PASS"} />
-        {cocktail.isMakeable ? (
-          <CatalogBackLink className={`${textLink} -ml-2`}>
-            <ArrowLeftIcon />
-            Makeable Cocktails
-          </CatalogBackLink>
-        ) : (
-          <section aria-label="Availability" className={`${noticeClass} space-y-2`}>
-            <p className="text-base font-semibold">Currently Unavailable</p>
-            <p>Missing: {missingNames(cocktail.missingRequiredItems)}</p>
-            <CatalogBackLink className={buttonClasses()}>
-              Back to Makeable Cocktails
-            </CatalogBackLink>
-          </section>
-        )}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-start">
-          <CocktailPhotoGallery name={cocktail.name} photos={photos} />
+        <CatalogBackLink className={`${textLink} -ml-2`}>
+          <ArrowLeftIcon />
+          Drinks
+        </CatalogBackLink>
+        <div className={`grid grid-cols-1 gap-4 ${photos.length > 0 ? "md:grid-cols-2 md:items-start" : ""}`}>
+          {photos.length > 0 && <CocktailPhotoGallery key={cocktail.id} name={cocktail.name} photos={photos} />}
           <div className="min-w-0 space-y-2">
             <h1 className={textClass.title}>{cocktail.name}</h1>
             <p className="text-accent-2">
@@ -141,6 +151,18 @@ export default async function CocktailDetailPage({
             {cocktail.attribution && <p className="text-sm text-ink-muted">From: {cocktail.attribution}</p>}
           </div>
         </div>
+        {!cocktail.isMakeable && (
+          <>
+            <p role="status" className="flex items-start gap-2 rounded-lg border border-warn-border bg-warn-tint px-3 py-2 text-sm">
+              <AlertTriangleIcon className="mt-0.5 shrink-0" />
+              <span className="min-w-0">
+                <span className="font-semibold">Not tonight:</span> we&apos;re out of{" "}
+                {missingNames(cocktail.missingRequiredItems)}.
+              </span>
+            </p>
+            <RelatedDrinksSection title="Other drinks to try" drinks={relatedDrinks} />
+          </>
+        )}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-start">
           <section className="min-w-0 space-y-2">
             <h2 className={textClass.heading}>Ingredients</h2>
@@ -166,6 +188,7 @@ export default async function CocktailDetailPage({
           viewerMode={auth.principalType === "GUEST_PASS" ? "guest_pass" : "authenticated"}
           viewerUserId={auth.userProfileId}
         />
+        {cocktail.isMakeable && <RelatedDrinksSection title="Related drinks" drinks={relatedDrinks} />}
       </main>
     </>
   );
