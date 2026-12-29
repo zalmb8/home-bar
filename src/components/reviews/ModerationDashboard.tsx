@@ -335,7 +335,7 @@ function GuestCard({
       </div>
       <p className="font-mono text-xs break-all text-neutral-400">User ID: {guest.userId}</p>
       {(guest.reviewCount > 0 || guest.hideCount > 0) && (
-        <p className="text-sm">{countPhrase([guest.reviewCount, "review"], [guest.hideCount, "hidden review"])}</p>
+        <p className="text-sm">{countPhrase([guest.reviewCount, "review"], [guest.hideCount, "hide"])}</p>
       )}
       <p>
         <span
@@ -493,7 +493,7 @@ interface Conflict {
 }
 
 function removedSummary({ deletedReviews, deletedHides }: Removal): string {
-  const deleted = countPhrase([deletedReviews, "review"], [deletedHides, "hidden review"]);
+  const deleted = countPhrase([deletedReviews, "review"], [deletedHides, "hide"]);
   return deleted ? `Step 1 done: deleted ${deleted}.` : "Step 1 done: there was nothing to delete.";
 }
 
@@ -565,7 +565,7 @@ function GuestRemovalDialog({
   const actions = "flex flex-wrap justify-end gap-2";
   const remaining = countPhrase(
     [conflict?.remainingReviews ?? 0, "review"],
-    [conflict?.retainedHides ?? 0, "hidden review"],
+    [conflict?.retainedHides ?? 0, "hide"],
   );
   const counts = remaining && <p>Remaining: {remaining}.</p>;
   const warning = "space-y-1 rounded-lg border border-amber-500 bg-amber-950/40 p-3 text-sm";
@@ -585,8 +585,8 @@ function GuestRemovalDialog({
             </div>
           )}
           <p className="text-sm">
-            Step 1: permanently delete every Review by this person, including hidden ones, across all Cocktails. This
-            cannot be undone.
+            Step 1: permanently delete every Review by this person and clear every hide on them, across all Cocktails.
+            This cannot be undone.
           </p>
           <ActionError message={error} />
           <div className={actions}>

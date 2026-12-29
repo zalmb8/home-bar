@@ -23,6 +23,10 @@ describe("plainIssue", () => {
     expect(plainIssue({ field, message: empty })).toEqual({ field, message: "Enter a name" });
   });
 
+  it("asks for a unit when a recipe item has none", () => {
+    expect(plainIssue({ field: "recipeItems[0].unit", message: empty }).message).toBe("Enter a unit");
+  });
+
   it("asks for a step when there are none", () => {
     const issue = { field: "preparationSteps", message: "Too small: expected array to have >=1 items" };
     expect(plainIssue(issue).message).toBe("Add at least one step");
@@ -31,7 +35,7 @@ describe("plainIssue", () => {
   it("leaves other issues as the server worded them", () => {
     for (const issue of [
       { field: "name", message: "must be at most 100 characters" },
-      { field: "recipeItems[0].unit", message: empty },
+      { field: "recipeItems[0].preparationNote", message: empty },
       { field: "preparationSteps", message: "Too big: expected array to have <=30 items" },
     ]) {
       expect(plainIssue(issue)).toEqual(issue);

@@ -381,6 +381,9 @@ test.describe("T26: Co-Host administration", () => {
     await signInCoHost(context);
     const sent = watchRequests(page);
     const original = await houseCode();
+    // Timestamps are shown to the second, so an old one guarantees that a rotation changes it.
+    await query("UPDATE guest_access_policy SET rotated_at = '2020-01-01T00:00:00Z' WHERE id = 1");
+    const changedAt = page.getByText(/^Changed /).locator("time");
 
     expect(await serverPayloads(page, scan, "/admin/access")).not.toContain(original);
     await page.goto("/admin/access", { waitUntil: "networkidle" });
@@ -417,6 +420,7 @@ test.describe("T26: Co-Host administration", () => {
     await dialog.getByRole("button", { name: "Cancel" }).click();
     expect(sent("POST", "/api/v1/access/house-code")).toHaveLength(0);
 
+    await expect(changedAt).toHaveAttribute("datetime", "2020-01-01T00:00:00Z");
     await rotate.click();
     await dialog.getByRole("button", { name: "Confirm rotation" }).click();
     await expect(page.getByText("House Code rotated.")).toBeVisible();
@@ -427,7 +431,7 @@ test.describe("T26: Co-Host administration", () => {
     const rotated = await houseCode();
     expect(rotated).not.toBe(original);
     await expect(page.getByTestId("house-code")).toHaveText(rotated);
-    await expect(page.getByText(/^Changed /)).toBeVisible();
+    await expect(changedAt).not.toHaveAttribute("datetime", "2020-01-01T00:00:00Z");
     await expect(page.getByText("Access epoch")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Create Invite Link" }).click();

@@ -753,6 +753,9 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     // Blank quantity is refused for a measured unit and accepted for an unmeasured one.
     await page.getByRole("button", { name: "Save cocktail" }).click();
     await expect(page.getByText(/Enter a quantity above 0/)).toBeVisible();
+    await row.getByLabel("Unit").fill(" ");
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    await expect(page.getByText("Enter a unit", { exact: true })).toBeVisible();
     await row.getByLabel("Unit").fill("top");
     await page.getByRole("button", { name: "Save cocktail" }).click();
     await expect(page.getByText("Cocktail saved.")).toBeVisible();

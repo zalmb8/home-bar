@@ -505,6 +505,12 @@ test("T24 Co-Host resumes a skipped profile purge from Guest Profiles (#101)", a
   await page.getByRole("tab", { name: "Hidden reviews" }).click();
   await expect(page.getByText("No hidden reviews match.")).toBeVisible();
 
+  // One hidden Review is one Review and one hide, not two Reviews.
+  await query("UPDATE reviews SET visibility = 'hidden' WHERE author_user_id = $1", [otherId]);
+  await query(
+    "INSERT INTO review_hides (id, cocktail_id, author_user_id, hidden_by_actor_type) VALUES ($1, $2, $3, 'cohost')",
+    [uuidv7(), negroni, otherId],
+  );
   await page.getByRole("tab", { name: "Guest profiles" }).click();
   const guests = page.getByTestId("guest-profile");
   const jordan = guests.filter({ hasText: "Jordan Guest" });
@@ -512,7 +518,7 @@ test("T24 Co-Host resumes a skipped profile purge from Guest Profiles (#101)", a
   await expect(guests).toHaveCount(2);
   await expect(guests.first()).toContainText("Jordan Guest");
   await expect(jordan).toContainText("Ready to purge");
-  await expect(guests.last()).toContainText("1 review");
+  await expect(guests.last()).toContainText("1 review and 1 hide");
   await assertLayout(page);
   await assertNoLeaks(page);
 

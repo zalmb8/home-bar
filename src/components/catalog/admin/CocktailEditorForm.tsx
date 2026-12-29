@@ -293,6 +293,7 @@ export function CocktailEditorForm({
           message: `Enter a quantity above 0 (blank only for ${UNMEASURED.join(", ")})`,
         });
       }
+      if (!row.unit.trim()) found.push({ field: `recipeItems[${index}].unit`, message: "Enter a unit" });
       return found;
     });
     return [...missing, ...rows];
