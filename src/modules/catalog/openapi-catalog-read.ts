@@ -172,6 +172,19 @@ export const bottleListItem = openApiRegistry.register(
   z.object({ ...bottleSummaryFields, ingredientId: uuid, ingredientName: z.string(), ingredientCategory: category }),
 );
 
+const facetCount = openApiRegistry.register("CocktailFacetCount", z.object({ value: z.string(), count: total }));
+export const catalogFacets = openApiRegistry.register(
+  "CatalogFacetsResponse",
+  z.object({
+    total: total.openapi({ description: "Cocktails matching every given filter." }),
+    makeableTotal: total.openapi({ description: "Matching with makeableOnly=true." }),
+    allTotal: total.openapi({ description: "Matching with makeableOnly=false." }),
+    baseSpirits: z.array(facetCount),
+    flavorProfiles: z.array(facetCount),
+    tags: z.array(facetCount),
+  }),
+);
+
 const ERRORS = {
   400: "BAD_REQUEST: malformed UUID path parameter.",
   401: "Missing, expired or revoked credential.",
@@ -184,25 +197,37 @@ const ERRORS = {
   504: "GATEWAY_TIMEOUT. Retryable.",
 } as const;
 
+const cocktailFilterParams = {
+  makeableOnly: flag.default("true").optional(),
+  q: search,
+  brand: z.string().max(120).optional(),
+  bottleId: uuid.optional(),
+  ingredientId: z.array(uuid).optional(),
+  baseSpirit: facet,
+  flavorProfile: facet,
+  tag: facet,
+};
+
 const ROUTES = [
   {
     path: "/api/v1/cocktails",
     summary: "List, search and filter Cocktails. Makeable ones only by default.",
     request: {
       query: z.object({
-        makeableOnly: flag.default("true").optional(),
-        q: search,
-        brand: z.string().max(120).optional(),
-        bottleId: uuid.optional(),
-        ingredientId: z.array(uuid).optional(),
-        baseSpirit: facet,
-        flavorProfile: facet,
-        tag: facet,
+        ...cocktailFilterParams,
         sort: z.enum(COCKTAIL_SORTS).default("name").optional(),
         ...page,
       }),
     },
     response: createPaginatedSchema(cocktailCard),
+    errors: [401, 403, 422, 429, 500, 503, 504],
+  },
+  {
+    path: "/api/v1/cocktails/facets",
+    summary:
+      "Count matching Cocktails and each facet value. A facet group's counts ignore that group's own selection.",
+    request: { query: z.object(cocktailFilterParams) },
+    response: catalogFacets,
     errors: [401, 403, 422, 429, 500, 503, 504],
   },
   {
