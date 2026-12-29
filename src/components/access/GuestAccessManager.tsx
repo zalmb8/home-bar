@@ -128,7 +128,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
           {code ?? "••••-••••"}
         </p>
         <p className="text-sm text-neutral-400">
-          Access epoch {meta.accessEpoch} · rotated <LocalTime iso={meta.rotatedAt} />
+          Changed <LocalTime iso={meta.rotatedAt} />
         </p>
         <div className="flex flex-wrap items-start gap-2">
           <button
@@ -193,7 +193,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
             <p className="text-sm text-neutral-400">
               Expires <LocalTime iso={invite.expiresAt} />
             </p>
-            <CopyButton key={invite.inviteUrl} label="Copy Link" value={invite.inviteUrl} />
+            <CopyButton key={invite.inviteUrl} label="Copy link" value={invite.inviteUrl} />
           </div>
         )}
         <p className="text-sm text-neutral-400">

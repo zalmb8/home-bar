@@ -272,10 +272,10 @@ export function CocktailGalleryManager({
               className="aspect-[3/4] w-full rounded-md object-cover"
             />
             {photo.isHero ? (
-              <Badge on>Hero Photo</Badge>
+              <Badge on>Cover</Badge>
             ) : (
               <button type="button" className={`${buttonSecondary} w-full`} disabled={busy} onClick={() => setHero(photo.id)}>
-                Set as Hero
+                Use as cover
               </button>
             )}
             <form
@@ -300,7 +300,7 @@ export function CocktailGalleryManager({
             </form>
             <div className="grid grid-cols-2 gap-2">
               <button type="button" className={buttonSecondary} disabled={busy || index === 0} onClick={() => move(index, -1)}>
-                Move Earlier
+                Move earlier
               </button>
               <button
                 type="button"
@@ -308,7 +308,7 @@ export function CocktailGalleryManager({
                 disabled={busy || index === photos.length - 1}
                 onClick={() => move(index, 1)}
               >
-                Move Later
+                Move later
               </button>
             </div>
             <button type="button" className={`${buttonDanger} w-full`} disabled={busy} onClick={() => setDeletingId(photo.id)}>
@@ -319,7 +319,7 @@ export function CocktailGalleryManager({
       </ul>
       {deleting && (
         <ConfirmModal
-          title={deleting.altText ? `Delete "${deleting.altText}"?` : `Delete Photo ${deletingIndex + 1}?`}
+          title={deleting.altText ? `Delete "${deleting.altText}"?` : `Delete photo ${deletingIndex + 1}?`}
           confirmLabel="Delete permanently"
           busy={busy}
           onConfirm={async () => {
@@ -332,8 +332,8 @@ export function CocktailGalleryManager({
           {deleting.isHero && (
             <p>
               {photos.length > 1
-                ? "It is the Hero Photo, so another photo takes its place."
-                : "It is the Hero Photo, and the cocktail is left without one."}
+                ? "It is the cover photo, so another photo takes its place."
+                : "It is the cover photo, and the cocktail is left without one."}
             </p>
           )}
         </ConfirmModal>

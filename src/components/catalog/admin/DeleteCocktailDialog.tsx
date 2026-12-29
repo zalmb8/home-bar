@@ -2,11 +2,21 @@
 
 import { useEffect, useState } from "react";
 
+import { countPhrase } from "@/components/access/format";
 import { buttonDanger, buttonSecondary, errorClass, Modal } from "@/components/access/ui";
 import type { CocktailDetail } from "@/modules/catalog/read-service";
 
 import { describe } from "./api";
 import type { Call } from "./shared";
+
+/** What goes with the Cocktail; empty when nothing does. */
+function alsoRemoved({ reviews, photos }: Counts): string {
+  const removed = [
+    reviews > 0 && `${countPhrase([reviews, "review"])} (including any hidden reviews)`,
+    countPhrase([photos, "photo"]),
+  ].filter(Boolean);
+  return removed.length ? ` This will also permanently remove ${removed.join(" and ")}.` : "";
+}
 
 interface Counts {
   reviews: number;
@@ -64,15 +74,15 @@ export function DeleteCocktailDialog({
     <Modal title={`Delete ${cocktail.name}?`} onDismiss={onClose} dismissable={!busy}>
       {counts ? (
         <p className="break-words">
-          Permanently delete {cocktail.name}? This will also permanently remove {counts.reviews} review(s) (including
-          any hidden reviews) and {counts.photos} photo(s).
+          Permanently delete {cocktail.name}?{alsoRemoved(counts)}
         </p>
       ) : (
         !error && <p>Checking reviews and photos…</p>
       )}
       {changed && counts && (
         <p role="alert" className="rounded-lg border-2 border-red-500 bg-red-950 p-3 font-medium">
-          New review activity detected! Updated count: {counts.reviews} review(s). Confirm again to permanently delete.
+          New review activity detected!{counts.reviews > 0 && ` Updated count: ${countPhrase([counts.reviews, "review"])}.`}{" "}
+          Confirm again to permanently delete.
         </p>
       )}
       {error && (

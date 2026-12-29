@@ -110,7 +110,7 @@ export function ExportBackupClient() {
           disabled={!hydrated || isExporting}
           onClick={download}
         >
-          Download Portable Backup (.tar.gz)
+          Download backup
         </button>
         <p role="status" className="text-sm text-neutral-300">
           {isExporting ? "Preparing and streaming backup..." : saved ? "Backup downloaded." : ""}

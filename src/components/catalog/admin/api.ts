@@ -6,6 +6,17 @@ export interface FieldIssue {
   message: string;
 }
 
+/** The server's validation text for an empty host form field, in plain words. */
+export function plainIssue(issue: FieldIssue): FieldIssue {
+  const { field, message } = issue;
+  if (message.startsWith("must be at least 1 character")) {
+    if (field === "name" || field === "brandName") return { field, message: "Enter a name" };
+    if (/^recipeItems\[\d+\]\.unit$/.test(field)) return { field, message: "Enter a unit" };
+  }
+  if (field === "preparationSteps" && message.startsWith("Too small")) return { field, message: "Add at least one step" };
+  return issue;
+}
+
 export interface ErrorDetails {
   fields?: FieldIssue[];
   reviewCount?: number;
@@ -67,6 +78,7 @@ export async function request<T>(
     const json = await response.json().catch(() => null);
     if (response.ok && json !== null) return { ok: true, data: json as T };
     const details: ErrorDetails = json?.error?.details ?? {};
+    if (details.fields) details.fields = details.fields.map(plainIssue);
     return {
       ok: false,
       status: response.status,

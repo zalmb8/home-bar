@@ -42,18 +42,18 @@ test.afterAll(async () => {
 const slideInput = (page: Page) => page.getByLabel("Slide Duration (5–60 seconds)");
 const commentInput = (page: Page) => page.getByLabel("Comment Rotation Interval (3–20 seconds)");
 const rotateBox = (page: Page) => page.getByLabel("Rotate High-Rater Comments within each slide");
-const saveButton = (page: Page) => page.getByRole("button", { name: "Save Promotion Settings" });
+const saveButton = (page: Page) => page.getByRole("button", { name: "Save promotion settings" });
 const choice = (page: Page, name: string, option: "Default" | "Pinned" | "Excluded") =>
   page.getByRole("radiogroup", { name: `Override for ${name}`, exact: true }).getByRole("radio", { name: option });
 const pinned = (page: Page) => page.getByTestId("pinned-item").locator("bdi");
 const slides = (page: Page) => page.getByTestId("preview-slide").locator("h3 bdi");
-const ineligible = (page: Page) => page.getByRole("region", { name: "Ineligible Pinned Cocktails" });
+const ineligible = (page: Page) => page.getByRole("region", { name: "Ineligible pinned cocktails" });
 const saved = (page: Page) => page.getByText("Settings saved. Paired displays will update within 60 seconds.");
 
 async function open(page: Page) {
   await page.goto(PATH);
   await expect(slideInput(page)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Refresh Preview" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Refresh preview" })).toBeEnabled();
 }
 
 /** The PUT bodies the page sends. */
@@ -109,8 +109,8 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
     PATH,
   );
   const lastWord = page.getByTestId("override-row").filter({ hasText: "Last Word" });
-  await expect(lastWord).toContainText("Missing Ingredients");
-  await expect(lastWord).toContainText("No Hero Photo");
+  await expect(lastWord).toContainText("Missing ingredients");
+  await expect(lastWord).toContainText("No cover photo");
 
   // Mutual exclusion: one choice per Cocktail, and switching removes it from the other list.
   await choice(page, "Negroni", "Excluded").check();
@@ -125,7 +125,7 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   await choice(page, "Boulevardier", "Default").check();
   await expect(pinned(page)).toHaveText(["Negroni", "Aperol Spritz", "Last Word"]);
   await expect(page.getByTestId("pinned-item").nth(2)).toContainText("Missing required ingredients");
-  await expect(page.getByTestId("pinned-item").nth(2)).toContainText("No Hero Photo");
+  await expect(page.getByTestId("pinned-item").nth(2)).toContainText("No cover photo");
 
   const up = (name: string) => page.getByRole("button", { name: `Move ${name} up` });
   const down = (name: string) => page.getByRole("button", { name: `Move ${name} down` });
@@ -180,7 +180,7 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   }
   await expect(ineligible(page)).toContainText("Last Word (#1)");
   await expect(ineligible(page).getByText("Not Makeable", { exact: true })).toBeVisible();
-  await expect(ineligible(page).getByText("No Hero Photo", { exact: true })).toBeVisible();
+  await expect(ineligible(page).getByText("No cover photo", { exact: true })).toBeVisible();
   await expect(page.getByTestId("qr-placeholder")).toHaveCount(4);
   await expect(page.getByTestId("qr-placeholder").first()).toContainText("live Rolling QR codes are generated only");
   const negroni = page.getByTestId("preview-slide").nth(1);
@@ -192,7 +192,7 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   await assertLayout(page);
 
   const refreshed = page.waitForResponse((response) => response.url().endsWith("/api/v1/promotion/preview"));
-  await page.getByRole("button", { name: "Refresh Preview" }).click();
+  await page.getByRole("button", { name: "Refresh preview" }).click();
   await refreshed;
 
   expect(traffic.urls.filter((url) => url.includes("/api/v1/promotion/deck"))).toEqual([]);
@@ -260,7 +260,7 @@ test("T25 validates without clamping and resolves 409 by reloading or overwritin
 
   const theirs = await changeElsewhere(context, token, 40, [negroni]);
   await saveButton(page).click();
-  const conflict = page.getByRole("alert").filter({ hasText: "409 CONFLICT" });
+  const conflict = page.getByRole("alert").filter({ hasText: "Another host just changed these settings" });
   await expect(conflict).toContainText(theirs);
   await expect(slideInput(page)).toHaveValue("30");
   await expect(commentInput(page)).toHaveValue("9");
@@ -270,7 +270,7 @@ test("T25 validates without clamping and resolves 409 by reloading or overwritin
   expect(await storedSettings()).toMatchObject({ slide: 40, pinned: ["Negroni"], excluded: [] });
   await assertLayout(page);
 
-  await conflict.getByRole("button", { name: "Reload Latest Settings" }).click();
+  await conflict.getByRole("button", { name: "Reload latest settings" }).click();
   await expect(conflict).toHaveCount(0);
   await expect(slideInput(page)).toHaveValue("40");
   await expect(commentInput(page)).toHaveValue("7");
@@ -286,7 +286,7 @@ test("T25 validates without clamping and resolves 409 by reloading or overwritin
   await changeElsewhere(context, token, 50);
   await saveButton(page).click();
   await expect(conflict).toBeVisible();
-  await conflict.getByRole("button", { name: "Overwrite with My Changes" }).click();
+  await conflict.getByRole("button", { name: "Overwrite with my changes" }).click();
   await expect(saved(page)).toBeVisible();
   await expect(conflict).toHaveCount(0);
   expect(bodies.at(-2)).toHaveProperty("expectedUpdatedAt");
@@ -322,21 +322,21 @@ test("retries a failed reload after a 409 as a reload", async ({ context, page }
   await slideInput(page).fill("22");
   await changeElsewhere(context, token, 40, [negroni]);
   await saveButton(page).click();
-  const conflict = page.getByRole("alert").filter({ hasText: "409 CONFLICT" });
+  const conflict = page.getByRole("alert").filter({ hasText: "Another host just changed these settings" });
   await expect(conflict).toBeVisible();
 
   let failures = 1;
   await page.route(`**${SETTINGS}`, (route) =>
     route.request().method() === "GET" && failures-- > 0 ? fail(route, 503, "SERVICE_UNAVAILABLE") : route.continue(),
   );
-  await conflict.getByRole("button", { name: "Reload Latest Settings" }).click();
+  await conflict.getByRole("button", { name: "Reload latest settings" }).click();
   const loadError = page.getByRole("alert").filter({ hasText: "Could not load the settings." });
   await expect(loadError).toBeVisible();
   await expect(slideInput(page)).toHaveValue("22");
   await expect(conflict).toBeVisible();
 
   const refetched = page.waitForRequest((request) => request.url().endsWith("/api/v1/promotion/preview"));
-  await loadError.getByRole("button", { name: "Try Again" }).click();
+  await loadError.getByRole("button", { name: "Try again" }).click();
   await refetched;
   await expect(conflict).toHaveCount(0);
   await expect(loadError).toHaveCount(0);
@@ -462,9 +462,9 @@ test("keeps the draft through a 503 and a network failure, then saves on retry",
   await expect(slideInput(page)).toHaveValue("45");
   await expect(choice(page, "Negroni", "Excluded")).toBeChecked();
   await assertLayout(page);
-  await banner.getByRole("button", { name: "Try Again" }).click();
+  await banner.getByRole("button", { name: "Try again" }).click();
   await expect(banner).toContainText("Could not reach the server");
-  await banner.getByRole("button", { name: "Try Again" }).click();
+  await banner.getByRole("button", { name: "Try again" }).click();
   await expect(saved(page)).toBeVisible();
   expect(await storedSettings()).toMatchObject({ slide: 45, excluded: ["Negroni"] });
 });
@@ -491,7 +491,7 @@ test("offers sign-in when a preview refresh is judged as the paired display", as
   await open(page);
   await query("UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 minute'");
   const response = page.waitForResponse((r) => r.url().endsWith("/api/v1/promotion/preview"));
-  await page.getByRole("button", { name: "Refresh Preview" }).click();
+  await page.getByRole("button", { name: "Refresh preview" }).click();
   expect((await (await response).json()).error.code).toBe("FORBIDDEN_SCOPE");
   await expect(page.getByRole("link", { name: "Sign in again" })).toBeVisible();
 });
@@ -636,7 +636,7 @@ test("removes an excluded Cocktail deleted during page load, keeping other edits
 
   await missing.getByRole("button", { name: "Remove" }).click();
   await expect(missing).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Cocktail Overrides" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Cocktail overrides" })).toBeFocused();
   await expect(page.getByText("No such cocktail.")).toHaveCount(0);
   await expect(slideInput(page)).toHaveValue("12");
   await expect(pinned(page)).toHaveText(["Negroni"]);
@@ -747,7 +747,7 @@ test("warns about a restored draft the saved settings have moved past, and still
   const token = await seedWriteToken(userProfileId);
   const negroni = await seedCocktail("Negroni");
   await open(page);
-  const conflict = page.getByRole("alert").filter({ hasText: "409 CONFLICT" });
+  const conflict = page.getByRole("alert").filter({ hasText: "Another host just changed these settings" });
 
   await slideInput(page).fill("22");
   const started = await storedDraft(page);
@@ -777,7 +777,7 @@ test("warns about a restored draft the saved settings have moved past, and still
   await changeElsewhere(context, token, 50);
   await comeBack(page);
   await saveButton(page).click();
-  await conflict.getByRole("button", { name: "Overwrite with My Changes" }).click();
+  await conflict.getByRole("button", { name: "Overwrite with my changes" }).click();
   await expect(saved(page)).toBeVisible();
   await expect(restoredNote(page)).toHaveCount(0);
   expect(await storedDraft(page)).toBeNull();
@@ -842,5 +842,5 @@ test("treats a restored draft with no starting version as out of date", async ({
   await expect(slideInput(page)).toHaveValue("22");
   await expect(staleNote(page)).toBeVisible();
   await saveButton(page).click();
-  await expect(page.getByRole("alert").filter({ hasText: "409 CONFLICT" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Another host just changed these settings" })).toBeVisible();
 });

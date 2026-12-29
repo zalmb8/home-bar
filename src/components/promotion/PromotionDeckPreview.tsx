@@ -15,7 +15,7 @@ type Slide = Preview["slides"][number];
 
 const pill = "inline-flex max-w-full rounded-xl border px-2 py-0.5 text-xs wrap-anywhere";
 const amberPill = `${pill} border-amber-500 text-amber-300`;
-const REASONS = { NOT_MAKEABLE: "Not Makeable", NO_HERO_PHOTO: "No Hero Photo" } as const;
+const REASONS = { NOT_MAKEABLE: "Not Makeable", NO_HERO_PHOTO: "No cover photo" } as const;
 
 /** A crossed-out box, deliberately without finder patterns, so that no scanner reads it as a code. */
 function QrPlaceholder() {
@@ -122,10 +122,10 @@ export function PromotionDeckPreview({ version, onSignedOut }: { version: number
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="preview-heading" className="text-lg font-semibold">
-          Deck Preview
+          Deck preview
         </h2>
         <button type="button" className={buttonSecondary} disabled={!hydrated || loading} onClick={() => setRefresh((n) => n + 1)}>
-          Refresh Preview
+          Refresh preview
         </button>
       </div>
       <p className="text-sm text-neutral-400">Shows the saved settings.</p>
@@ -147,10 +147,10 @@ export function PromotionDeckPreview({ version, onSignedOut }: { version: number
           {preview.ineligiblePinnedCocktails.length > 0 && (
             <div
               role="region"
-              aria-label="Ineligible Pinned Cocktails"
+              aria-label="Ineligible pinned cocktails"
               className="space-y-2 rounded-lg border border-amber-500 bg-amber-950 p-3"
             >
-              <h3 className="font-semibold text-amber-200">Ineligible Pinned Cocktails</h3>
+              <h3 className="font-semibold text-amber-200">Ineligible pinned cocktails</h3>
               <ul className="space-y-2">
                 {preview.ineligiblePinnedCocktails.map((item) => (
                   <li key={item.cocktailId} className="space-y-1">
@@ -168,7 +168,7 @@ export function PromotionDeckPreview({ version, onSignedOut }: { version: number
                 ))}
               </ul>
               <p className="text-sm text-amber-100">
-                Saved pins stay active and appear automatically once all required ingredients are In Stock and a Hero Photo
+                Saved pins stay active and appear automatically once all required ingredients are In Stock and a cover photo
                 is set.
               </p>
             </div>
@@ -177,7 +177,7 @@ export function PromotionDeckPreview({ version, onSignedOut }: { version: number
             <div data-testid="preview-standby" className="space-y-3 rounded-lg border border-neutral-700 bg-neutral-950 p-4 text-center">
               <p className="text-xl font-semibold">Welcome to the Home Bar</p>
               <p className="text-sm text-neutral-400">
-                Paired displays show this standby screen until a Makeable Cocktail has a Hero Photo.
+                Paired displays show this standby screen until a Makeable Cocktail has a cover photo.
               </p>
               <div className="flex justify-center text-left">
                 <QrPlaceholder />
