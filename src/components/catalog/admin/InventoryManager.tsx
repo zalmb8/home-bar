@@ -229,13 +229,17 @@ function DraftForm<T extends object, R = unknown>({
       onSaveSettled();
       return setFailure(result);
     }
-    clearDraft(draftKey);
+    // Once off screen, only touch storage that still holds what this form last did: a remounted card may
+    // have newer typing there, and a discard or sign-out may have emptied it.
+    const owns = mounted.current || JSON.stringify(readDraft(draftKey)) === JSON.stringify(latest.current);
+    if (owns) clearDraft(draftKey);
     let keepForm = false;
     if (savedForm && savedUpdatedAt) {
       const server = savedForm(result.data);
       const merged = keepEdits(latest.current, submitted, server);
       // Not if every draft was wiped meanwhile (sign-out, role loss): nothing may be written back.
       const unsaved =
+        owns &&
         wipes === draftWipes() &&
         JSON.stringify(latest.current) !== JSON.stringify(submitted) &&
         JSON.stringify(merged) !== JSON.stringify(server);
@@ -283,9 +287,10 @@ function DraftForm<T extends object, R = unknown>({
       ) : (
         fields
       )}
-      {keptEdits && (
-        <p role="status" className="text-sm text-emerald-300">
-          {keptMessage}
+      {/* Mounted before it has anything to say, like the toast's live region. */}
+      {method === "PATCH" && (
+        <p role="status" className={keptEdits ? "text-sm text-emerald-300" : "sr-only"}>
+          {keptEdits && keptMessage}
         </p>
       )}
       <Problem failure={failure} draft />
@@ -805,6 +810,11 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
     return () => clearTimeout(timer);
   }, [message]);
 
+  const removed = (id: string) => () => {
+    setResumed((current) => current.filter((one) => one.id !== id));
+    list.reload();
+  };
+
   // Changed in place, so a card does not jump or vanish under the finger that just tapped it.
   const apply = useCallback(
     (id: string, change: Parameters<Apply>[0]) => {
@@ -862,10 +872,7 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
                 toast={setMessage}
                 apply={(change) => apply(ingredient.id, change)}
                 onSaveSettled={refreshDrafts}
-                onDeleted={() => {
-                  setResumed((current) => current.filter((one) => one.id !== ingredient.id));
-                  list.reload();
-                }}
+                onDeleted={removed(ingredient.id)}
               />
             ))}
           </ul>
@@ -922,7 +929,7 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
               call={call}
               toast={setMessage}
               apply={(change) => apply(ingredient.id, change)}
-              onDeleted={list.reload}
+              onDeleted={removed(ingredient.id)}
               onSaveSettled={refreshDrafts}
             />
           ))}

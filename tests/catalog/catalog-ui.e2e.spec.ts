@@ -1309,6 +1309,75 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     }
   });
 
+  /** Starts a held ingredient rename, then searches its card off the screen. */
+  async function leaveMidSave(page: Page, duringSave?: string) {
+    await seedIngredient("Gin");
+    await seedIngredient("Rum");
+    await page.goto("/admin/inventory");
+    await page.getByRole("button", { name: `Edit ${name("Gin")}` }).click();
+    const form = page.getByRole("form", { name: /^Edit ingredient/ });
+    await form.getByLabel("Name").fill(name("Gin Sent"));
+    const release = await hold(page, "**/api/v1/ingredients/*", "PATCH");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(form.getByRole("button", { name: "Saving…" })).toBeVisible();
+    if (duringSave) await form.getByLabel("Name").fill(duringSave);
+    const box = page.getByLabel("Search ingredients");
+    await search(page, box, "ingredients", name("Rum"));
+    await expect(form).toHaveCount(0);
+    return { form, box, release };
+  }
+
+  const savedToast = (page: Page) => page.getByRole("status").getByText("Ingredient saved.");
+
+  coHostTest("#227: a late save leaves a newer draft typed in a remounted card", async ({ page, context }) => {
+    await signInCoHost(context);
+    const { form, box, release } = await leaveMidSave(page);
+    await box.fill("");
+    await form.getByLabel("Name").fill(name("Gin Newer"));
+    release();
+    await expect(savedToast(page)).toBeVisible();
+    await expect(form.getByLabel("Name")).toHaveValue(name("Gin Newer"));
+    await page.unroute("**/api/v1/ingredients/*");
+    await page.reload();
+    await expect(form.getByLabel("Name")).toHaveValue(name("Gin Newer"));
+  });
+
+  coHostTest("#227: a late save does not bring back a discarded draft", async ({ page, context }) => {
+    await signInCoHost(context);
+    const { release } = await leaveMidSave(page, name("Gin Typed"));
+    const banner = page.getByRole("region", { name: "Unsaved inventory drafts" });
+    await banner.getByRole("button", { name: /^Discard Ingredient edit/ }).click();
+    await expect(banner).toHaveCount(0);
+    release();
+    await expect(savedToast(page)).toBeVisible();
+    expect(await draftKeys(page)).toEqual([]);
+    await expect(banner).toHaveCount(0);
+  });
+
+  coHostTest("#227: a resumed ingredient deleted from the list stays deleted", async ({ page, context }) => {
+    await signInCoHost(context);
+    await seedManyRows();
+    const label = name("Ingredient 109");
+    const [row] = await query<{ id: string }>("SELECT id FROM canonical_ingredients WHERE name = $1", [label]);
+    await page.goto("/admin/inventory");
+    await page.evaluate(
+      ({ id, value }) => sessionStorage.setItem(`hb_draft:inventory:ingredient:${id}`, JSON.stringify(value)),
+      { id: row!.id, value: { name: "Half Typed", category: "spirit" } },
+    );
+    await page.reload();
+    await page.getByRole("button", { name: "Resume Ingredient edit: Half Typed" }).click();
+    await expect(resumedCards(page)).toBeVisible();
+    const box = page.getByLabel("Search ingredients");
+    await search(page, box, "ingredients", label);
+    await page.getByRole("button", { name: `Delete ${label}` }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete ingredient" }).click();
+    await expect(page.getByText("No ingredients found.")).toBeVisible();
+    await expect(resumedCards(page)).toHaveCount(0);
+    await box.fill("");
+    await expect(page.getByRole("list", { name: "Ingredients" }).getByRole("heading").first()).toBeVisible();
+    await expect(resumedCards(page)).toHaveCount(0);
+  });
+
   coHostTest("#227: a new ingredient or bottle cannot be edited while it saves", async ({ page, context }) => {
     await signInCoHost(context);
     await seedIngredient("Gin");
