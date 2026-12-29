@@ -28,7 +28,7 @@ export default async function PromotionPage() {
   const initialPaired = result.ok || (result.response.status !== 401 && result.response.status !== 403);
 
   return (
-    <main className="h-dvh w-screen cursor-none overflow-hidden bg-neutral-950 text-neutral-100 select-none">
+    <main className="h-dvh w-screen cursor-none overflow-hidden bg-bg text-ink select-none">
       <PromotionDisplayShell initialPaired={initialPaired} />
     </main>
   );

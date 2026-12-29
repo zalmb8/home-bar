@@ -59,6 +59,7 @@ It is one Next.js server with PostgreSQL and private media storage. See [securit
 | [`src/modules/media/`](../src/modules/media/) | Image pipeline, avatar ingestion, gated media streaming, deletion outbox and orphan sweeper, portable export |
 | [`src/modules/promotion/`](../src/modules/promotion/) | Deck and settings services, display polling client and offline store |
 | [`src/modules/reviews/`](../src/modules/reviews/) | Reviews, retained hides, moderation |
+| [`src/components/ui/`](../src/components/ui/) | Shared Apricot design primitives (`Button`, `Toast`, `Sheet`, `ConfirmDialog`, `Switch`, `SegmentedControl`, `Chip`, `Badge`, `Skeleton`, `icons`, `format`, `frame`) |
 | [`src/db/schema/`](../src/db/schema/) | Tables and constraints (the field-level source of truth); SQL migrations in [`drizzle/`](../drizzle/) |
 | [`src/lib/`](../src/lib/) | Error envelope, headers, cookies, pagination, OpenAPI registry, media blob store (local and R2) |
 

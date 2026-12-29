@@ -43,7 +43,7 @@ describe("the Promotion Display error boundary", () => {
 
     expect(html.replace(/<[^>]*>/g, "")).toBe("Home Bar — Reconnecting...");
     expect(html).not.toMatch(/Alpha|Ada|secret-stack|digest-123/);
-    for (const name of ["h-dvh", "w-screen", "cursor-none", "overflow-hidden", "bg-neutral-950", "select-none"]) {
+    for (const name of ["h-dvh", "w-screen", "cursor-none", "overflow-hidden", "bg-bg", "select-none"]) {
       expect(html).toContain(name);
     }
   });
