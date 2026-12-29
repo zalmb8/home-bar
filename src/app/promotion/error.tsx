@@ -35,8 +35,8 @@ export default function PromotionError({ reset }: { error: Error; reset: () => v
 
   // The boundary replaces the whole page, <main> included, so this repeats the page's classes.
   return (
-    <main className="h-dvh w-screen cursor-none overflow-hidden bg-neutral-950 text-neutral-100 select-none">
-      <section className="flex h-full w-full flex-col items-center justify-center gap-[3vh] bg-neutral-950 p-[4vmin] text-center">
+    <main className="h-dvh w-screen cursor-none overflow-hidden bg-bg text-ink select-none">
+      <section className="flex h-full w-full flex-col items-center justify-center gap-[3vh] bg-bg p-[4vmin] text-center">
         <h1 className="text-5xl font-semibold lg:text-7xl">Home Bar — Reconnecting...</h1>
       </section>
     </main>

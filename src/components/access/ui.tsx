@@ -7,25 +7,15 @@ import {
   buttonClasses,
   CheckIcon,
   CopyIcon,
-  errorTextClass,
   formatHostDateTime,
   formatUtcDateTime,
   inputFieldClass,
   SegmentedControl,
-  surfaceCardClass,
   textClass,
 } from "@/components/ui";
 
 import { apiFetch, describeFailure, isSessionExpired, type ApiResult } from "./api";
 import { signInHref } from "./format";
-
-// Kept for the guest screens. Admin components import from `@/components/ui`.
-export const buttonPrimary = buttonClasses({ variant: "primary" });
-export const buttonSecondary = buttonClasses();
-export const buttonDanger = buttonClasses({ variant: "danger" });
-export const inputClass = inputFieldClass;
-export const cardClass = `space-y-3 ${surfaceCardClass}`;
-export const errorClass = errorTextClass;
 
 const subscribeNever = () => () => {};
 /** False in server HTML, so controls stay disabled until their handlers exist. */
@@ -42,7 +32,7 @@ export function SessionExpiredBanner({ expired }: { expired: boolean }) {
   return (
     <div role="alert" className="rounded-xl border border-warn-border bg-warn-tint p-4">
       <p>Session expired — please sign in again</p>
-      <a className={`${buttonSecondary} mt-2`} href={signInHref(location.pathname + location.search)}>
+      <a className={`${buttonClasses()} mt-2`} href={signInHref(location.pathname + location.search)}>
         Sign in again
       </a>
     </div>
@@ -113,7 +103,7 @@ export function CopyButton({ value, label }: { value: string | (() => Promise<st
               rows={2}
               value={shown}
               onFocus={(event) => event.target.select()}
-              className={`${inputClass} break-all font-mono`}
+              className={`${inputFieldClass} break-all font-mono`}
             />
           </label>
           <Button onClick={dismiss}>Dismiss</Button>
