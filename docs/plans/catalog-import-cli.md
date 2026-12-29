@@ -145,6 +145,22 @@ Consolidated from PR #369 and PR #370 for Wave 2.
 - **Omitted ingredient `inStock` (`PR #370 DI-N5`):** An omitted `inStock` (`undefined`) on a manifest ingredient must leave existing server direct stock unchanged (never coerce to `false`).
 - **Single-read photo upload + digest check (`PR #370 SEC-N2`):** Read each photo file once under the `10_485_760`-byte cap, confirm its SHA-256 matches the preflight digest before uploading that exact buffer, and never log `absolutePath`.
 
+### Wave 3 Documentation Notes (from PR #373)
+
+- **Manifest is authoritative in default sync mode (recommend `--dry-run` first):**
+  - Omitted optional cocktail fields, bottle notes and photo `altText` clear the app-side values (`DI-N4`).
+  - An omitted bottle `inStock` defaults to `true`, whereas an omitted ingredient `inStock` leaves existing direct stock unchanged (`DI-N3`).
+  - When no manifest photo sets `isHero: true`, the first manifest photo (by `displayOrder`) becomes Hero (`DI-N2`).
+- **Replacing an image (`DI-N1`):** A replaced image file that keeps the exact same `altText` matches the existing photo through the `altText` fallback, so it is not uploaded. To replace an image, remove the old photo in the app or change its `altText` (a changed `altText` uploads the new image and leaves the old photo in the gallery).
+- **Recovery after interrupted uploads:**
+  - Check the gallery after a failed or interrupted upload (`DI-N5`).
+  - If a gallery's first upload was interrupted and left an untracked remote photo that blocks re-runs, remove that photo in the app and re-run (`RES-N1`).
+- **Error handling and exit behavior (`COR-N3`):**
+  - Stop the run immediately: `401`/`403`, network failures, and `429`/`503`/`504` once retries are exhausted.
+  - Recorded per item, and the run continues: `422`, `409`, `413`, `415`, a proxy `502`, and a per-photo `503 image_processing_timeout`.
+  - Also document the server-side image bounds: `10,000 px` per edge, `40 MP`, still formats only, `10 MB` (`PR #370 DI-N3`).
+- **Command (`SEC-N1`):** Suggest `npm run --silent cli:import-catalog -- ...` so npm does not echo local file paths before running.
+
 ## Closeout Distillation Checklist
 
 Before deleting this file in Wave 3:

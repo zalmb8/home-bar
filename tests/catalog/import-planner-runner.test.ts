@@ -367,6 +367,24 @@ describe("sync", () => {
     ]);
     expect(writes.some((call) => call.body.isHero === false)).toBe(false);
   });
+
+  it("reorders a gallery, keeping an unmanaged photo at the tail", async () => {
+    await run();
+    const [a, b] = gimlet().photos;
+    // Added in the app, ahead of the imported photos.
+    gimlet().photos.push({ id: "unmanaged", isHero: false, displayOrder: -1, altText: "Added in the app" });
+    const data = manifest();
+    data.cocktails[0]!.photos.reverse();
+
+    expect(await run(data)).toBe(0);
+    expect(server.writes()).toHaveLength(1);
+    expect(server.writes()[0]).toMatchObject({
+      method: "PUT",
+      path: `/api/v1/cocktails/${gimlet().id}/photos/order`,
+      body: { photoIds: [b.id, a.id, "unmanaged"] },
+    });
+    expect(err).toEqual([]);
+  });
 });
 
 describe("untracked galleries", () => {
@@ -405,6 +423,19 @@ describe("stale Idempotency-Key replays", () => {
     expect(gimlet().photos).toHaveLength(2);
     expect(server.writes().filter((call) => call.key?.includes("-retry-")).length).toBeGreaterThan(0);
     expect(summaryLine("Ingredients")).toContain("2 created");
+    expect(summaryLine("Cocktails")).toContain("1 created");
+  });
+
+  it("counts one created cocktail when the identical request replays a deleted one", async () => {
+    await run();
+    // Ingredients and bottles stay, so the cocktail's body and Idempotency-Key match the first run's.
+    server.cocktails = [];
+    expect(await run()).toBe(0);
+    const retries = server
+      .writes()
+      .filter((call) => call.path === "/api/v1/cocktails" && call.key?.includes("-retry-"));
+    expect(retries).toHaveLength(1);
+    expect(server.cocktails).toHaveLength(1);
     expect(summaryLine("Cocktails")).toContain("1 created");
   });
 
@@ -533,6 +564,21 @@ describe("stopping early", () => {
     expect(await run()).toBe(1);
     expect(summaryLine("Ingredients")).toContain("2 created");
     expect(server.writes()).toHaveLength(2);
+  });
+
+  it("counts an uploaded photo whose confirmation hit an outage", async () => {
+    let uploaded = false;
+    server.intercept = (call) => {
+      if (call.method === "POST" && call.path.endsWith("/photos")) uploaded = true;
+      else if (uploaded && call.method === "GET" && /\/cocktails\/[^/]+$/.test(call.path)) {
+        return server.error(503, "UNAVAILABLE");
+      }
+      return undefined;
+    };
+    expect(await run()).toBe(1);
+    expect(uploads()).toHaveLength(1);
+    expect(summaryLine("Photos")).toContain("1 created");
+    expect(err.join()).toContain("Import stopped");
   });
 
   it("counts the photo updates made before an outage", async () => {
