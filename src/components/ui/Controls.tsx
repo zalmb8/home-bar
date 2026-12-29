@@ -137,9 +137,10 @@ export type SegmentedNavProps = {
 export function SegmentedNav({ ariaLabel, options, replace = true, scroll = false, className }: SegmentedNavProps) {
   return (
     <nav aria-label={ariaLabel} className={join(segmentedTrack, className)}>
-      {options.map((option) => (
+      {options.map((option, index) => (
+        // Keyed by position: labels carry live counts and hrefs carry the filters.
         <Link
-          key={option.label}
+          key={index}
           href={option.href}
           prefetch={false}
           replace={replace}
