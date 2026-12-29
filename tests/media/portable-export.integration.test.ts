@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { gunzipSync } from "node:zlib";
 
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -796,6 +798,15 @@ describe("stall watchdog", () => {
   });
 });
 
+/**
+ * A full, synchronous garbage collection. Without it, `external` and `arrayBuffers` also count dead
+ * stream chunks, which V8 leaves until about 64 MiB of them pile up (more than the limits below).
+ */
+function fullGc(): () => void {
+  setFlagsFromString("--expose-gc");
+  return runInNewContext("gc") as () => void;
+}
+
 describe("memory flatness (ADR-001 512 MB)", () => {
   it("streams 150 incompressible derivatives without buffering the archive", async () => {
     const id = await cocktail("Fixture");
@@ -830,27 +841,33 @@ describe("memory flatness (ADR-001 512 MB)", () => {
         reason: "Off topic",
       })),
     );
+    // Only live memory is measured: everything is collected before each reading.
+    const gc = fullGc();
+    const usage = () => {
+      gc();
+      return process.memoryUsage();
+    };
     // Seeding garbage must not count as headroom for, or growth of, the export.
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    const base = process.memoryUsage();
+    const base = usage();
     const peak = { ...base };
     const sample = () => {
-      const now = process.memoryUsage();
+      const now = usage();
       for (const key of ["rss", "heapUsed", "external", "arrayBuffers"] as const) {
         peak[key] = Math.max(peak[key], now[key]);
       }
     };
-    const timer = setInterval(sample, 10);
     let received = 0;
-    try {
-      const response = await exportAs(host.cookie);
-      for await (const chunk of response.body! as unknown as AsyncIterable<Uint8Array>) {
-        received += chunk.byteLength;
+    // At the first chunk, so buffering ahead of the client shows, then every 2 MiB.
+    let nextSample = 0;
+    const response = await exportAs(host.cookie);
+    for await (const chunk of response.body! as unknown as AsyncIterable<Uint8Array>) {
+      received += chunk.byteLength;
+      if (received >= nextSample) {
         sample();
+        nextSample = received + 2 * 1024 * 1024;
       }
-    } finally {
-      clearInterval(timer);
     }
 
     const mb = (key: "rss" | "heapUsed" | "external" | "arrayBuffers") => (peak[key] - base[key]) / 1024 / 1024;
@@ -865,9 +882,9 @@ describe("memory flatness (ADR-001 512 MB)", () => {
         `archive ${(received / 1024 / 1024).toFixed(1)} MB\n`,
     );
     expect(received).toBeGreaterThan(55 * 1024 * 1024);
-    expect(deltas.heapUsed).toBeLessThan(40);
-    expect(deltas.external).toBeLessThan(40);
-    expect(deltas.arrayBuffers).toBeLessThan(40);
+    expect(deltas.heapUsed).toBeLessThan(20);
+    expect(deltas.external).toBeLessThan(20);
+    expect(deltas.arrayBuffers).toBeLessThan(20);
     expect(deltas.rss).toBeLessThan(100);
 
     // A second, unmeasured export: reading the manifest would have held the archive in memory.
