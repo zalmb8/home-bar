@@ -2,18 +2,22 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  describeActionError,
+  errorTextClass,
+  inputFieldClass,
+  Sheet,
+  Skeleton,
+  surfaceCardClass,
+  useToast,
+} from "@/components/ui";
 import { describeFailure, mayHaveApplied } from "./api";
 import {
-  buttonDanger,
-  buttonPrimary,
-  buttonSecondary,
-  cardClass,
-  ConfirmModal,
   CopyButton,
-  errorClass,
-  inputClass,
   LocalTime,
-  Modal,
   Pager,
   ResponsiveTable,
   SessionExpiredBanner,
@@ -22,6 +26,8 @@ import {
   useAdminList,
   useHydrated,
 } from "./ui";
+
+const card = `space-y-3 ${surfaceCardClass}`;
 
 const FILTERS = [
   ["active", "Active"],
@@ -54,6 +60,10 @@ export function ApiTokensManager() {
   const hydrated = useHydrated();
   const list = useAdminList<Token>("/api/v1/tokens", call);
   const labelInput = useRef<HTMLInputElement>(null);
+  const toast = useToast();
+  const listHeading = useRef<HTMLHeadingElement>(null);
+  // Set when a confirmed revocation goes through: the triggering row leaves with the reload.
+  const afterRevoke = useRef<HTMLElement | null>(null);
 
   const [label, setLabel] = useState("");
   const [scope, setScope] = useState("read");
@@ -101,14 +111,19 @@ export function ApiTokensManager() {
     list.reload();
   }
 
-  async function revoke(path: string) {
+  async function revoke(path: string, action: string) {
+    afterRevoke.current = null;
     setBusy(true);
     setActionError(null);
     const result = await call(path, "DELETE");
     setBusy(false);
+    if (result.ok) afterRevoke.current = listHeading.current;
     setConfirmingAll(false);
     setRevoking(null);
-    if (!result.ok) setActionError(describeFailure(result));
+    if (!result.ok) {
+      setActionError(describeFailure(result));
+      toast.show({ message: describeActionError(action, describeFailure(result)), tone: "error" });
+    }
     list.reload();
   }
 
@@ -116,7 +131,7 @@ export function ApiTokensManager() {
     <>
       <SessionExpiredBanner expired={expired} />
 
-      <section className={cardClass} aria-labelledby="create">
+      <section className={card} aria-labelledby="create">
         <h2 id="create" className="text-lg font-semibold">
           New API Token
         </h2>
@@ -131,7 +146,7 @@ export function ApiTokensManager() {
               required
               maxLength={80}
               autoComplete="off"
-              className={inputClass}
+              className={inputFieldClass}
             />
           </label>
           <fieldset className="space-y-2">
@@ -139,10 +154,11 @@ export function ApiTokensManager() {
             {SCOPES.map(([value, description]) => (
               <label
                 key={value}
-                className="flex min-h-[44px] items-center gap-3 rounded-lg border border-neutral-700 p-2 has-checked:border-amber-400"
+                className="flex min-h-[44px] items-center gap-3 rounded-lg border border-border-control p-2 has-checked:border-accent"
               >
                 <input
                   type="radio"
+                  className="accent-accent"
                   name="scope"
                   value={value}
                   checked={scope === value}
@@ -151,12 +167,12 @@ export function ApiTokensManager() {
                 />
                 <span className="min-w-0">
                   <span className="font-medium">{value}</span>
-                  <span className="block text-sm text-neutral-400">{description}</span>
+                  <span className="block text-sm text-ink-muted">{description}</span>
                 </span>
               </label>
             ))}
           </fieldset>
-          <div className="text-sm text-neutral-300">
+          <div className="text-sm text-ink-muted">
             <p>No API Token, whatever its scope, can ever:</p>
             <ul className="list-disc pl-5">
               <li>manage API Tokens</li>
@@ -170,7 +186,7 @@ export function ApiTokensManager() {
               value={preset}
               onChange={(event) => setPreset(event.target.value)}
               disabled={!hydrated}
-              className={inputClass}
+              className={inputFieldClass}
             >
               {PRESETS.map((days) => (
                 <option key={days} value={String(days)}>
@@ -191,24 +207,24 @@ export function ApiTokensManager() {
                   step="any"
                   value={amount}
                   onChange={(event) => setAmount(event.target.value)}
-                  className={inputClass}
+                  className={inputFieldClass}
                 />
               </label>
               <label className="min-w-0 flex-1 text-sm">
                 Unit
-                <select value={unit} onChange={(event) => setUnit(Number(event.target.value))} className={inputClass}>
+                <select value={unit} onChange={(event) => setUnit(Number(event.target.value))} className={inputFieldClass}>
                   <option value={3600}>hours</option>
                   <option value={DAY}>days</option>
                 </select>
               </label>
             </div>
           )}
-          {ttlInvalid && <p className={errorClass}>Choose between 1 hour and 365 days.</p>}
-          <button type="submit" className={buttonPrimary} disabled={!hydrated || busy || ttlInvalid || !label.trim()}>
+          {ttlInvalid && <p className={errorTextClass}>Choose between 1 hour and 365 days.</p>}
+          <Button type="submit" variant="primary" disabled={!hydrated || busy || ttlInvalid || !label.trim()}>
             Create API Token
-          </button>
+          </Button>
           {createError && (
-            <p role="alert" className={errorClass}>
+            <p role="alert" className={errorTextClass}>
               {createError}
             </p>
           )}
@@ -216,33 +232,41 @@ export function ApiTokensManager() {
       </section>
 
       {secret !== null && (
-        <Modal title="Your new API Token" onDismiss={dismissSecret} dismissable={false}>
-          <p role="alert" className="font-semibold text-amber-300">
+        <Sheet title="Your new API Token" onDismiss={dismissSecret} dismissable={false} fallbackFocusRef={listHeading}>
+          <p role="alert" className="font-semibold text-accent-2">
             Copy this token now — it will never be shown again.
           </p>
-          <p data-testid="token-secret" className="break-all rounded bg-white p-3 font-mono text-black">
+          <p data-testid="token-secret" className="break-all rounded-lg border border-border-control bg-bg p-3 font-mono">
             {secret}
           </p>
           <CopyButton label="Copy Token" value={secret} />
-          <button type="button" className={buttonPrimary} onClick={dismissSecret}>
+          <Button variant="primary" className="w-full" onClick={dismissSecret}>
             Done
-          </button>
-        </Modal>
+          </Button>
+        </Sheet>
       )}
 
       <section className="space-y-3" aria-labelledby="tokens">
-        <h2 id="tokens" className="text-lg font-semibold">
+        <h2 id="tokens" ref={listHeading} tabIndex={-1} className="text-lg font-semibold">
           API Tokens
         </h2>
         <StatusTabs options={FILTERS} value={list.status} onChange={list.setStatus} />
-        {list.error && <p className={errorClass}>{list.error}</p>}
-        {actionError && <p className={errorClass}>{actionError}</p>}
+        {list.error && <p role="alert" className={errorTextClass}>{list.error}</p>}
+        {actionError && <p role="alert" className={errorTextClass}>{actionError}</p>}
+        {!list.page && !list.error && (
+          <div aria-busy="true">
+            <p role="status" className="sr-only">
+              Loading API Tokens…
+            </p>
+            <Skeleton className="h-24" />
+          </div>
+        )}
         {list.page?.items.length === 0 && (
-          <div className={cardClass}>
+          <div className={card}>
             <p>No API Tokens to show.</p>
-            <button type="button" className={buttonSecondary} onClick={() => labelInput.current?.focus()}>
+            <Button onClick={() => labelInput.current?.focus()}>
               Create API Token
-            </button>
+            </Button>
           </div>
         )}
         {list.page && list.page.items.length > 0 && (
@@ -268,9 +292,7 @@ export function ApiTokensManager() {
                   <>
                     {token.createdByDisplayName}{" "}
                     {token.creatorIsFormerCoHost && (
-                      <span className="inline-block rounded bg-amber-400 px-2 text-xs font-semibold text-neutral-950">
-                        Former Co-Host
-                      </span>
+                      <Badge tone="warn">Former Co-Host</Badge>
                     )}
                   </>
                 ),
@@ -285,14 +307,13 @@ export function ApiTokensManager() {
                 header: "Actions",
                 cell: (token) =>
                   token.status !== "revoked" && (
-                    <button
-                      type="button"
-                      className={buttonDanger}
+                    <Button
+                      variant="danger"
                       disabled={busy}
                       onClick={() => setRevoking(token)}
                     >
                       Revoke
-                    </button>
+                    </Button>
                   ),
               },
             ]}
@@ -300,29 +321,33 @@ export function ApiTokensManager() {
         )}
         {list.page && <Pager page={list.page} move={list.move} />}
         {revoking && (
-          <ConfirmModal
+          <ConfirmDialog
+            returnFocusRef={afterRevoke}
+            fallbackFocusRef={listHeading}
             title={`Revoke ${revoking.label}?`}
             confirmLabel="Revoke token"
             busy={busy}
-            onConfirm={() => revoke(`/api/v1/tokens/${revoking.id}`)}
+            onConfirm={() => revoke(`/api/v1/tokens/${revoking.id}`, "revoke the token")}
             onCancel={() => setRevoking(null)}
           >
             <p>Scripts and integrations using this token stop working immediately.</p>
-          </ConfirmModal>
+          </ConfirmDialog>
         )}
-        <button type="button" className={buttonDanger} disabled={!hydrated} onClick={() => setConfirmingAll(true)}>
+        <Button variant="danger" disabled={!hydrated} onClick={() => setConfirmingAll(true)}>
           Revoke All API Tokens
-        </button>
+        </Button>
         {confirmingAll && (
-          <ConfirmModal
+          <ConfirmDialog
+            returnFocusRef={afterRevoke}
+            fallbackFocusRef={listHeading}
             title="Revoke all API Tokens?"
             confirmLabel="Revoke all"
             busy={busy}
-            onConfirm={() => revoke("/api/v1/tokens")}
+            onConfirm={() => revoke("/api/v1/tokens", "revoke all API Tokens")}
             onCancel={() => setConfirmingAll(false)}
           >
             <p>Every script and integration using an API Token stops working immediately.</p>
-          </ConfirmModal>
+          </ConfirmDialog>
         )}
       </section>
     </>

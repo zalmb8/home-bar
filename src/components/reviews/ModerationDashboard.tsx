@@ -1,22 +1,23 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import {
-  buttonDanger,
-  buttonPrimary,
-  buttonSecondary,
-  cardClass,
-  ConfirmModal,
-  errorClass,
-  inputClass,
-  LocalTime,
-  Modal,
-  Pager,
-  useHydrated,
-} from "@/components/access/ui";
+import { LocalTime, Pager, useHydrated } from "@/components/access/ui";
 import { countPhrase } from "@/components/access/format";
+import {
+  Badge,
+  Button,
+  CheckIcon,
+  CloseIcon,
+  ConfirmDialog,
+  errorTextClass,
+  type FocusRef,
+  inputFieldClass,
+  segmentedItemClasses,
+  Sheet,
+  surfaceCardClass,
+} from "@/components/ui";
 import { describe, request, type Failure, type Result } from "@/components/catalog/admin/api";
 import { clearDrafts } from "@/components/shell/AppHeader";
 import type {
@@ -28,10 +29,14 @@ import type {
 import { ReviewerAvatar } from "./ReviewerAvatar";
 import { countCodePoints, hideBody, MAX_REASON } from "./text";
 
+const card = `space-y-3 ${surfaceCardClass}`;
+
 interface Page<T> {
   items: T[];
   pagination: { limit: number; offset: number; total: number; hasMore: boolean };
 }
+
+type DialogFocus = { returnFocusRef: FocusRef; fallbackFocusRef: FocusRef };
 
 interface Named {
   id: string;
@@ -52,8 +57,6 @@ const INITIAL_HIDES: Filters & { orphanedOnly: boolean } = { ...noFilters, sort:
 
 const guestName = (guest: ModerationGuestProfile) => guest.displayName.trim() || "Unnamed guest";
 const actorLabel = { cohost: "Co-Host", api_token: "API Token" } as const;
-const pill = "inline-flex rounded-full border px-2 py-0.5 text-xs";
-const cardButton = `${buttonSecondary} px-3`;
 // Even columns on a phone, so that buttons of different widths do not wrap raggedly.
 const cardActions = "grid grid-cols-2 gap-2 md:flex md:flex-wrap";
 
@@ -125,8 +128,8 @@ function Select({
   const hydrated = useHydrated();
   return (
     <label className="block min-w-44 flex-1 space-y-1 text-sm md:max-w-56">
-      <span className="text-neutral-300">{label}</span>
-      <select className={inputClass} value={value} disabled={!hydrated} onChange={(event) => onChange(event.target.value)}>
+      <span className="text-ink-muted">{label}</span>
+      <select className={inputFieldClass} value={value} disabled={!hydrated} onChange={(event) => onChange(event.target.value)}>
         {options.map(([option, text]) => (
           <option key={option} value={option}>
             {text}
@@ -144,15 +147,13 @@ function ActiveFilters({ filters, onClear }: { filters: Filters; onClear: (key: 
         const filter = filters[key];
         return (
           filter && (
-            <button key={key} type="button" className={`${cardButton} max-w-full`} onClick={() => onClear(key)}>
+            <Button key={key} className="max-w-full" onClick={() => onClear(key)}>
               <span className="min-w-0 wrap-anywhere">
                 {key === "cocktail" ? "Cocktail" : "Author"}: <bdi>{filter.name}</bdi>
               </span>
-              <span aria-hidden="true" className="ml-2">
-                ✕
-              </span>
+              <CloseIcon className="ml-2 shrink-0" />
               <span className="sr-only">, clear filter</span>
-            </button>
+            </Button>
           )
         );
       })}
@@ -172,8 +173,8 @@ const CocktailLink = ({ id, name }: { id: string; name: string }) => (
 
 const Reason = ({ reason }: { reason: string | null }) => (
   <p className="whitespace-pre-wrap wrap-anywhere">
-    <span className="text-neutral-400">Reason: </span>
-    {reason === null ? <span className="text-neutral-400">No reason recorded</span> : <bdi>{reason}</bdi>}
+    <span className="text-ink-muted">Reason: </span>
+    {reason === null ? <span className="text-ink-muted">No reason recorded</span> : <bdi>{reason}</bdi>}
   </p>
 );
 
@@ -198,12 +199,10 @@ function ReviewCard({
 }) {
   const hidden = review.visibility === "hidden";
   return (
-    <li data-testid="moderation-review" className={cardClass}>
+    <li data-testid="moderation-review" className={card}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <CocktailLink id={review.cocktailId} name={review.cocktailName} />
-        <span className={`${pill} ${hidden ? "border-amber-500 text-amber-300" : "border-emerald-500 text-emerald-300"}`}>
-          {hidden ? "Hidden" : "Visible"}
-        </span>
+        {hidden && <Badge tone="warn">Hidden</Badge>}
       </div>
       <div className="flex items-center gap-3">
         <ReviewerAvatar avatarUrl={review.author.avatarUrl} displayName={review.author.displayName} />
@@ -211,8 +210,8 @@ function ReviewCard({
           <p className="font-medium wrap-anywhere">
             <bdi>{review.author.displayName}</bdi>
           </p>
-          <p className="text-sm text-neutral-400">
-            <span className="text-amber-300">{review.rating.toFixed(1)} ★</span> · <LocalTime iso={review.updatedAt} />
+          <p className="text-sm text-ink-muted">
+            <span className="text-accent-2">{review.rating.toFixed(1)} ★</span> · <LocalTime iso={review.updatedAt} />
           </p>
         </div>
       </div>
@@ -222,7 +221,7 @@ function ReviewCard({
         </p>
       )}
       {review.moderation && (
-        <div className="space-y-1 rounded-lg border border-amber-700 bg-amber-950/30 p-3 text-sm">
+        <div className="space-y-1 border-l-2 border-warn-border pl-3 text-sm">
           <p>
             Hidden by {actorLabel[review.moderation.hiddenByActorType]} · <LocalTime iso={review.moderation.hiddenAt} />
           </p>
@@ -230,28 +229,28 @@ function ReviewCard({
         </div>
       )}
       <div className={cardActions}>
-        <button type="button" className={cardButton} disabled={disabled} onClick={onHide}>
+        <Button disabled={disabled} onClick={onHide}>
           {hidden ? "Edit hide reason" : "Hide"}
-        </button>
+        </Button>
         {hidden && (
-          <button type="button" className={cardButton} disabled={disabled} onClick={onUnhide}>
+          <Button disabled={disabled} onClick={onUnhide}>
             Show again
-          </button>
+          </Button>
         )}
-        <button type="button" className={`${buttonDanger} px-3`} disabled={disabled} onClick={onDelete}>
+        <Button variant="danger" disabled={disabled} onClick={onDelete}>
           Delete
-        </button>
+        </Button>
       </div>
-      <div className={`${cardActions} border-t border-neutral-800 pt-3`}>
-        <button type="button" className={cardButton} disabled={disabled} onClick={onFilterCocktail}>
+      <div className={`${cardActions} border-t border-border-subtle pt-3`}>
+        <Button disabled={disabled} onClick={onFilterCocktail}>
           This cocktail only
-        </button>
-        <button type="button" className={cardButton} disabled={disabled} onClick={onFilterAuthor}>
+        </Button>
+        <Button disabled={disabled} onClick={onFilterAuthor}>
           This author only
-        </button>
-        <button type="button" className={`${buttonDanger} px-3`} disabled={disabled} onClick={onRemoveGuest}>
+        </Button>
+        <Button variant="danger" disabled={disabled} onClick={onRemoveGuest}>
           Remove guest data…
-        </button>
+        </Button>
       </div>
     </li>
   );
@@ -273,17 +272,15 @@ function HideCard({
   onRemoveGuest: () => void;
 }) {
   return (
-    <li data-testid="retained-hide" className={cardClass}>
+    <li data-testid="retained-hide" className={card}>
       <CocktailLink id={hide.cocktailId} name={hide.cocktailName} />
       <p className="font-medium wrap-anywhere">
         <bdi>{hide.authorDisplayName}</bdi>
       </p>
       <p>
-        <span
-          className={`${pill} ${hide.hasActiveReview ? "border-neutral-600 text-neutral-300" : "border-amber-500 text-amber-300"}`}
-        >
+        <Badge tone={hide.hasActiveReview ? "neutral" : "warn"}>
           {hide.hasActiveReview ? "Active hidden review" : "Guest deleted review — still hidden"}
-        </span>
+        </Badge>
       </p>
       <div className="space-y-1 text-sm">
         <p>
@@ -292,18 +289,18 @@ function HideCard({
         <Reason reason={hide.reason} />
       </div>
       <div className={cardActions}>
-        <button type="button" className={cardButton} disabled={disabled} onClick={onClear}>
+        <Button disabled={disabled} onClick={onClear}>
           Clear hide
-        </button>
-        <button type="button" className={cardButton} disabled={disabled} onClick={onFilterCocktail}>
+        </Button>
+        <Button disabled={disabled} onClick={onFilterCocktail}>
           This cocktail only
-        </button>
-        <button type="button" className={cardButton} disabled={disabled} onClick={onFilterAuthor}>
+        </Button>
+        <Button disabled={disabled} onClick={onFilterAuthor}>
           This author only
-        </button>
-        <button type="button" className={`${buttonDanger} px-3`} disabled={disabled} onClick={onRemoveGuest}>
+        </Button>
+        <Button variant="danger" disabled={disabled} onClick={onRemoveGuest}>
           Remove guest data…
-        </button>
+        </Button>
       </div>
     </li>
   );
@@ -321,33 +318,33 @@ function GuestCard({
   const name = guestName(guest);
   const ready = guest.profilePurgeEligible;
   return (
-    <li data-testid="guest-profile" className={cardClass}>
+    <li data-testid="guest-profile" className={card}>
       <div className="flex items-center gap-3">
         <ReviewerAvatar avatarUrl={guest.avatarUrl} displayName={name} />
         <div className="min-w-0">
           <p className="font-medium wrap-anywhere">
             <bdi>{name}</bdi>
           </p>
-          <p className="text-sm text-neutral-400">
+          <p className="text-sm text-ink-muted">
             Joined <LocalTime iso={guest.createdAt} />
           </p>
         </div>
       </div>
-      <p className="font-mono text-xs break-all text-neutral-400">User ID: {guest.userId}</p>
+      <p className="font-mono text-xs break-all text-ink-muted">User ID: {guest.userId}</p>
       {(guest.reviewCount > 0 || guest.hideCount > 0) && (
         <p className="text-sm">{countPhrase([guest.reviewCount, "review"], [guest.hideCount, "hide"])}</p>
       )}
       <p>
-        <span
-          className={`${pill} ${ready ? "border-amber-500 text-amber-300" : "border-neutral-600 text-neutral-300"}`}
-        >
-          {ready ? "Ready to purge" : "Has reviews or hidden reviews"}
-        </span>
+        {ready ? (
+          <Badge tone="warn">Ready to purge</Badge>
+        ) : (
+          <span className="text-sm text-ink-muted">Has reviews or hidden reviews</span>
+        )}
       </p>
       <div className="flex">
-        <button type="button" className={`${buttonDanger} w-full px-3 md:w-auto`} disabled={disabled} onClick={onRemove}>
+        <Button variant="danger" className="w-full md:w-auto" disabled={disabled} onClick={onRemove}>
           {ready ? "Purge guest profile" : "Remove guest…"}
-        </button>
+        </Button>
       </div>
     </li>
   );
@@ -356,7 +353,7 @@ function GuestCard({
 function ActionError({ message }: { message: string | null }) {
   return (
     message && (
-      <p role="alert" className={errorClass}>
+      <p role="alert" className={errorTextClass}>
         {message}
       </p>
     )
@@ -368,7 +365,9 @@ function HideDialog({
   call,
   onClose,
   onDone,
+  focus,
 }: {
+  focus: DialogFocus;
   review: ModerationReview;
   call: Call;
   onClose: () => void;
@@ -396,12 +395,12 @@ function HideDialog({
   }
 
   return (
-    <Modal title={rehide ? "Update hide reason" : "Hide review"} onDismiss={onClose} dismissable={!busy}>
+    <Sheet title={rehide ? "Update hide reason" : "Hide review"} onDismiss={onClose} dismissable={!busy} {...focus}>
       <p className="text-sm">
         Hiding excludes this Review from guests, Aggregate Ratings, and Promotion Mode. The hide stays active even
         if the author edits or self-deletes and resubmits.
       </p>
-      <p className="text-sm text-neutral-400 wrap-anywhere">
+      <p className="text-sm text-ink-muted wrap-anywhere">
         <bdi className="block">{review.author.displayName}</bdi>on <bdi>{review.cocktailName}</bdi>
       </p>
       <div className="space-y-1">
@@ -418,23 +417,23 @@ function HideDialog({
             setReason(event.target.value);
             setFieldError(null);
           }}
-          className={`${inputClass} ${tooLong || fieldError ? "border-red-500" : ""}`}
+          className={`${inputFieldClass} ${tooLong || fieldError ? "border-danger-border!" : ""}`}
         />
-        <p className={`text-right text-sm ${tooLong ? "font-semibold text-red-300" : "text-neutral-400"}`}>
+        <p className={`text-right text-sm ${tooLong ? "font-semibold text-danger" : "text-ink-muted"}`}>
           {count} / {MAX_REASON}
         </p>
         <ActionError message={fieldError} />
       </div>
       <ActionError message={error} />
       <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" className={buttonSecondary} disabled={busy} onClick={onClose}>
+        <Button disabled={busy} onClick={onClose}>
           Cancel
-        </button>
-        <button type="button" className={buttonPrimary} disabled={busy || tooLong} onClick={save}>
+        </Button>
+        <Button variant="primary" disabled={busy || tooLong} onClick={save}>
           {rehide ? "Save reason" : "Hide review"}
-        </button>
+        </Button>
       </div>
-    </Modal>
+    </Sheet>
   );
 }
 
@@ -445,8 +444,10 @@ function RemovalDialog({
   call,
   onClose,
   onDone,
+  focus,
   children,
 }: {
+  focus: DialogFocus;
   title: string;
   confirmLabel: string;
   path: string;
@@ -468,10 +469,17 @@ function RemovalDialog({
   }
 
   return (
-    <ConfirmModal title={title} confirmLabel={confirmLabel} busy={busy} onConfirm={confirm} onCancel={onClose}>
+    <ConfirmDialog
+      title={title}
+      confirmLabel={confirmLabel}
+      busy={busy}
+      onConfirm={confirm}
+      onCancel={onClose}
+      {...focus}
+    >
       {children}
       <ActionError message={error} />
-    </ConfirmModal>
+    </ConfirmDialog>
   );
 }
 
@@ -507,7 +515,9 @@ function GuestRemovalDialog({
   call,
   onClose,
   onChanged,
+  focus,
 }: {
+  focus: DialogFocus;
   guest: Named;
   resume: boolean;
   call: Call;
@@ -520,6 +530,12 @@ function GuestRemovalDialog({
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // A step swap removes the button that was pressed, so move focus to the new step.
+  const step = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (removal) step.current?.focus();
+  }, [removal]);
 
   const message = (result: Failure) =>
     result.status === 404 ? "This guest profile no longer exists." : describe(result);
@@ -553,14 +569,14 @@ function GuestRemovalDialog({
   }
 
   const close = (label: string) => (
-    <button type="button" className={buttonSecondary} disabled={busy} onClick={onClose}>
+    <Button disabled={busy} onClick={onClose}>
       {label}
-    </button>
+    </Button>
   );
   const danger = (label: string, action: () => void) => (
-    <button type="button" className={buttonDanger} disabled={busy} onClick={action}>
+    <Button variant="danger" disabled={busy} onClick={action}>
       {label}
-    </button>
+    </Button>
   );
   const actions = "flex flex-wrap justify-end gap-2";
   const remaining = countPhrase(
@@ -568,14 +584,14 @@ function GuestRemovalDialog({
     [conflict?.retainedHides ?? 0, "hide"],
   );
   const counts = remaining && <p>Remaining: {remaining}.</p>;
-  const warning = "space-y-1 rounded-lg border border-amber-500 bg-amber-950/40 p-3 text-sm";
+  const warning = "space-y-1 rounded-lg border border-warn-border bg-warn-tint p-3 text-sm";
 
   return (
-    <Modal title="Remove guest reviews and profile" onDismiss={onClose} dismissable={!busy}>
+    <Sheet title="Remove guest reviews and profile" onDismiss={onClose} dismissable={!busy} {...focus}>
       <p className="font-medium wrap-anywhere">
         <bdi>{guest.name}</bdi>
       </p>
-      <p className="font-mono text-xs break-all text-neutral-400">User ID: {guest.id}</p>
+      <p className="font-mono text-xs break-all text-ink-muted">User ID: {guest.id}</p>
       {!removal && !resumed ? (
         <>
           {conflict && (
@@ -597,7 +613,7 @@ function GuestRemovalDialog({
       ) : (
         <>
           {(removal || !conflict) && (
-            <p role="status" className="text-sm text-emerald-300">
+            <p role="status" className="text-sm text-ready">
               {removal
                 ? removedSummary(removal)
                 : "This guest has no reviews or hidden reviews left."}
@@ -605,22 +621,22 @@ function GuestRemovalDialog({
           )}
           {removal && !removal.profilePurgeEligible ? (
             <>
-              <p className="text-sm">
+              <h3 ref={step} tabIndex={-1} className="text-sm">
                 All reviews and hidden reviews removed. Active Household Co-Host profiles cannot be purged.
-              </p>
-              <div className={actions}>{close("Close")}</div>
+              </h3>
             </>
           ) : purge ? (
             <>
-              <p role="status" className="text-sm text-emerald-300">
+              <p role="status" className="text-sm text-ready">
                 Guest profile purged. Sessions revoked: {purge.sessionsRevoked}.{" "}
                 {purge.avatarCleanupEnqueued ? "Stored avatar queued for deletion." : "There was no stored avatar."}
               </p>
-              <div className={actions}>{close("Close")}</div>
             </>
           ) : (
-            <section aria-label="Step 2" className="space-y-3 rounded-lg border border-red-500 p-3">
-              <h3 className="font-semibold">Step 2: Permanently purge guest profile and avatar</h3>
+            <section aria-label="Step 2" className="space-y-3 border-t border-danger-border pt-3">
+              <h3 ref={step} tabIndex={-1} className="font-semibold">
+                Step 2: Permanently purge guest profile and avatar
+              </h3>
               <p className="text-sm">
                 Removes the guest&apos;s profile, active sessions and stored avatar copy, which also excludes them from
                 future exports. This cannot be undone.
@@ -645,7 +661,7 @@ function GuestRemovalDialog({
           )}
         </>
       )}
-    </Modal>
+    </Sheet>
   );
 }
 
@@ -667,6 +683,14 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  // Set once a dialog has changed the list: the row that opened it may be about to leave.
+  const afterChange = useRef<HTMLElement | null>(null);
+  const focus: DialogFocus = { returnFocusRef: afterChange, fallbackFocusRef: panel };
+  const openDialog = (next: Dialog) => {
+    afterChange.current = null;
+    setDialog(next);
+  };
 
   // The server rendered the first page of the untouched queue.
   const reviews = usePage<ModerationReview>(
@@ -712,13 +736,12 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
   };
   const reload = () => setVersion((value) => value + 1);
 
-  function done(success: string) {
-    return (result: Result<unknown>) => {
-      setDialog(null);
-      setError(null);
-      setNotice(result.ok ? success : "That item no longer exists. The list was refreshed.");
-      reload();
-    };
+  function done(result: Result<unknown>, success: string, removesRow = false) {
+    if (removesRow || !result.ok) afterChange.current = panel.current;
+    setDialog(null);
+    setError(null);
+    setNotice(result.ok ? success : "That item no longer exists. The list was refreshed.");
+    reload();
   }
 
   async function unhide(review: ModerationReview) {
@@ -727,12 +750,12 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
     setError(null);
     const result = await call(`/api/v1/reviews/${review.id}/unhide`, "POST");
     setBusy(false);
-    if (result.ok || result.status === 404) return done("Review is visible again.")(result);
+    if (result.ok || result.status === 404) return done(result, "Review is visible again.");
     setError(describe(result));
   }
 
   const disabled = !hydrated || busy;
-  const removeGuest = (guest: Named) => setDialog({ kind: "guest", guest });
+  const removeGuest = (guest: Named) => openDialog({ kind: "guest", guest });
   const tabs = [
     ["queue", "Reviews queue"],
     ["hides", "Hidden reviews"],
@@ -743,7 +766,11 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
 
   return (
     <div className="space-y-3">
-      <div role="tablist" aria-label="Moderation views" className="grid grid-cols-3 gap-2 md:flex">
+      <div
+        role="tablist"
+        aria-label="Moderation views"
+        className="grid grid-cols-3 gap-1 rounded-xl border border-border-subtle bg-surface p-1"
+      >
         {tabs.map(([value, label]) => (
           <button
             key={value}
@@ -751,7 +778,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
             role="tab"
             aria-selected={tab === value}
             disabled={!hydrated}
-            className={`${tab === value ? buttonPrimary : buttonSecondary} px-2 md:px-4`}
+            className={segmentedItemClasses(tab === value)}
             onClick={() => {
               setTab(value);
               setNotice(null);
@@ -763,7 +790,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
           </button>
         ))}
       </div>
-      <div role="tabpanel" aria-label={tabLabel} className="space-y-3">
+      <div ref={panel} tabIndex={-1} role="tabpanel" aria-label={tabLabel} className="space-y-3">
         <div className="flex flex-wrap items-end gap-2">
           {tab === "queue" ? (
             <>
@@ -791,19 +818,18 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
             </>
           ) : tab === "hides" ? (
             <>
-              <button
-                type="button"
+              <Button
                 role="checkbox"
                 aria-checked={hides.orphanedOnly}
                 disabled={!hydrated}
-                className={`${buttonSecondary} w-full gap-2 md:w-auto`}
+                className="w-full gap-2 md:w-auto"
                 onClick={() => setHides((value) => ({ ...value, orphanedOnly: !value.orphanedOnly, offset: 0 }))}
               >
-                <span aria-hidden="true" className="text-lg text-amber-300">
-                  {hides.orphanedOnly ? "☑" : "☐"}
+                <span aria-hidden="true" className="flex h-5 w-5 items-center justify-center rounded border border-border-control">
+                  {hides.orphanedOnly && <CheckIcon className="text-ready" />}
                 </span>
                 Only reviews the guest deleted
-              </button>
+              </Button>
               <Select
                 label="Sort"
                 value={hides.sort}
@@ -819,13 +845,13 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
         {tab !== "guests" && (
           <ActiveFilters filters={tab === "queue" ? queue : hides} onClear={(key) => patch({ [key]: null })} />
         )}
-        <p role="status" className="text-sm text-emerald-300 empty:hidden">
+        <p role="status" className="text-sm text-ready empty:hidden">
           {notice}
         </p>
         <ActionError message={error ?? current.error} />
-        {current.loading && <p className="text-sm text-neutral-400">Loading…</p>}
+        {current.loading && <p className="text-sm text-ink-muted">Loading…</p>}
         {current.page && current.page.items.length === 0 && !current.loading && (
-          <p className="text-neutral-400">{emptyText}</p>
+          <p className="text-ink-muted">{emptyText}</p>
         )}
         {tab === "queue" ? (
           <ul aria-label="Reviews" className="space-y-3">
@@ -834,9 +860,9 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
                 key={review.id}
                 review={review}
                 disabled={disabled}
-                onHide={() => setDialog({ kind: "hide", review })}
+                onHide={() => openDialog({ kind: "hide", review })}
                 onUnhide={() => void unhide(review)}
-                onDelete={() => setDialog({ kind: "delete", review })}
+                onDelete={() => openDialog({ kind: "delete", review })}
                 onFilterCocktail={() => patch({ cocktail: { id: review.cocktailId, name: review.cocktailName } })}
                 onFilterAuthor={() => patch({ author: { id: review.author.userId, name: review.author.displayName } })}
                 onRemoveGuest={() => removeGuest({ id: review.author.userId, name: review.author.displayName })}
@@ -850,7 +876,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
                 key={hide.id}
                 hide={hide}
                 disabled={disabled}
-                onClear={() => setDialog({ kind: "clear", hide })}
+                onClear={() => openDialog({ kind: "clear", hide })}
                 onFilterCocktail={() => patch({ cocktail: { id: hide.cocktailId, name: hide.cocktailName } })}
                 onFilterAuthor={() => patch({ author: { id: hide.authorUserId, name: hide.authorDisplayName } })}
                 onRemoveGuest={() => removeGuest({ id: hide.authorUserId, name: hide.authorDisplayName })}
@@ -865,7 +891,7 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
                 guest={guest}
                 disabled={disabled}
                 onRemove={() =>
-                  setDialog({
+                  openDialog({
                     kind: "guest",
                     guest: { id: guest.userId, name: guestName(guest) },
                     resume: guest.profilePurgeEligible,
@@ -890,55 +916,68 @@ export function ModerationDashboard({ initial }: { initial: Page<ModerationRevie
 
       {dialog?.kind === "hide" && (
         <HideDialog
+          focus={focus}
           review={dialog.review}
           call={call}
           onClose={() => setDialog(null)}
-          onDone={done(dialog.review.visibility === "hidden" ? "Hide reason saved." : "Review hidden.")}
+          onDone={(result) =>
+            done(
+              result,
+              dialog.review.visibility === "hidden" ? "Hide reason saved." : "Review hidden.",
+              queue.visibility !== "all",
+            )
+          }
         />
       )}
       {dialog?.kind === "delete" && (
         <RemovalDialog
+          focus={focus}
           title="Delete review?"
           confirmLabel="Delete permanently"
           path={`/api/v1/reviews/${dialog.review.id}`}
           call={call}
           onClose={() => setDialog(null)}
-          onDone={done("Review permanently deleted.")}
+          onDone={(result) => done(result, "Review permanently deleted.", true)}
         >
           <p className="text-sm">
             Permanently deletes this Review AND clears any hide on it, so this guest can submit a fresh, visible
             Review later.
           </p>
-          <p className="text-sm text-neutral-400 wrap-anywhere">
+          <p className="text-sm text-ink-muted wrap-anywhere">
             <bdi className="block">{dialog.review.author.displayName}</bdi>on <bdi>{dialog.review.cocktailName}</bdi>
           </p>
         </RemovalDialog>
       )}
       {dialog?.kind === "clear" && (
         <RemovalDialog
+          focus={focus}
           title="Clear hide?"
           confirmLabel="Clear hide"
           path={`/api/v1/moderation/hides/${dialog.hide.id}`}
           call={call}
           onClose={() => setDialog(null)}
-          onDone={done("Hide cleared.")}
+          onDone={(result) => done(result, "Hide cleared.", true)}
         >
           <p className="text-sm">
             Removes the hide for this guest on this Cocktail so they can submit a visible Review (or restores
             their active hidden Review to visible).
           </p>
-          <p className="text-sm text-neutral-400 wrap-anywhere">
+          <p className="text-sm text-ink-muted wrap-anywhere">
             <bdi className="block">{dialog.hide.authorDisplayName}</bdi>on <bdi>{dialog.hide.cocktailName}</bdi>
           </p>
         </RemovalDialog>
       )}
       {dialog?.kind === "guest" && (
         <GuestRemovalDialog
+          focus={focus}
           guest={dialog.guest}
           resume={dialog.resume ?? false}
           call={call}
           onClose={() => setDialog(null)}
-          onChanged={reload}
+          onChanged={() => {
+            afterChange.current = panel.current;
+            reload();
+          }}
         />
       )}
     </div>

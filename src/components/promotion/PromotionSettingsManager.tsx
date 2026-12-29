@@ -4,9 +4,21 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 
 import { signInHref } from "@/components/access/format";
-import { buttonPrimary, buttonSecondary, cardClass, errorClass, inputClass, LocalTime, useHydrated } from "@/components/access/ui";
+import { LocalTime, useHydrated } from "@/components/access/ui";
 import { describe, request, type Failure } from "@/components/catalog/admin/api";
 import { registerDraftCleanup } from "@/components/shell/AppHeader";
+import {
+  Badge,
+  Button,
+  buttonClasses,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  errorTextClass,
+  inputFieldClass,
+  segmentedItemClasses,
+  Skeleton,
+  surfaceCardClass,
+} from "@/components/ui";
 import type { CocktailCard } from "@/modules/catalog/read-service";
 import type { IneligiblePinnedCocktail, PromotionSettings } from "@/modules/promotion/deck-service";
 
@@ -31,10 +43,8 @@ import { signedOut } from "./admin-session";
 import { PromotionDeckPreview } from "./PromotionDeckPreview";
 
 const SETTINGS = "/api/v1/promotion/settings";
-const pill = "inline-flex rounded-full border px-2 py-0.5 text-xs";
-const amberPill = `${pill} border-amber-500 text-amber-300`;
 const panel = "space-y-2 rounded-lg border p-3";
-const pinButton = `${buttonSecondary} whitespace-nowrap !px-1`;
+const card = `space-y-3 ${surfaceCardClass}`;
 const OVERRIDES: [Override, string][] = [
   ["default", "Default"],
   ["pinned", "Pinned"],
@@ -247,9 +257,9 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
   const locked = !hydrated || busy === "reload";
   const stale = !!saved && baseUpdatedAt !== saved.updatedAt;
   const discardDraft = (
-    <button type="button" className={buttonSecondary} disabled={busy !== null} onClick={discard}>
+    <Button disabled={busy !== null} onClick={discard}>
       Discard draft
-    </button>
+    </Button>
   );
 
   return (
@@ -260,9 +270,9 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
         </Link>
       </p>
       {expired && (
-        <div role="alert" className={`${panel} border-amber-500 bg-amber-950`}>
+        <div role="alert" className={`${panel} border-warn-border bg-warn-tint`}>
           <p>Session expired — please sign in again. Unsaved edits are kept as a draft in this tab.</p>
-          <a className={buttonPrimary} href={signInHref("/admin/promotion")}>
+          <a className={buttonClasses()} href={signInHref("/admin/promotion")}>
             Sign in again
           </a>
         </div>
@@ -270,20 +280,23 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <div className="min-w-0 space-y-4">
           {loadError && (
-            <div role="alert" className={`${panel} border-red-500`}>
-              <p className={errorClass}>Could not load the settings. {loadError}</p>
-              <button
-                type="button"
-                className={buttonSecondary}
+            <div role="alert" className={`${panel} border-danger-border`}>
+              <p className={errorTextClass}>Could not load the settings. {loadError}</p>
+              <Button
                 disabled={busy !== null}
                 // With a draft on screen this is a reload: form locked, banners cleared, preview refetched.
                 onClick={() => void (saved ? reload() : readSettings())}
               >
                 Try again
-              </button>
+              </Button>
             </div>
           )}
-          {!draft && !loadError && <p role="status">Loading settings…</p>}
+          {!draft && !loadError && (
+            <div aria-busy="true" className="space-y-3">
+              <p role="status">Loading settings…</p>
+              <Skeleton className="h-40" />
+            </div>
+          )}
           {draft && saved && (
             <form
               noValidate
@@ -295,9 +308,9 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
               }}
             >
               {restored && dirty && (
-                <div className={`${panel} ${stale ? "border-amber-500" : "border-neutral-600"}`}>
+                <div className={`${panel} ${stale ? "border-warn-border" : "border-border-control"}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="min-w-0 text-sm text-neutral-300">
+                    <p className="min-w-0 text-sm text-ink-muted">
                       Restored unsaved draft
                       {restored.savedAt && (
                         <>
@@ -309,7 +322,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                     {discardDraft}
                   </div>
                   {stale && (
-                    <p role="alert" className="text-sm text-amber-300">
+                    <p role="alert" className="text-sm text-accent-2">
                       The saved settings changed after this draft was started. Discard the draft to see the current
                       settings, or save to choose which to keep.
                     </p>
@@ -317,7 +330,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                 </div>
               )}
               <fieldset disabled={locked} className="min-w-0 space-y-4">
-                <section aria-labelledby="rotation-heading" className={cardClass}>
+                <section aria-labelledby="rotation-heading" className={card}>
                   <h2 id="rotation-heading" className="text-lg font-semibold">
                     Rotation
                   </h2>
@@ -334,7 +347,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                   <label className="flex min-h-[44px] items-center gap-3">
                     <input
                       type="checkbox"
-                      className="h-11 w-11 shrink-0 accent-amber-400"
+                      className="h-11 w-11 shrink-0 accent-accent"
                       checked={draft.rotateComments}
                       onChange={(event) => {
                         const rotateComments = event.target.checked;
@@ -354,7 +367,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                     }
                   />
                   {draft.rotateComments && !invalid && Number(draft.commentSeconds) >= Number(draft.slideDuration) && (
-                    <p className="text-sm text-amber-300">
+                    <p className="text-sm text-accent-2">
                       Comments only rotate within a slide when Comment Rotation Interval is shorter than Slide Duration.
                     </p>
                   )}
@@ -377,7 +390,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
               </fieldset>
 
               {conflictAt !== null && (
-                <div role="alert" className={`${panel} border-amber-500 bg-amber-950`}>
+                <div role="alert" className={`${panel} border-warn-border bg-warn-tint`}>
                   <p className="font-semibold">Another host just changed these settings</p>
                   <p className="text-sm">
                     Someone saved newer settings
@@ -390,45 +403,44 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
                     . Your edits are still here.
                   </p>
                   <div className="grid gap-2 sm:flex sm:flex-wrap">
-                    <button type="button" className={buttonSecondary} disabled={busy !== null} onClick={() => void reload()}>
+                    <Button disabled={busy !== null} onClick={() => void reload()}>
                       Reload latest settings
-                    </button>
-                    <button
-                      type="button"
-                      className={buttonPrimary}
+                    </Button>
+                    <Button
+                      variant="danger"
                       disabled={busy !== null || invalid}
                       onClick={() => void save(true)}
                     >
                       Overwrite with my changes
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
               {saveError && (
-                <div role="alert" className={`${panel} border-red-500`}>
-                  <p className={errorClass}>{saveError}</p>
+                <div role="alert" className={`${panel} border-danger-border`}>
+                  <p className={errorTextClass}>{saveError}</p>
                   {Object.entries(fieldErrors).map(([key, message]) => (
-                    <p key={key} className={`${errorClass} wrap-anywhere`}>
+                    <p key={key} className={`${errorTextClass} wrap-anywhere`}>
                       {describeField(key, catalog)}: {message}
                     </p>
                   ))}
-                  <button type="button" className={buttonSecondary} disabled={busy !== null || invalid} onClick={() => void save()}>
+                  <Button disabled={busy !== null || invalid} onClick={() => void save()}>
                     Try again
-                  </button>
+                  </Button>
                 </div>
               )}
               <div>
                 <div className="flex flex-wrap items-center gap-3">
-                  <button type="submit" className={buttonPrimary} disabled={!hydrated || busy !== null || invalid}>
+                  <Button type="submit" variant="primary" disabled={!hydrated || busy !== null || invalid}>
                     {busy === "save" ? "Saving…" : "Save promotion settings"}
-                  </button>
-                  {dirty && <span className="text-sm text-amber-300">Unsaved changes</span>}
+                  </Button>
+                  {dirty && <span className="text-sm text-accent-2">Unsaved changes</span>}
                   {dirty && !restored && discardDraft}
-                  {invalid && <span className={errorClass}>Fix the rotation errors above to save.</span>}
+                  {invalid && <span className={errorTextClass}>Fix the rotation errors above to save.</span>}
                 </div>
                 {/* Always mounted, and empty until there is news, so that screen readers announce it. */}
                 <div role="status" data-testid="save-status">
-                  {notice && <p className={`${panel} mt-4 border-emerald-500 text-emerald-300`}>{notice}</p>}
+                  {notice && <p className={`${panel} mt-4 border-ready-border text-ready`}>{notice}</p>}
                 </div>
               </div>
             </form>
@@ -487,11 +499,11 @@ function Seconds({
         value={value}
         aria-invalid={!!error}
         aria-describedby={error ? `${id}-error` : undefined}
-        className={`${inputClass} ${error ? "border-red-500" : ""}`}
+        className={`${inputFieldClass} ${error ? "border-danger-border!" : ""}`}
         onChange={(event) => onChange(event.target.value)}
       />
       {error && (
-        <p id={`${id}-error`} className={errorClass}>
+        <p id={`${id}-error`} className={errorTextClass}>
           {error}
         </p>
       )}
@@ -505,7 +517,7 @@ function Thumb({ cocktail }: { cocktail: CocktailCard | undefined }) {
     // eslint-disable-next-line @next/next/no-img-element -- gated, pre-sized derivative (ADR-003)
     <img src={url} alt="" width={48} height={48} loading="lazy" draggable={false} className="h-12 w-12 shrink-0 rounded-lg object-cover" />
   ) : (
-    <span aria-hidden="true" className="h-12 w-12 shrink-0 rounded-lg border border-dashed border-neutral-600 bg-neutral-800" />
+    <span aria-hidden="true" className="h-12 w-12 shrink-0 rounded-lg border border-dashed border-border-control bg-surface-raised" />
   );
 }
 
@@ -570,18 +582,18 @@ function PinnedOrder({
   };
 
   return (
-    <section aria-labelledby="pinned-heading" className={cardClass}>
+    <section aria-labelledby="pinned-heading" className={card}>
       <h2 id="pinned-heading" ref={heading} tabIndex={-1} className="text-lg font-semibold">
         Pinned rotation order
       </h2>
-      <p className="text-sm text-neutral-400">
+      <p className="text-sm text-ink-muted">
         {draft.pinned.length ? "Pinned cocktails lead every rotation. Drag them or use the buttons." : "No pinned cocktails."}
       </p>
       <p role="status" className="sr-only">
         {announcement}
       </p>
       {draft.pinned.length > 0 && (
-        <ol aria-label="Pinned cocktails" className="space-y-2">
+        <ol aria-label="Pinned cocktails" className="divide-y divide-border-subtle border-t border-border-subtle">
           {draft.pinned.map((id, index) => {
             const name = nameOf(id, catalog, saved.ineligible);
             const error = fieldErrors[cocktailKey(id)];
@@ -598,55 +610,54 @@ function PinnedOrder({
                 onDragOver={(event) => dragged.current && event.preventDefault()}
                 onDrop={(event) => drop(event, index)}
                 onDragEnd={() => (dragged.current = null)}
-                className="cursor-grab space-y-2 rounded-lg border border-neutral-700 bg-neutral-900 p-3"
+                className="cursor-grab space-y-2 py-3"
               >
                 <div className="flex items-center gap-3">
-                  <span className="shrink-0 text-sm font-semibold text-neutral-400">{index + 1}.</span>
+                  <span className="shrink-0 text-sm font-semibold text-ink-muted">{index + 1}.</span>
                   <Thumb cocktail={byId.get(id)} />
                   <bdi className="min-w-0 flex-1 font-medium wrap-anywhere">{name}</bdi>
                 </div>
                 {reasonsFor(id).length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {reasonsFor(id).map((reason) => (
-                      <span key={reason} className={amberPill}>
+                      <Badge key={reason} tone="warn">
                         {REASONS[reason]}
-                      </span>
+                      </Badge>
                     ))}
                   </div>
                 )}
-                {error && <p className={errorClass}>{error}</p>}
+                {error && <p className={errorTextClass}>{error}</p>}
                 <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
+                  <Button
                     ref={register(`up:${id}`)}
                     aria-label={`Move ${name} up`}
-                    className={pinButton}
+                    className="whitespace-nowrap"
                     disabled={index === 0}
                     onClick={() => {
                       focusNext.current = [`up:${id}`, `down:${id}`];
                       move(id, index - 1, name);
                     }}
                   >
-                    ↑ Up
-                  </button>
-                  <button
-                    type="button"
+                    <ChevronUpIcon />
+                    Up
+                  </Button>
+                  <Button
                     ref={register(`down:${id}`)}
                     aria-label={`Move ${name} down`}
-                    className={pinButton}
+                    className="whitespace-nowrap"
                     disabled={index === draft.pinned.length - 1}
                     onClick={() => {
                       focusNext.current = [`down:${id}`, `up:${id}`];
                       move(id, index + 1, name);
                     }}
                   >
-                    ↓ Down
-                  </button>
-                  <button
-                    type="button"
+                    <ChevronDownIcon />
+                    Down
+                  </Button>
+                  <Button
                     ref={register(`unpin:${id}`)}
                     aria-label={`Unpin ${name}`}
-                    className={pinButton}
+                    className="whitespace-nowrap"
                     onClick={() => {
                       const neighbor = draft.pinned[index + 1] ?? draft.pinned[index - 1];
                       focusNext.current = neighbor ? [`unpin:${neighbor}`] : [];
@@ -655,7 +666,7 @@ function PinnedOrder({
                     }}
                   >
                     Unpin
-                  </button>
+                  </Button>
                 </div>
               </li>
             );
@@ -693,35 +704,38 @@ function Overrides({
   );
 
   return (
-    <section aria-labelledby="overrides-heading" className={cardClass}>
+    <section aria-labelledby="overrides-heading" className={card}>
       <h2 id="overrides-heading" ref={heading} tabIndex={-1} className="text-lg font-semibold">
         Cocktail overrides
       </h2>
       {catalogError && (
         <div role="alert" className="space-y-2">
-          <p className={errorClass}>Could not load the whole cocktail list. {catalogError}</p>
-          <button type="button" className={buttonSecondary} onClick={onRetry}>
+          <p className={errorTextClass}>Could not load the whole cocktail list. {catalogError}</p>
+          <Button onClick={onRetry}>
             Retry cocktail list
-          </button>
+          </Button>
         </div>
       )}
-      {!catalog && !catalogError && <p role="status">Loading cocktails…</p>}
+      {!catalog && !catalogError && (
+        <div aria-busy="true" className="space-y-3">
+          <p role="status">Loading cocktails…</p>
+          <Skeleton className="h-24" />
+        </div>
+      )}
       {/* Outside the search, which must not hide what blocks a save. */}
       {missing.length > 0 && (
-        <div className={`${panel} border-amber-500`}>
-          <p className="text-sm text-amber-300">
+        <div className={`${panel} border-warn-border`}>
+          <p className="text-sm text-accent-2">
             Still excluded, but not found. Anything listed here may have been deleted.
           </p>
-          <ul aria-label="Missing excluded cocktails" className="divide-y divide-neutral-800">
+          <ul aria-label="Missing excluded cocktails" className="divide-y divide-border-subtle">
             {missing.map((id, index) => {
               const error = fieldErrors[cocktailKey(id)];
               return (
                 <li key={id} data-testid="missing-excluded-row" className="space-y-2 py-2">
                   <div className="flex items-center gap-3">
                     <p className="min-w-0 flex-1 font-medium wrap-anywhere">{nameOf(id, catalog)}</p>
-                    <button
-                      type="button"
-                      className={buttonSecondary}
+                    <Button
                       aria-label={`Remove missing cocktail ${index + 1} of ${missing.length}`}
                       onClick={() => {
                         // This button goes away with its row.
@@ -730,9 +744,9 @@ function Overrides({
                       }}
                     >
                       Remove
-                    </button>
+                    </Button>
                   </div>
-                  {error && <p className={errorClass}>{error}</p>}
+                  {error && <p className={errorTextClass}>{error}</p>}
                 </li>
               );
             })}
@@ -745,7 +759,7 @@ function Overrides({
             <span>Search cocktails</span>
             <input
               type="search"
-              className={inputClass}
+              className={inputFieldClass}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               // Enter in a search box must not save the form.
@@ -753,9 +767,9 @@ function Overrides({
             />
           </label>
           {shown.length === 0 && (
-            <p className="text-sm text-neutral-400">{needle ? "No cocktails match." : "No cocktails yet."}</p>
+            <p className="text-sm text-ink-muted">{needle ? "No cocktails match." : "No cocktails yet."}</p>
           )}
-          <ul aria-label="Cocktail overrides" className="divide-y divide-neutral-800">
+          <ul aria-label="Cocktail overrides" className="divide-y divide-border-subtle">
             {shown.map((item) => {
               const value = overrideOf(draft, item.id);
               const error = fieldErrors[cocktailKey(item.id)];
@@ -768,20 +782,18 @@ function Overrides({
                         <bdi>{item.name}</bdi>
                       </p>
                       <p className="flex flex-wrap gap-2">
-                        <span className={item.isMakeable ? `${pill} border-emerald-500 text-emerald-300` : amberPill}>
+                        <Badge tone={item.isMakeable ? "ready" : "warn"}>
                           {item.isMakeable ? "Makeable" : "Missing ingredients"}
-                        </span>
-                        {item.photoCount === 0 && <span className={amberPill}>No cover photo</span>}
+                        </Badge>
+                        {item.photoCount === 0 && <Badge tone="warn">No cover photo</Badge>}
                       </p>
                     </div>
                   </div>
-                  <div role="radiogroup" aria-label={`Override for ${item.name}`} className="grid grid-cols-3 gap-1">
+                  <div role="radiogroup" aria-label={`Override for ${item.name}`} className="grid grid-cols-3 gap-1 rounded-xl border border-border-subtle p-1">
                     {OVERRIDES.map(([option, label]) => (
                       <label
                         key={option}
-                        className={`relative flex min-h-[44px] items-center justify-center rounded-lg border text-sm font-medium has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-amber-300 ${
-                          value === option ? "border-amber-400 bg-amber-400 text-neutral-950" : "border-neutral-600"
-                        }`}
+                        className={`relative ${segmentedItemClasses(value === option)} has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent`}
                       >
                         <input
                           type="radio"
@@ -794,7 +806,7 @@ function Overrides({
                       </label>
                     ))}
                   </div>
-                  {error && <p className={errorClass}>{error}</p>}
+                  {error && <p className={errorTextClass}>{error}</p>}
                 </li>
               );
             })}

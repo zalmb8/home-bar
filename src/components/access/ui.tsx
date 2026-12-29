@@ -2,18 +2,30 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
+import {
+  Button,
+  buttonClasses,
+  CheckIcon,
+  CopyIcon,
+  errorTextClass,
+  formatHostDateTime,
+  formatUtcDateTime,
+  inputFieldClass,
+  SegmentedControl,
+  surfaceCardClass,
+  textClass,
+} from "@/components/ui";
+
 import { apiFetch, describeFailure, isSessionExpired, type ApiResult } from "./api";
 import { signInHref } from "./format";
 
-const base =
-  "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50";
-export const buttonPrimary = `${base} bg-amber-400 text-neutral-950`;
-export const buttonSecondary = `${base} border border-neutral-600 text-neutral-100`;
-export const buttonDanger = `${base} border border-red-500 text-red-300`;
-export const inputClass =
-  "block min-h-[44px] w-full min-w-0 rounded-lg border border-neutral-600 bg-neutral-900 px-3 py-2 text-base";
-export const cardClass = "space-y-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-4";
-export const errorClass = "text-sm text-red-300";
+// Kept for the guest screens. Admin components import from `@/components/ui`.
+export const buttonPrimary = buttonClasses({ variant: "primary" });
+export const buttonSecondary = buttonClasses();
+export const buttonDanger = buttonClasses({ variant: "danger" });
+export const inputClass = inputFieldClass;
+export const cardClass = `space-y-3 ${surfaceCardClass}`;
+export const errorClass = errorTextClass;
 
 const subscribeNever = () => () => {};
 /** False in server HTML, so controls stay disabled until their handlers exist. */
@@ -22,19 +34,15 @@ export const useHydrated = () => useSyncExternalStore(subscribeNever, () => true
 /** Server and first client render agree (UTC); the viewer's local time follows. */
 export function LocalTime({ iso }: { iso: string }) {
   const hydrated = useHydrated();
-  return (
-    <time dateTime={iso}>
-      {hydrated ? new Date(iso).toLocaleString() : `${iso.slice(0, 16).replace("T", " ")} UTC`}
-    </time>
-  );
+  return <time dateTime={iso}>{hydrated ? formatHostDateTime(iso) : formatUtcDateTime(iso)}</time>;
 }
 
 export function SessionExpiredBanner({ expired }: { expired: boolean }) {
   if (!expired) return null;
   return (
-    <div role="alert" className="rounded-lg border border-amber-500 bg-amber-950 p-3">
+    <div role="alert" className="rounded-xl border border-warn-border bg-warn-tint p-4">
       <p>Session expired — please sign in again</p>
-      <a className={`${buttonPrimary} mt-2`} href={signInHref(location.pathname + location.search)}>
+      <a className={`${buttonSecondary} mt-2`} href={signInHref(location.pathname + location.search)}>
         Sign in again
       </a>
     </div>
@@ -50,70 +58,6 @@ export function useAdminApi() {
     return result;
   }, []);
   return { expired, call };
-}
-
-export function Modal({
-  title,
-  onDismiss,
-  dismissable = true,
-  children,
-}: {
-  title: string;
-  onDismiss: () => void;
-  dismissable?: boolean;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      aria-label={title}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (dismissable) onDismiss();
-      }}
-      // A browser may close the dialog despite preventDefault (repeated Escape).
-      onClose={() => (dismissable ? onDismiss() : ref.current?.showModal())}
-      className="m-auto w-[calc(100%-2rem)] max-w-md space-y-3 rounded-xl border-2 border-amber-400 bg-neutral-950 p-4 text-neutral-100 backdrop:bg-black/80"
-    >
-      <h2 className="wrap-anywhere text-lg font-semibold">{title}</h2>
-      {children}
-    </dialog>
-  );
-}
-
-export function ConfirmModal({
-  title,
-  confirmLabel,
-  busy,
-  onConfirm,
-  onCancel,
-  children,
-}: {
-  title: string;
-  confirmLabel: string;
-  busy: boolean;
-  onConfirm: () => void;
-  onCancel: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <Modal title={title} onDismiss={onCancel} dismissable={!busy}>
-      {children}
-      <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" className={buttonSecondary} disabled={busy} onClick={onCancel}>
-          Cancel
-        </button>
-        <button type="button" className={buttonDanger} disabled={busy} onClick={onConfirm}>
-          {confirmLabel}
-        </button>
-      </div>
-    </Modal>
-  );
 }
 
 /**
@@ -156,9 +100,10 @@ export function CopyButton({ value, label }: { value: string | (() => Promise<st
 
   return (
     <div className="min-w-0 space-y-2">
-      <button ref={copyButton} type="button" className={buttonSecondary} disabled={!hydrated} onClick={copy}>
+      <Button ref={copyButton} disabled={!hydrated} onClick={copy}>
+        {copied ? <CheckIcon /> : <CopyIcon />}
         {copied ? "Copied" : label}
-      </button>
+      </Button>
       {shown !== null && (
         <div className="space-y-2">
           <label className="block text-sm">
@@ -171,9 +116,7 @@ export function CopyButton({ value, label }: { value: string | (() => Promise<st
               className={`${inputClass} break-all font-mono`}
             />
           </label>
-          <button type="button" className={buttonSecondary} onClick={dismiss}>
-            Dismiss
-          </button>
+          <Button onClick={dismiss}>Dismiss</Button>
         </div>
       )}
     </div>
@@ -237,19 +180,13 @@ export function StatusTabs({
   onChange: (value: string) => void;
 }) {
   return (
-    <div role="group" aria-label="Filter by status" className="flex flex-wrap gap-2">
-      {options.map(([option, label]) => (
-        <button
-          key={option}
-          type="button"
-          aria-pressed={value === option}
-          className={value === option ? buttonPrimary : buttonSecondary}
-          onClick={() => onChange(option)}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
+    <SegmentedControl
+      ariaLabel="Filter by status"
+      className="flex-wrap"
+      options={options.map(([option, label]) => ({ value: option, label }))}
+      value={value}
+      onChange={onChange}
+    />
   );
 }
 
@@ -258,19 +195,18 @@ export function Pager({ page, move }: { page: Page<unknown>; move: (direction: 1
   if (offset === 0 && !hasMore) return null;
   return (
     <nav aria-label="Pagination" className="flex items-center justify-between gap-2">
-      <button type="button" className={buttonSecondary} disabled={offset === 0} onClick={() => move(-1)}>
+      <Button disabled={offset === 0} onClick={() => move(-1)}>
         Previous
-      </button>
-      <span className="text-sm text-neutral-400">
+      </Button>
+      <span className="text-sm text-ink-muted">
         {offset + 1}–{offset + page.items.length} of {total}
       </span>
-      <button type="button" className={buttonSecondary} disabled={!hasMore} onClick={() => move(1)}>
+      <Button disabled={!hasMore} onClick={() => move(1)}>
         Next
-      </button>
+      </Button>
     </nav>
   );
 }
-
 
 export interface Column<T> {
   header: string;
@@ -294,7 +230,7 @@ export function ResponsiveTable<T extends { id: string }>({
       <thead role="rowgroup" className="hidden md:table-header-group">
         <tr role="row">
           {columns.map((column) => (
-            <th key={column.header} role="columnheader" scope="col" className="p-2 text-sm text-neutral-400">
+            <th key={column.header} role="columnheader" scope="col" className={`p-2 ${textClass.small}`}>
               {column.header}
             </th>
           ))}
@@ -302,14 +238,14 @@ export function ResponsiveTable<T extends { id: string }>({
       </thead>
       <tbody role="rowgroup" className="block space-y-2 md:table-row-group">
         {items.map((item) => (
-          <tr key={item.id} role="row" className={`block md:table-row md:border-t md:border-neutral-800 ${rowCard}`}>
+          <tr key={item.id} role="row" className={`block md:table-row md:border-t md:border-border-subtle ${rowCard}`}>
             {columns.map((column) => (
               <td
                 key={column.header}
                 role="cell"
                 className="block min-w-0 break-words text-sm md:table-cell md:p-2 md:align-top"
               >
-                {column.labelled && <span className="text-neutral-400 md:hidden">{column.header}: </span>}
+                {column.labelled && <span className="text-ink-muted md:hidden">{column.header}: </span>}
                 {column.cell(item)}
               </td>
             ))}
@@ -320,4 +256,5 @@ export function ResponsiveTable<T extends { id: string }>({
   );
 }
 
-const rowCard = "space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/60 p-4 md:rounded-none md:bg-transparent";
+// Cards below `md`; from `md` up the rows are ruled lines, so no box sits inside a box.
+const rowCard = "space-y-2 rounded-xl border border-border-subtle bg-surface p-4 md:rounded-none md:border-x-0 md:border-b-0 md:bg-transparent";

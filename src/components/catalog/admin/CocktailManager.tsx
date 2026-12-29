@@ -3,7 +3,8 @@
 // The Co-Host cocktail list, and the editor, gallery and delete dialog it opens.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { buttonDanger, buttonPrimary, buttonSecondary, cardClass, ConfirmModal, errorClass, inputClass, Pager, useHydrated } from "@/components/access/ui";
+import { Pager, useHydrated } from "@/components/access/ui";
+import { Badge, Button, ConfirmDialog, errorTextClass, inputFieldClass, surfaceCardClass } from "@/components/ui";
 import type { CocktailCard, CocktailDetail } from "@/modules/catalog/read-service";
 
 import { describe } from "./api";
@@ -11,7 +12,9 @@ import { CocktailEditorForm } from "./CocktailEditorForm";
 import { CocktailGalleryManager } from "./CocktailGalleryManager";
 import { DeleteCocktailDialog } from "./DeleteCocktailDialog";
 import { clearDraft, DRAFT_PREFIX, draftKeys, listDraftKeys } from "./draft-storage";
-import { Badge, Guarded, useCatalogApi, useCatalogList } from "./shared";
+import { Guarded, useCatalogApi, useCatalogList } from "./shared";
+
+const card = `space-y-3 ${surfaceCardClass}`;
 
 interface InitialPage {
   items: CocktailCard[];
@@ -32,6 +35,9 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
 
   // Bumped by every move between the list and an editor, so a late response cannot undo a later move.
   const session = useRef(0);
+  const listRef = useRef<HTMLUListElement>(null);
+  // Set on delete: the triggering card leaves only when the list has reloaded.
+  const afterDelete = useRef<HTMLElement | null>(null);
 
   const open = useCallback(
     async (id: string) => {
@@ -69,15 +75,15 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
   return (
     <Guarded expired={expired} forbidden={forbidden}>
       {error && (
-        <p role="alert" className={errorClass}>
+        <p role="alert" className={errorTextClass}>
           {error}
         </p>
       )}
       {editing ? (
         <div className="space-y-4">
-          <button type="button" className={buttonSecondary} onClick={() => (uploading ? setLeaving(true) : close())}>
+          <Button onClick={() => (uploading ? setLeaving(true) : close())}>
             Back to list
-          </button>
+          </Button>
           <CocktailEditorForm
             key={`${editing.session}:${editing.revision}`}
             detail={editing.detail}
@@ -101,7 +107,8 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
             }}
           />
           {leaving && uploading && (
-            <ConfirmModal
+            <ConfirmDialog
+              fallbackFocusRef={listRef}
               title="A photo is still uploading"
               confirmLabel="Leave and cancel upload"
               busy={false}
@@ -109,61 +116,71 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
               onCancel={() => setLeaving(false)}
             >
               <p>Leaving cancels the upload. A photo that was already sent may still be saved.</p>
-            </ConfirmModal>
+            </ConfirmDialog>
           )}
           {editing.detail && (
-            <button
-              type="button"
-              className={buttonDanger}
-              onClick={() => setDeleting({ id: editing.detail!.id, name: editing.detail!.name })}
+            <Button
+              variant="danger"
+              onClick={() => {
+                afterDelete.current = null;
+                setDeleting({ id: editing.detail!.id, name: editing.detail!.name });
+              }}
             >
               Delete cocktail
-            </button>
+            </Button>
           )}
         </div>
       ) : (
         <>
-          <button
-            type="button"
-            className={buttonPrimary}
+          <Button
+            variant="primary"
             disabled={!hydrated}
             onClick={() => setEditing({ detail: null, revision: 0, saved: false, session: ++session.current })}
           >
             New cocktail
-          </button>
+          </Button>
           <input
             type="search"
             aria-label="Search cocktails"
             placeholder="Search cocktails"
             maxLength={100}
-            className={inputClass}
+            className={inputFieldClass}
             disabled={!hydrated}
             value={list.text}
             onChange={(event) => list.setText(event.target.value)}
           />
           {list.error && (
-            <p role="alert" className={errorClass}>
+            <p role="alert" className={errorTextClass}>
               {list.error}
             </p>
           )}
-          {list.page.items.length === 0 && <p className="text-neutral-400">No cocktails found.</p>}
-          <ul aria-label="Cocktails" className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {list.page.items.length === 0 && <p className="text-ink-muted">No cocktails found.</p>}
+          <ul ref={listRef} tabIndex={-1} aria-label="Cocktails" className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {list.page.items.map((cocktail) => (
-              <li key={cocktail.id} className={cardClass}>
+              <li key={cocktail.id} className={card}>
                 <h2 className="break-words font-semibold">{cocktail.name}</h2>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge on={cocktail.isMakeable}>{cocktail.isMakeable ? "Makeable" : "Unavailable"}</Badge>
-                  <span className="text-sm text-neutral-400">
+                  <Badge tone={cocktail.isMakeable ? "ready" : "warn"}>
+                    {cocktail.isMakeable ? "Makeable" : "Unavailable"}
+                  </Badge>
+                  <span className="text-sm text-ink-muted">
                     {cocktail.photoCount} {cocktail.photoCount === 1 ? "photo" : "photos"}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" className={buttonSecondary} disabled={!hydrated} onClick={() => open(cocktail.id)}>
+                  <Button disabled={!hydrated} onClick={() => open(cocktail.id)}>
                     Edit
-                  </button>
-                  <button type="button" className={buttonDanger} disabled={!hydrated} onClick={() => setDeleting(cocktail)}>
+                  </Button>
+                  <Button
+                    variant="danger"
+                    disabled={!hydrated}
+                    onClick={() => {
+                      afterDelete.current = null;
+                      setDeleting(cocktail);
+                    }}
+                  >
                     Delete
-                  </button>
+                  </Button>
                 </div>
               </li>
             ))}
@@ -176,7 +193,10 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
           cocktail={deleting}
           call={call}
           onClose={() => setDeleting(null)}
+          returnFocusRef={afterDelete}
+          fallbackFocusRef={listRef}
           onDeleted={() => {
+            afterDelete.current = listRef.current;
             clearDraft(draftKeys.cocktail(deleting.id));
             setDeleting(null);
             close();

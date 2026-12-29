@@ -1,9 +1,12 @@
 "use client";
 
+import { Button, surfaceCardClass } from "@/components/ui";
 import { useRef, useState } from "react";
 
 import { isSessionExpired } from "@/components/access/api";
-import { buttonPrimary, cardClass, SessionExpiredBanner, useHydrated } from "@/components/access/ui";
+import { SessionExpiredBanner, useHydrated } from "@/components/access/ui";
+
+const card = `space-y-3 ${surfaceCardClass}`;
 
 const FALLBACK_FILENAME = "home-bar-backup.tar.gz";
 const NOT_SAVED = "No backup was saved.";
@@ -83,9 +86,9 @@ export function ExportBackupClient() {
       <SessionExpiredBanner expired={expired} />
       <section
         aria-labelledby="backup-warning"
-        className="space-y-2 rounded-xl border-2 border-amber-400 bg-amber-950/60 p-4 text-sm"
+        className="space-y-2 rounded-xl border border-warn-border bg-warn-tint p-4 text-sm"
       >
-        <h2 id="backup-warning" className="text-base font-semibold text-amber-200">
+        <h2 id="backup-warning" className="text-base font-semibold text-accent-2">
           This backup is private
         </h2>
         <p>
@@ -102,21 +105,20 @@ export function ExportBackupClient() {
           before uploading it to cloud storage.
         </p>
       </section>
-      <section aria-label="Download" className={cardClass}>
-        <p className="text-sm text-neutral-400">You can export up to 2 backups every 15 minutes.</p>
-        <button
-          type="button"
-          className={`${buttonPrimary} w-full sm:w-auto`}
+      <section aria-label="Download" className={card}>
+        <p className="text-sm text-ink-muted">You can export up to 2 backups every 15 minutes.</p>
+        <Button
+          variant="primary" className="w-full sm:w-auto"
           disabled={!hydrated || isExporting}
           onClick={download}
         >
           Download backup
-        </button>
-        <p role="status" className="text-sm text-neutral-300">
+        </Button>
+        <p role="status" className="text-sm text-ink-muted">
           {isExporting ? "Preparing and streaming backup..." : saved ? "Backup downloaded." : ""}
         </p>
         {error && (
-          <p role="alert" className="rounded-lg border border-red-500 p-3 text-sm text-red-300">
+          <p role="alert" className="rounded-lg border border-danger-border p-3 text-sm text-danger">
             {error}
           </p>
         )}

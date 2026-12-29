@@ -3,16 +3,19 @@
 import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
 
+import {
+  Button,
+  ConfirmDialog,
+  describeActionError,
+  errorTextClass,
+  inputFieldClass,
+  Skeleton,
+  surfaceCardClass,
+  useToast,
+} from "@/components/ui";
 import { describeFailure } from "./api";
 import { formatPairingCode } from "./format";
 import {
-  buttonDanger,
-  buttonPrimary,
-  buttonSecondary,
-  cardClass,
-  ConfirmModal,
-  errorClass,
-  inputClass,
   LocalTime,
   Pager,
   ResponsiveTable,
@@ -22,6 +25,8 @@ import {
   useAdminList,
   useHydrated,
 } from "./ui";
+
+const card = `space-y-3 ${surfaceCardClass}`;
 
 const FILTERS = [
   ["active", "Active"],
@@ -44,6 +49,10 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
   const hydrated = useHydrated();
   const list = useAdminList<Display>("/api/v1/promotion/displays", call);
   const codeInput = useRef<HTMLInputElement>(null);
+  const toast = useToast();
+  const listHeading = useRef<HTMLHeadingElement>(null);
+  // Set when a confirmed revocation goes through: the triggering row leaves with the reload.
+  const afterRevoke = useRef<HTMLElement | null>(null);
 
   // Pre-filled from a scanned link, but only an explicit tap ever submits it.
   const [code, setCode] = useState(initialCode);
@@ -81,16 +90,19 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
     list.reload();
   }
 
-  async function mutate(path: string, method: string, done: string, body?: unknown) {
+  async function mutate(path: string, method: string, action: string, done: string, body?: unknown) {
+    afterRevoke.current = null;
     setBusy(true);
     setActionError(null);
     setNotice(null);
     const result = await call(path, method, body);
     setBusy(false);
+    if (result.ok) afterRevoke.current = listHeading.current;
     setConfirmingAll(false);
     setRevoking(null);
     if (!result.ok) {
       setActionError(describeFailure(result));
+      toast.show({ message: describeActionError(action, describeFailure(result)), tone: "error" });
       list.reload();
       return false;
     }
@@ -104,11 +116,11 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
       <SessionExpiredBanner expired={expired} />
       {notice && <p role="status">{notice}</p>}
 
-      <section className={cardClass} aria-labelledby="approve">
+      <section className={card} aria-labelledby="approve">
         <h2 id="approve" className="text-lg font-semibold">
           Approve a Pairing Code
         </h2>
-        <p className="text-sm text-neutral-300">
+        <p className="text-sm text-ink-muted">
           Approving authorizes a new household display screen. Only approve a code you can see on your own TV or tablet.
         </p>
         <form method="post" onSubmit={approve} className="space-y-3">
@@ -126,7 +138,7 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
               autoCapitalize="characters"
               autoComplete="off"
               spellCheck={false}
-              className={`${inputClass} font-mono`}
+              className={`${inputFieldClass} font-mono`}
             />
           </label>
           <label className="block text-sm">
@@ -137,14 +149,14 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
               disabled={!hydrated}
               maxLength={80}
               placeholder="Living Room TV"
-              className={inputClass}
+              className={inputFieldClass}
             />
           </label>
-          <button type="submit" className={buttonPrimary} disabled={!hydrated || busy || !code.trim()}>
+          <Button type="submit" variant="primary" disabled={!hydrated || busy || !code.trim()}>
             Authorize this display
-          </button>
+          </Button>
           {approveError && (
-            <p role="alert" className={errorClass}>
+            <p role="alert" className={errorTextClass}>
               {approveError}
             </p>
           )}
@@ -152,18 +164,26 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
       </section>
 
       <section className="space-y-3" aria-labelledby="paired">
-        <h2 id="paired" className="text-lg font-semibold">
+        <h2 id="paired" ref={listHeading} tabIndex={-1} className="text-lg font-semibold">
           Paired Displays
         </h2>
         <StatusTabs options={FILTERS} value={list.status} onChange={list.setStatus} />
-        {list.error && <p className={errorClass}>{list.error}</p>}
-        {actionError && <p className={errorClass}>{actionError}</p>}
+        {list.error && <p role="alert" className={errorTextClass}>{list.error}</p>}
+        {actionError && <p role="alert" className={errorTextClass}>{actionError}</p>}
+        {!list.page && !list.error && (
+          <div aria-busy="true">
+            <p role="status" className="sr-only">
+              Loading displays…
+            </p>
+            <Skeleton className="h-24" />
+          </div>
+        )}
         {list.page?.items.length === 0 && (
-          <div className={cardClass}>
+          <div className={card}>
             <p>No displays to show.</p>
-            <button type="button" className={buttonSecondary} onClick={() => codeInput.current?.focus()}>
+            <Button onClick={() => codeInput.current?.focus()}>
               Approve a Pairing Code
-            </button>
+            </Button>
           </div>
         )}
         {list.page && list.page.items.length > 0 && (
@@ -194,14 +214,13 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
                 header: "Actions",
                 cell: (display) =>
                   display.status !== "revoked" && (
-                    <button
-                      type="button"
-                      className={buttonDanger}
+                    <Button
+                      variant="danger"
                       disabled={busy}
                       onClick={() => setRevoking(display)}
                     >
                       Revoke
-                    </button>
+                    </Button>
                   ),
               },
             ]}
@@ -209,35 +228,38 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
         )}
         {list.page && <Pager page={list.page} move={list.move} />}
         {revoking && (
-          <ConfirmModal
+          <ConfirmDialog
+            returnFocusRef={afterRevoke}
+            fallbackFocusRef={listHeading}
             title={`Disconnect ${revoking.label ?? "Unnamed Display"}?`}
             confirmLabel="Revoke display"
             busy={busy}
-            onConfirm={() => mutate(`/api/v1/promotion/displays/${revoking.id}`, "DELETE", "Display revoked.")}
+            onConfirm={() =>
+              mutate(`/api/v1/promotion/displays/${revoking.id}`, "DELETE", "revoke the display", "Display revoked.")
+            }
             onCancel={() => setRevoking(null)}
           >
             <p>This screen stops immediately and must be paired again.</p>
-          </ConfirmModal>
+          </ConfirmDialog>
         )}
       </section>
 
-      <section className={cardClass} aria-labelledby="bulk">
+      <section className={card} aria-labelledby="bulk">
         <h2 id="bulk" className="text-lg font-semibold">
           Bulk actions
         </h2>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={buttonDanger} disabled={!hydrated} onClick={() => setConfirmingAll(true)}>
+          <Button variant="danger" disabled={!hydrated} onClick={() => setConfirmingAll(true)}>
             Revoke All Displays
-          </button>
+          </Button>
           {paired && (
-            <button
-              type="button"
-              className={buttonSecondary}
+            <Button
               disabled={!hydrated || busy}
               onClick={async () => {
                 const done = await mutate(
                   "/api/v1/promotion/displays/local-unpair",
                   "POST",
+                  "unpair this browser",
                   "This browser is no longer a paired display.",
                   {},
                 );
@@ -245,7 +267,7 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
               }}
             >
               Unpair This Browser
-            </button>
+            </Button>
           )}
         </div>
         <h3 className="font-medium">Full Household Lockdown</h3>
@@ -263,15 +285,19 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
           </li>
         </ol>
         {confirmingAll && (
-          <ConfirmModal
+          <ConfirmDialog
+            returnFocusRef={afterRevoke}
+            fallbackFocusRef={listHeading}
             title="Revoke all displays?"
             confirmLabel="Revoke all"
             busy={busy}
-            onConfirm={() => mutate("/api/v1/promotion/displays", "DELETE", "All displays revoked.")}
+            onConfirm={() =>
+              mutate("/api/v1/promotion/displays", "DELETE", "revoke all displays", "All displays revoked.")
+            }
             onCancel={() => setConfirmingAll(false)}
           >
             <p>Every paired screen stops immediately and must be paired again.</p>
-          </ConfirmModal>
+          </ConfirmDialog>
         )}
       </section>
     </>
