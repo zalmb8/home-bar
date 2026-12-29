@@ -6,7 +6,7 @@ import { buttonDanger, buttonPrimary, buttonSecondary, cardClass, errorClass, in
 import type { CocktailDetail, IngredientResource } from "@/modules/catalog/read-service";
 
 import { describe, type FieldIssue } from "./api";
-import { clearDraft, draftKeys, draftWipes, writeDraft } from "./draft-storage";
+import { clearDraft, draftKeys, draftWipes, readDraft, writeDraft } from "./draft-storage";
 import { IngredientPicker } from "./IngredientPicker";
 import { Field, isSignedOut, RestoredBanner, useDraft, type Call } from "./shared";
 
@@ -337,20 +337,31 @@ export function CocktailEditorForm({
       setIssues(result.details.fields ?? []);
       return setError(isSignedOut(result) ? "Not saved. Your draft is kept." : describe(result));
     }
+    // Once off screen, only touch storage that still holds what this form last did: a remounted editor may
+    // have newer typing there, and a discard or sign-out may have emptied it.
+    const owns = mounted.current || JSON.stringify(readDraft(draftKey)) === JSON.stringify(latest.current);
+    if (owns) clearDraft(draftKey);
     // Text typed while the save was in flight stays, as an unsaved draft of the saved Cocktail.
+    const server = formOf(result.data);
+    const merged = keepEdits(latest.current, submitted, server);
     // Not if every draft was wiped meanwhile (sign-out, role loss): nothing may be written back.
-    const edited = wipes === draftWipes() && JSON.stringify(latest.current) !== JSON.stringify(submitted);
-    clearDraft(draftKey);
-    if (edited) {
-      const server = formOf(result.data);
-      const merged = keepEdits(latest.current, submitted, server);
-      if (mounted.current) {
-        draft.rebase(server, result.data.updatedAt);
-        draft.setValue((current) => keepEdits(current, submitted, server));
-        setKeptEdits(true);
-      } else writeDraft(draftKeys.cocktail(result.data.id), merged, result.data.updatedAt);
+    const unsaved =
+      owns &&
+      wipes === draftWipes() &&
+      JSON.stringify(latest.current) !== JSON.stringify(submitted) &&
+      JSON.stringify(merged) !== JSON.stringify(server);
+    let keepForm = false;
+    if (unsaved && mounted.current) {
+      draft.rebase(server, result.data.updatedAt);
+      draft.setValue((current) => keepEdits(current, submitted, server));
+      setKeptEdits(true);
+      keepForm = true;
+    } else if (unsaved) {
+      const savedKey = draftKeys.cocktail(result.data.id);
+      // A new Cocktail may have been opened and edited before this answer: that draft is newer.
+      if (detail || readDraft(savedKey) === null) writeDraft(savedKey, merged, result.data.updatedAt);
     }
-    onSaved(result.data, edited);
+    onSaved(result.data, keepForm);
   }
 
   const text = (name: "name" | "description" | "preparationNotes" | "attribution" | "baseSpirit") => ({
