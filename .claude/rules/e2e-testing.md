@@ -12,6 +12,9 @@ Files: `*.test.ts` (unit), `*.integration.test.ts` (integration), `*.e2e.spec.ts
 ## Databases and isolation
 - `TEST_DATABASE_URL` MUST name a database ending in `_test`. MUST NOT point tests at the dev `homebar` database, or weaken `scripts/test-database-url.mjs`.
 - Each parallel worktree MUST use its own port range: `E2E_PORT` to `E2E_PORT + E2E_WORKERS - 1`.
+- All worktrees share one `postgres_test` server on port `5433`, because `docker-compose.yml` fixes the Compose project name to `home-bar`. Each run isolates itself with its own `*_test` databases and `E2E_PORT` range.
+- MUST NOT run `docker compose down` from a worktree: it acts on the shared project, and `down -v` also deletes the dev database volume.
+- `docker compose up` recreates `postgres_test`, wiping every run's data, if this branch defines it differently from the running container. Add `--no-recreate` when other runs may be using it.
 - MUST NOT drop databases, stop servers or delete temp directories that your own run did not create.
 - E2E specs MUST import `test` from `tests/support/e2e-test.ts`, which gives each worker its own server, database and media directory.
 - With `E2E_BASE_URL`, `LOCAL_MEDIA_DIR` MUST be set to that server's media directory, and `E2E_SERVER_LOG` MUST name the file that server is writing to, or the access leak scan fails. MUST NOT bypass the scan.
