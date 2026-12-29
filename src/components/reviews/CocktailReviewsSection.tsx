@@ -56,9 +56,12 @@ function ReviewCard({ review }: { review: VisibleReviewItem }) {
 export function CocktailReviewsSection({
   initialReviewsPage,
   viewerMode,
+  viewerUserId,
 }: {
   initialReviewsPage: VisibleReviewsPage;
   viewerMode: "guest_pass" | "authenticated";
+  /** Non-null whenever `viewerMode` is "authenticated". */
+  viewerUserId: string | null;
 }) {
   const { cocktailId } = initialReviewsPage;
   const router = useRouter();
@@ -140,11 +143,12 @@ export function CocktailReviewsSection({
           <p>Your Google sign-in expired — sign in again to save your Review</p>
           {signIn}
         </div>
-      ) : viewerMode === "guest_pass" ? (
+      ) : viewerMode === "guest_pass" || viewerUserId === null ? (
         signIn
       ) : (
         <ReviewForm
           cocktailId={cocktailId}
+          viewerUserId={viewerUserId}
           viewerReview={viewerReview}
           onSaved={changed}
           onDeleted={(next) => changed(null, next)}

@@ -19,6 +19,8 @@ export interface DraftMeta {
   savedAt?: string;
   /** The server record's `updatedAt` that the draft was started from. */
   baseUpdatedAt?: string;
+  /** The `userProfileId` that wrote the draft. Only review drafts record one (#263). */
+  authorId?: string;
 }
 
 const META = "$meta";
@@ -42,9 +44,9 @@ export function readDraftMeta(key: string): DraftMeta {
   return (stored(key)?.[META] as DraftMeta | undefined) ?? {};
 }
 
-export function writeDraft(key: string, value: object, baseUpdatedAt?: string): void {
+export function writeDraft(key: string, value: object, baseUpdatedAt?: string, authorId?: string): void {
   try {
-    const meta: DraftMeta = { savedAt: new Date().toISOString(), baseUpdatedAt };
+    const meta: DraftMeta = { savedAt: new Date().toISOString(), baseUpdatedAt, authorId };
     sessionStorage.setItem(key, JSON.stringify({ ...value, [META]: meta }));
   } catch {
     // Full or blocked storage only costs the draft.

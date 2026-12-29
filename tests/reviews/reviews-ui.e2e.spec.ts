@@ -9,6 +9,7 @@ import {
   query,
   resetAccessState,
   seedProfile,
+  signIn,
   signInCoHost,
   signInLockedGuest,
 } from "../support/sessions";
@@ -306,6 +307,116 @@ test("T23 form failures keep input, then fall back to sign-in, unavailable or th
   await page.getByRole("button", { name: "Submit Review" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/gate`);
   await assertNoLeaks(page);
+  expect(problems).toEqual([]);
+});
+
+const draftKeys = (page: Page) =>
+  page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.startsWith("hb_draft:review:")).sort());
+const draftBanner = (page: Page) => page.getByText(/Restored unsaved draft/);
+const header = (page: Page) => page.getByRole("banner");
+
+async function writeDraftOn(page: Page, cocktailId: string, text: string) {
+  await page.goto(`/cocktails/${cocktailId}`);
+  await star(page, "4.0").click();
+  await comment(page).fill(text);
+}
+
+for (const landing of ["the catalog", "a drafted Cocktail"]) {
+  test(`#263 another account landing on ${landing} never sees the earlier Guest's drafts`, async ({ context, page }) => {
+    const problems = watch(page);
+    const negroni = await seedCocktail("Negroni");
+    const martini = await seedCocktail("Martini");
+    await unlockedGuest(context, "Avery Guest");
+    await writeDraftOn(page, negroni, "Avery on Negroni");
+    await writeDraftOn(page, martini, "Avery on Martini");
+    expect(await draftKeys(page)).toHaveLength(2);
+
+    // Same tab, no sign-out. The second account already has a Review, which must not read as stale.
+    await context.clearCookies();
+    const second = await unlockedGuest(context, "Blair Guest");
+    await seedReview(negroni, second, 6, "Blair's own");
+    await page.goto(landing === "the catalog" ? "/" : `/cocktails/${negroni}`);
+    await expect.poll(() => draftKeys(page)).toEqual([]);
+    await page.goto(`/cocktails/${negroni}`);
+    await expect(comment(page)).toHaveValue("Blair's own");
+    await expect(star(page, "3.0")).toBeChecked();
+    await expect(draftBanner(page)).toHaveCount(0);
+    await expect(page.getByText(/Your saved Review changed/)).toHaveCount(0);
+    await page.goto(`/cocktails/${martini}`);
+    await expect(comment(page)).toHaveValue("");
+    await expect(draftBanner(page)).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+}
+
+test("#238 a draft survives a Guest Pass reload until the same Guest signs in again", async ({ context, page }) => {
+  const problems = watch(page);
+  const cocktailId = await seedCocktail("Negroni");
+  const userId = await unlockedGuest(context);
+  await writeDraftOn(page, cocktailId, "Still mine");
+
+  await context.clearCookies();
+  await addGuestPass(context);
+  await page.reload();
+  await expect(page.getByRole("link", { name: "Sign in with Google to rate & review" })).toBeVisible();
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+  expect(await draftKeys(page)).toHaveLength(1);
+
+  await signIn(context, userId);
+  await page.goto(`/cocktails/${cocktailId}`);
+  await expect(comment(page)).toHaveValue("Still mine");
+  await expect(star(page, "4.0")).toBeChecked();
+  await expect(draftBanner(page)).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test("#263 an unlocked Guest signs out from the catalog header and stays on the page", async ({ context, page }) => {
+  // The first attempt is stubbed to fail.
+  const problems = watch(page, [500]);
+  const cocktailId = await seedCocktail("Negroni");
+  await unlockedGuest(context, `Riley ${LONG_WORD.slice(0, 80)}`);
+  await writeDraftOn(page, cocktailId, "Do not keep");
+  const signOut = header(page).getByRole("button", { name: "Sign out" });
+  await assertLayout(page);
+
+  await page.route("**/api/v1/auth/logout", (route) =>
+    route.fulfill({ status: 500, json: { error: { code: "INTERNAL_ERROR" } } }),
+  );
+  await signOut.click();
+  await expect(header(page).getByRole("alert")).toHaveText("Sign out failed. Something went wrong. Please try again.");
+  await expect(signOut).toBeEnabled();
+  await expect(comment(page)).toHaveValue("Do not keep");
+  expect(await draftKeys(page)).toHaveLength(1);
+  await assertLayout(page);
+  await page.unroute("**/api/v1/auth/logout");
+
+  const reloaded = page.waitForEvent("load");
+  await signOut.click();
+  await reloaded;
+  await expect(page).toHaveURL(`${ORIGIN}/cocktails/${cocktailId}`);
+  await expect(header(page).getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+  await expect(signOut).toHaveCount(0);
+  expect(await draftKeys(page)).toEqual([]);
+  const cookies = (await context.cookies()).map((cookie) => cookie.name);
+  expect(cookies).not.toContain("hb_identity");
+  expect(cookies).toContain("hb_guest_pass");
+  await assertLayout(page);
+  expect(problems).toEqual([]);
+});
+
+test("#263 a Co-Host gets only Host tools on the catalog, and foreign drafts are swept", async ({ context, page }) => {
+  const problems = watch(page);
+  const cocktailId = await seedCocktail("Negroni");
+  await unlockedGuest(context);
+  await writeDraftOn(page, cocktailId, "Guest draft");
+
+  await context.clearCookies();
+  await signInCoHost(context);
+  await page.goto("/");
+  await expect(header(page).getByRole("link", { name: "Host tools" })).toBeVisible();
+  await expect(header(page).getByRole("button")).toHaveCount(0);
+  await expect.poll(() => draftKeys(page)).toEqual([]);
   expect(problems).toEqual([]);
 });
 
