@@ -85,8 +85,14 @@ function describeError(error: ImportApiError | ItemError): string {
   return `${error.message}${fields ? ` [${fields}]` : ""}${request}`;
 }
 
-/** The client gave up on the server or the network, so every later request would fail the same way. */
-const isOutage = (error: unknown) => error instanceof ImportApiError && [0, 429, 503, 504].includes(error.status);
+/**
+ * The client gave up on the server or the network, so every later request would fail the same way.
+ * A photo that is too slow to process also answers 503, but says nothing about the next one.
+ */
+const isOutage = (error: unknown) =>
+  error instanceof ImportApiError &&
+  [0, 429, 503, 504].includes(error.status) &&
+  error.details?.reason !== "image_processing_timeout";
 
 /** Records the failure and returns null. A refused credential, an outage or anything unexpected still throws. */
 async function attempt<T>(
@@ -379,21 +385,30 @@ async function syncGallery(run: Run, gallery: GalleryStep): Promise<void> {
   const updated = new Set<string>();
   const broken = new Set<string>();
   if (!plan.createOnly) {
-    const changes = reconcileGallery(gallery.photos, remote);
-    const labelOf = (id: string) => gallery.photos.find((photo) => photo.photoId === id)?.label ?? gallery.name;
-    const patch = async (photoId: string, body: { isHero?: true; altText?: string | null }) => {
-      const done = await attempt(summary, "Photos", labelOf(photoId), () =>
-        client.patchCocktailPhoto(cocktailId, photoId, body),
-      );
-      (done ? updated : broken).add(photoId);
-    };
-    for (const { photoId, altText } of changes.altText) await patch(photoId, { altText });
-    if (changes.heroId) await patch(changes.heroId, { isHero: true });
-    if (changes.order) {
-      const done = await attempt(summary, "Photos", `${gallery.name} gallery order`, () =>
-        client.reorderCocktailPhotos(cocktailId, changes.order!),
-      );
-      if (done) for (const id of changes.moved) updated.add(id);
+    try {
+      const changes = reconcileGallery(gallery.photos, remote);
+      const labelOf = (id: string) => gallery.photos.find((photo) => photo.photoId === id)?.label ?? gallery.name;
+      const patch = async (photoId: string, body: { isHero?: true; altText?: string | null }) => {
+        const done = await attempt(summary, "Photos", labelOf(photoId), () =>
+          client.patchCocktailPhoto(cocktailId, photoId, body),
+        );
+        (done ? updated : broken).add(photoId);
+      };
+      for (const { photoId, altText } of changes.altText) await patch(photoId, { altText });
+      if (changes.heroId) await patch(changes.heroId, { isHero: true });
+      if (changes.order) {
+        const done = await attempt(summary, "Photos", `${gallery.name} gallery order`, () =>
+          client.reorderCocktailPhotos(cocktailId, changes.order!),
+        );
+        if (done) for (const id of changes.moved) updated.add(id);
+      }
+    } catch (error) {
+      // The run stops here, so the updates already made are counted now.
+      for (const photo of gallery.photos) {
+        const id = photo.photoId;
+        if (id && updated.has(id) && !broken.has(id) && !uploaded.has(photo)) counts.updated += 1;
+      }
+      throw error;
     }
   }
 

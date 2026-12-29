@@ -405,6 +405,7 @@ describe("stale Idempotency-Key replays", () => {
     expect(gimlet().photos).toHaveLength(2);
     expect(server.writes().filter((call) => call.key?.includes("-retry-")).length).toBeGreaterThan(0);
     expect(summaryLine("Ingredients")).toContain("2 created");
+    expect(summaryLine("Cocktails")).toContain("1 created");
   });
 
   it("re-uploads a deleted photo and records only the id the gallery holds", async () => {
@@ -451,6 +452,23 @@ describe("failures", () => {
     expect(await run()).toBe(1);
     expect(summaryLine("Photos")).toBe("Photos: 1 created, 0 updated, 0 skipped, 1 failed");
     expect(Object.keys(await tracked())).toEqual([sha(jpeg("b"))]);
+  });
+
+  it("records a photo processing timeout and carries on with the next cocktail", async () => {
+    const data = manifest();
+    data.cocktails[0]!.photos = [{ file: "a.jpg" }];
+    data.cocktails.push({ ...data.cocktails[0], name: "Second Sample", photos: [{ file: "b.jpg" }] });
+    server.intercept = (call) =>
+      call.body?.sha === sha(jpeg("a"))
+        ? Response.json(
+            { error: { code: "SERVICE_UNAVAILABLE", details: { reason: "image_processing_timeout" } } },
+            { status: 503 },
+          )
+        : undefined;
+    expect(await run(data)).toBe(1);
+    expect(summaryLine("Photos")).toBe("Photos: 1 created, 0 updated, 0 skipped, 1 failed");
+    expect(server.cocktails[1]!.photos).toHaveLength(1);
+    expect(err.join()).not.toContain("Import stopped");
   });
 
   it("does not upload a file changed after preflight, or print its path", async () => {
@@ -515,6 +533,19 @@ describe("stopping early", () => {
     expect(await run()).toBe(1);
     expect(summaryLine("Ingredients")).toContain("2 created");
     expect(server.writes()).toHaveLength(2);
+  });
+
+  it("counts the photo updates made before an outage", async () => {
+    await run();
+    const data = manifest();
+    data.cocktails[0]!.photos[0]!.altText = "New front";
+    data.cocktails[0]!.photos[1]!.altText = "New side";
+    let patches = 0;
+    server.intercept = (call) =>
+      call.method === "PATCH" && ++patches > 1 ? server.error(503, "UNAVAILABLE") : undefined;
+    expect(await run(data)).toBe(1);
+    expect(summaryLine("Photos")).toContain("1 updated");
+    expect(err.join()).toContain("Import stopped");
   });
 
   it("writes nothing to the server when the state file cannot be written", async () => {
