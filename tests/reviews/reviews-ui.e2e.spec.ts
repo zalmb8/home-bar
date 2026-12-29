@@ -158,7 +158,7 @@ test("T22 anonymous Guest Pass sees ratings, escaped cards, initials and the sig
   await cards.last().scrollIntoViewIfNeeded();
   expect((await avatar).status()).toBe(404);
 
-  await expect(section(page).getByTestId("aggregate-rating")).toHaveText("4.3 ★ (2)");
+  await expect(section(page).getByTestId("aggregate-rating")).toHaveText("4.3 out of 5 stars (2)");
   await expect(cards).toHaveCount(2);
   await expect(cards.filter({ hasText: "Alex Rivera" })).toContainText(XSS);
   await expect(cards.getByTestId("avatar-initials")).toHaveCount(2);
@@ -196,7 +196,7 @@ test("T22 sorts and loads more from the rows already shown", async ({ context, p
   await page.getByLabel("Sort").selectOption({ label: "Lowest Rated" });
   await sorted;
   await expect(cards).toHaveCount(50);
-  await expect(cards.first()).toContainText("1.0 ★");
+  await expect(cards.first()).toContainText("1.0 out of 5 stars");
   await assertNoLeaks(page);
   expect(problems).toEqual([]);
 });
@@ -229,9 +229,9 @@ test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", asyn
   await assertLayout(page);
   await page.getByRole("button", { name: "Submit Review" }).click();
   const aggregate = section(page).getByTestId("aggregate-rating");
-  await expect(aggregate).toHaveText("4.5 ★ (1)");
+  await expect(aggregate).toHaveText("4.5 out of 5 stars (1)");
   // The page header outside the section follows too.
-  await expect(page.getByText("4.5 ★ (1)")).toHaveCount(2);
+  await expect(page.getByText("4.5 out of 5 stars (1)")).toHaveCount(2);
   await expect(page.getByRole("list", { name: "Reviews list" })).toContainText(text);
   expect(await page.evaluate(() => (window as { __xss?: number }).__xss)).toBeUndefined();
 
@@ -240,8 +240,8 @@ test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", asyn
   await expect(comment(page)).toHaveValue(text);
   await star(page, "5.0").click();
   await page.getByRole("button", { name: "Update Review" }).click();
-  await expect(aggregate).toHaveText("5.0 ★ (1)");
-  await expect(page.getByText("5.0 ★ (1)")).toHaveCount(2);
+  await expect(aggregate).toHaveText("5.0 out of 5 stars (1)");
+  await expect(page.getByText("5.0 out of 5 stars (1)")).toHaveCount(2);
 
   await page.getByRole("button", { name: "Delete My Review" }).click();
   await assertLayout(page);

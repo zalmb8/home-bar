@@ -1,6 +1,8 @@
 import Link from "next/link";
 
-import { noticeClass, textLink } from "./styles";
+import { buttonClasses } from "@/components/ui";
+
+import { noticeClass } from "./styles";
 
 export function UnavailableNoticeBanner({ dismissHref }: { dismissHref: string }) {
   return (
@@ -8,7 +10,7 @@ export function UnavailableNoticeBanner({ dismissHref }: { dismissHref: string }
       <p className="min-w-0 self-center">
         That cocktail is no longer available. Here is what we can make tonight.
       </p>
-      <Link href={dismissHref} replace scroll={false} prefetch={false} className={textLink}>
+      <Link href={dismissHref} replace scroll={false} prefetch={false} className={buttonClasses({ variant: "ghost" })}>
         Dismiss
       </Link>
     </div>

@@ -6,7 +6,14 @@ import { initialsOf } from "@/components/access/format";
 import { useHydrated } from "@/components/access/ui";
 
 // Spelled out so that Tailwind sees each class.
-const COLORS = ["bg-amber-800", "bg-emerald-800", "bg-sky-800", "bg-violet-800", "bg-rose-800", "bg-teal-800"];
+const COLORS = [
+  "bg-accent/25",
+  "bg-accent-2/25",
+  "bg-ready/25",
+  "bg-danger/25",
+  "bg-border-control/60",
+  "bg-surface-pressed",
+];
 const box = "h-10 w-10 shrink-0 rounded-full";
 
 const colorOf = (name: string) =>
@@ -24,7 +31,7 @@ export function ReviewerAvatar({ avatarUrl, displayName }: { avatarUrl: string |
       <span
         aria-hidden="true"
         data-testid="avatar-initials"
-        className={`${box} inline-flex items-center justify-center overflow-hidden text-sm font-semibold text-neutral-50 [unicode-bidi:isolate] ${colorOf(displayName)}`}
+        className={`${box} inline-flex items-center justify-center overflow-hidden text-sm font-semibold text-ink [unicode-bidi:isolate] ${colorOf(displayName)}`}
       >
         {/* Format characters, bidi overrides among them, are not initials. */}
         {initialsOf(displayName.replace(/\p{Cf}/gu, ""))}

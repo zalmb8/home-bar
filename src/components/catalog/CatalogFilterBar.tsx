@@ -1,8 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
+
+import { ChipLink, CloseIcon, inputFieldClass, SearchIcon, SegmentedNav, textClass } from "@/components/ui";
 
 const DEBOUNCE_MS = 200;
 const SORTS = [
@@ -37,12 +38,6 @@ function setSearchText(search: URLSearchParams, value: string) {
 
 const opensElsewhere = (event: MouseEvent) =>
   event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
-
-const chip =
-  "inline-flex min-h-[44px] min-w-[44px] max-w-full items-center justify-center rounded-full border px-3 py-1 text-center text-sm wrap-anywhere";
-const chipOn = `${chip} border-amber-400 bg-amber-400 text-neutral-950`;
-const chipOff = `${chip} border-neutral-600 text-neutral-100`;
-const field = "min-h-[44px] min-w-0 rounded-lg border border-neutral-600 bg-neutral-900 px-3 text-base";
 
 export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
   const router = useRouter();
@@ -144,17 +139,10 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
   const makeableOnly = applied.get("makeableOnly") !== "false";
   const brand = applied.get("brand");
 
-  const toggle = (label: string, value: boolean) => (
-    <Link
-      {...barLink(change((next) => (value ? next.delete("makeableOnly") : next.set("makeableOnly", "false"))))}
-      aria-current={makeableOnly === value ? "true" : undefined}
-      className={`inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg px-2 text-center text-sm font-medium ${
-        makeableOnly === value ? "bg-amber-400 text-neutral-950" : "text-neutral-200"
-      }`}
-    >
-      {label}
-    </Link>
-  );
+  const toggle = (label: string, value: boolean) => {
+    const link = barLink(change((next) => (value ? next.delete("makeableOnly") : next.set("makeableOnly", "false"))));
+    return { href: link.href, label, current: makeableOnly === value, onClick: link.onClick };
+  };
 
   const activeCount = FACETS.reduce((total, [key]) => total + applied.getAll(key).length, 0);
   // A selected value that no Cocktail has any more still needs a chip to switch it off.
@@ -162,19 +150,22 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
 
   return (
     <div ref={root} className="space-y-3">
-      <nav aria-label="Availability" className="flex gap-1 rounded-xl border border-neutral-700 p-1 md:max-w-md">
-        {toggle("Makeable Now", true)}
-        {toggle("Show All Cocktails", false)}
-      </nav>
+      <SegmentedNav
+        ariaLabel="Availability"
+        className="md:max-w-md"
+        options={[toggle("Makeable Now", true), toggle("Show All Cocktails", false)]}
+      />
 
       <div className="flex flex-wrap gap-2">
         {/* Submitting works as a plain GET before the script has loaded. */}
-        <form action="/" method="get" role="search" onSubmit={onSubmit} className="min-w-0 flex-[1_1_16rem]">
+        <form action="/" method="get" role="search" onSubmit={onSubmit} className="relative min-w-0 flex-[1_1_16rem]">
           {[...applied]
             .filter(([key]) => key !== "q")
             .map(([key, value], index) => (
               <input key={index} type="hidden" name={key} value={value} />
             ))}
+          {/* Not on narrow phones, where it would cut off the hint. */}
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 hidden -translate-y-1/2 text-ink-muted sm:block" />
           <input
             type="search"
             name="q"
@@ -184,7 +175,7 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
             aria-label="Search cocktails"
             placeholder="Search cocktails, ingredients, or bottle brands..."
             // Smaller placeholder so the whole hint fits 360px; typed text stays 16px (no iOS zoom).
-            className={`${field} w-full text-ellipsis placeholder:text-xs sm:placeholder:text-base`}
+            className={`${inputFieldClass} text-ellipsis sm:pl-9 placeholder:text-xs sm:placeholder:text-base`}
           />
         </form>
         <select
@@ -196,7 +187,7 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
             request(target);
             router.replace(target, { scroll: false });
           }}
-          className={`${field} w-full sm:w-auto`}
+          className={`${inputFieldClass} sm:w-auto`}
         >
           {SORTS.map(([value, label]) => (
             <option key={value} value={value}>
@@ -207,31 +198,32 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
       </div>
 
       {brand !== null && (
-        <Link
+        <ChipLink
           {...barLink(change((next) => next.delete("brand")))}
           aria-label={`Clear brand filter ${brand}`}
-          className={chipOn}
+          selected
         >
-          Brand: {brand} ✕
-        </Link>
+          Brand: {brand}
+          <CloseIcon />
+        </ChipLink>
       )}
 
       {FACETS.some(([key]) => valuesOf(key).length > 0) && (
-        <details className="rounded-xl border border-neutral-800">
+        <details className="rounded-xl border border-border-subtle bg-surface">
           <summary className="flex min-h-[44px] cursor-pointer items-center px-3 text-sm font-medium">
-            Filters{activeCount > 0 && ` (${activeCount} active)`}
+            Filters{activeCount > 0 && <span className="whitespace-pre tabular-nums">{` (${activeCount} active)`}</span>}
           </summary>
           <div className="space-y-3 px-3 pb-3">
             {FACETS.map(([key, title]) =>
               valuesOf(key).length === 0 ? null : (
                 <div key={key} role="group" aria-label={title} className="space-y-1">
-                  <p className="text-xs text-neutral-400 uppercase">{title}</p>
+                  <p className={textClass.small}>{title}</p>
                   <div className="flex flex-wrap gap-2">
                     {valuesOf(key).map((value) => {
                       const chosen = applied.getAll(key);
                       const on = chosen.includes(value);
                       return (
-                        <Link
+                        <ChipLink
                           key={value}
                           {...barLink(
                             change((next) => {
@@ -240,11 +232,10 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
                               for (const each of values) next.append(key, each);
                             }),
                           )}
-                          aria-current={on ? "true" : undefined}
-                          className={on ? chipOn : chipOff}
+                          selected={on}
                         >
                           {value}
-                        </Link>
+                        </ChipLink>
                       );
                     })}
                   </div>
