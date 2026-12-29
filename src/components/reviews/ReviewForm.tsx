@@ -228,7 +228,7 @@ export function ReviewForm({
           )}
         </div>
         {isTvEligible(rating, comment) && (
-          <p className="border-t border-border-subtle pt-3 text-sm text-ink-muted">
+          <p id="review-tv-notice" className="border-t border-border-subtle pt-3 text-sm text-ink-muted">
             Comments rated 4.0 stars or higher may be displayed with your Google display name and profile photo on the
             bar&apos;s room-visible Promotion Mode screen. Household Co-Hosts may hide any Review.
           </p>
@@ -241,6 +241,7 @@ export function ReviewForm({
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="submit"
+            aria-describedby={isTvEligible(rating, comment) ? "review-tv-notice" : undefined}
             variant="primary"
             disabled={disabled || tooLong}
             pending={pending === "save"}

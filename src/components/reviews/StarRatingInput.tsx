@@ -60,7 +60,10 @@ export function StarRatingInput({
 
   // With no rating the range rests on 1, where Home and the arrows toward it would change nothing.
   function onKeyDown(event: KeyboardEvent) {
-    if (value !== null || !["Home", "ArrowLeft", "ArrowDown", "ArrowRight", "ArrowUp"].includes(event.key)) return;
+    if (event.key === "Enter") return event.preventDefault();
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const towardRest = ["Home", "PageDown", "ArrowLeft", "ArrowDown", "ArrowRight", "ArrowUp"];
+    if (value !== null || !towardRest.includes(event.key)) return;
     event.preventDefault();
     onChange(1);
   }

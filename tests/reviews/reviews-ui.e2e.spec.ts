@@ -299,6 +299,13 @@ test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", asyn
   await expect(submit).toHaveCount(0);
   await expect(page.getByText("Review deleted.")).toBeVisible();
   expect(await count("reviews", userId)).toBe(0);
+  await slider(page).press("Home");
+  await expectRating(page, "1.0");
+  await slider(page).press("Enter");
+  // A submit disables the button at once, so this waits out any save before counting.
+  await expect(submit).toBeEnabled();
+  await expect(page.getByText("Review saved.")).toHaveCount(0);
+  expect(await count("reviews", userId)).toBe(0);
   await assertLayout(page);
   await assertNoLeaks(page);
   expect(problems).toEqual([]);
