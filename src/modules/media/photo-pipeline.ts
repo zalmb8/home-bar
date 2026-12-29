@@ -9,6 +9,7 @@ import {
   ValidationError,
 } from "@/lib/http/errors";
 import { assertValidMediaKey, getMediaBlobStore, type MediaBlobStore } from "@/lib/media/blob-store";
+import { logDbWarning } from "@/modules/access/rate-limit";
 
 import { countJpegScans, MAX_JPEG_SCANS } from "./jpeg-scans";
 import { isSharpTimeout, withSharpSlot } from "./semaphore";
@@ -269,6 +270,7 @@ async function uploadAll(
   blobStore: MediaBlobStore,
   objects: { key: string; body: Buffer }[],
   timeoutMs: number,
+  requestId?: string,
 ): Promise<void> {
   const uploaded: string[] = [];
   let timer: NodeJS.Timeout | undefined;
@@ -286,9 +288,12 @@ async function uploadAll(
       await Promise.race([pending.put, deadline]);
       uploaded.push(key);
     }
-  } catch {
+  } catch (error) {
     // Stopped first, so a storage error is not reported as a timeout during the rollback.
     clearTimeout(timer);
+    // Logged before the rollback, which can wait seconds. Provider messages can name hosts and keys.
+    const reason = timedOut ? "media_upload_timeout" : "media_upload_failed";
+    logDbWarning(reason, timedOut ? { name: "UploadTimeout", code: "MEDIA_UPLOAD_TIMEOUT" } : error, requestId);
     // An abandoned put can still land later, so delete its key once it settles.
     if (timedOut && pending) {
       const { key, put } = pending;
@@ -296,9 +301,7 @@ async function uploadAll(
       void put.then(cleanUp, cleanUp);
     }
     await waitAtMost(rollbackUploadedPhotoKeys(uploaded, { blobStore }), ROLLBACK_WAIT_MS);
-    throw new ServiceUnavailableError("The photo could not be stored.", undefined, {
-      reason: timedOut ? "media_upload_timeout" : "media_upload_failed",
-    });
+    throw new ServiceUnavailableError("The photo could not be stored.", undefined, { reason });
   } finally {
     clearTimeout(timer);
   }
@@ -312,7 +315,13 @@ export async function processAndUploadCocktailPhoto(
   cocktailId: string,
   photoId: string,
   fileStream: Readable,
-  opts?: { blobStore?: MediaBlobStore; uploadTimeoutMs?: number; sharpTimeoutSeconds?: number },
+  opts?: {
+    blobStore?: MediaBlobStore;
+    uploadTimeoutMs?: number;
+    sharpTimeoutSeconds?: number;
+    /** Only names the request in logs. */
+    requestId?: string;
+  },
 ): Promise<{ variants: CocktailPhotoVariants }> {
   let keys: ReturnType<typeof buildCocktailPhotoKeys>;
   let blobStore: MediaBlobStore;
@@ -334,6 +343,7 @@ export async function processAndUploadCocktailPhoto(
     blobStore,
     encoded.map(({ name, body }) => ({ key: keys[name], body })),
     opts?.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS,
+    opts?.requestId,
   );
 
   const variants = Object.fromEntries(
