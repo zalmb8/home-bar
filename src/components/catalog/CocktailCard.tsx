@@ -27,23 +27,16 @@ export function RatingSummary({ rating: { averageRating, reviewCount } }: { rati
 export const missingNames = (items: MissingRequiredItem[]) =>
   [...new Set(items.map((item) => item.pinnedBottleName ?? item.ingredientName))].join(", ");
 
-export function GlassPlaceholder() {
+/** The panel for a drink with no photo (#295). Decorative: the name is also in the card or page heading. */
+export function GlassPlaceholder({ name, baseSpirit }: { name?: string; baseSpirit?: string | null }) {
   return (
-    <div className="flex h-full w-full items-center justify-center text-border-control">
-      <svg
-        aria-hidden="true"
-        data-testid="photo-placeholder"
-        viewBox="0 0 64 64"
-        className="h-1/2 w-1/2"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M10 12h44L32 36 10 12ZM32 36v18M20 54h24M17 20h30" />
-        <circle cx="40" cy="16" r="5" />
-      </svg>
+    <div
+      aria-hidden="true"
+      data-testid="photo-placeholder"
+      className="flex aspect-[4/3] w-full flex-col justify-end gap-1 overflow-hidden bg-linear-to-br from-accent/30 via-surface-raised to-surface p-2.5 sm:p-3"
+    >
+      {baseSpirit && <span className="mb-auto truncate text-xs font-medium text-accent-2 capitalize">{baseSpirit}</span>}
+      {name && <span className="line-clamp-3 shrink-0 text-base leading-tight font-bold wrap-anywhere sm:text-lg">{name}</span>}
     </div>
   );
 }
@@ -51,7 +44,6 @@ export function GlassPlaceholder() {
 /** `eager` marks the above-the-fold cards, whose photo is the likely LCP element. */
 export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
   const hero = card.heroPhoto;
-  const labels = [...new Set([card.baseSpirit, ...card.tags.slice(0, 3)].filter((label) => label !== null))];
   const photo = hero && (
     // eslint-disable-next-line @next/next/no-img-element -- gated, pre-sized derivative (ADR-003)
     <img
@@ -67,25 +59,15 @@ export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
   );
   return (
     <article className="h-full min-w-0 overflow-hidden rounded-xl border border-border-subtle bg-surface">
-      <CatalogCardLink href={`/cocktails/${card.id}`} className="flex h-full flex-col rounded-xl transition-colors duration-(--duration-press) ease-standard hover:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent active:bg-surface-pressed">
+      <CatalogCardLink href={`/cocktails/${card.id}`} className="flex h-full scroll-mt-32 flex-col rounded-xl transition-colors duration-(--duration-press) ease-standard hover:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent active:bg-surface-pressed">
         <div className="aspect-[4/3] w-full overflow-hidden bg-bg">
-          {photo ? eager ? photo : <AfterLoad>{photo}</AfterLoad> : <GlassPlaceholder />}
+          {photo ? eager ? photo : <AfterLoad>{photo}</AfterLoad> : <GlassPlaceholder name={card.name} baseSpirit={card.baseSpirit} />}
         </div>
-        <div className="min-w-0 space-y-2 p-3 break-words">
-          <h2 className="text-lg leading-snug font-semibold">{card.name}</h2>
-          <p className="text-sm text-accent-2">
+        <div className="min-w-0 space-y-1.5 p-2.5 break-words sm:p-3">
+          <h2 className="line-clamp-2 text-sm leading-snug font-semibold wrap-anywhere sm:text-base">{card.name}</h2>
+          <p className="text-xs text-accent-2 sm:text-sm">
             <RatingSummary rating={card.aggregateRating} />
           </p>
-          {card.description && <p className="line-clamp-2 text-sm text-ink-muted">{card.description}</p>}
-          {labels.length > 0 && (
-            <ul aria-label="Tags" className="flex flex-wrap gap-1">
-              {labels.map((label) => (
-                <li key={label} className={badgeClasses()}>
-                  {label}
-                </li>
-              ))}
-            </ul>
-          )}
           {card.matchedBottles.length > 0 && (
             <ul aria-label="Matched bottles" className="flex flex-wrap gap-1">
               {card.matchedBottles.map((bottle) => (
@@ -100,7 +82,7 @@ export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
             <p>
               <Badge tone="warn" className="rounded-lg!">
                 <span>
-                  <span className="font-semibold">Missing:</span> {missingNames(card.missingRequiredItems)}
+                  <span className="font-semibold">Not tonight</span> · Missing: {missingNames(card.missingRequiredItems)}
                 </span>
               </Badge>
             </p>

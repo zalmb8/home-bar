@@ -3,27 +3,19 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 
-import { ChipLink, CloseIcon, inputFieldClass, SearchIcon, SegmentedNav, textClass } from "@/components/ui";
+import { Button, ChipLink, CloseIcon, inputFieldClass, SearchIcon, SegmentedNav } from "@/components/ui";
+import { useHydrated } from "@/components/access/ui";
+
+import { CatalogFilterSheet, FACETS, type FacetSelection } from "./CatalogFilterSheet";
+import type { CatalogFacets, CocktailSort } from "./types";
 
 const DEBOUNCE_MS = 200;
-const SORTS = [
-  ["name", "A–Z"],
-  ["-rating", "Top Rated"],
-  ["-createdAt", "Newest"],
-] as const;
-const FACETS = [
-  ["baseSpirit", "Base spirit"],
-  ["flavorProfile", "Flavor"],
-  ["tag", "Tags"],
-] as const;
-
-type FacetKey = (typeof FACETS)[number][0];
-
 export interface CatalogFilterBarProps {
   /** The applied filters as a query string; no `offset`, `notice` or `authError`. */
   search: string;
   q: string;
-  facets: Record<FacetKey, string[]>;
+  /** Counts for the applied filters. */
+  facets: CatalogFacets;
 }
 
 const href = (search: URLSearchParams) => {
@@ -50,6 +42,9 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const root = useRef<HTMLDivElement>(null);
   const current = requested ?? search;
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const hydrated = useHydrated();
   const latest = useRef(current);
   useEffect(() => {
     latest.current = current;
@@ -144,21 +139,34 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
     return { href: link.href, label, current: makeableOnly === value, onClick: link.onClick };
   };
 
-  const activeCount = FACETS.reduce((total, [key]) => total + applied.getAll(key).length, 0);
-  // A selected value that no Cocktail has any more still needs a chip to switch it off.
-  const valuesOf = (key: FacetKey) => [...new Set([...facets[key], ...applied.getAll(key)])];
+  const sort = (applied.get("sort") ?? "name") as CocktailSort;
+  const selection: FacetSelection = {
+    baseSpirit: applied.getAll("baseSpirit"),
+    flavorProfile: applied.getAll("flavorProfile"),
+    tag: applied.getAll("tag"),
+  };
+  const activeCount = FACETS.reduce((total, [key]) => total + selection[key].length, sort === "name" ? 0 : 1);
+
+  function applySheet(nextSort: CocktailSort, next: FacetSelection) {
+    const target = change((search) => {
+      for (const [key] of FACETS) {
+        search.delete(key);
+        for (const value of next[key]) search.append(key, value);
+      }
+      // Last, as in the page's own links.
+      search.delete("sort");
+      if (nextSort !== "name") search.set("sort", nextSort);
+    });
+    setSheetOpen(false);
+    request(target);
+    router.replace(target, { scroll: false });
+  }
 
   return (
-    <div ref={root} className="space-y-3">
-      <SegmentedNav
-        ariaLabel="Availability"
-        className="md:max-w-md"
-        options={[toggle("Makeable Now", true), toggle("Show All Cocktails", false)]}
-      />
-
-      <div className="flex flex-wrap gap-2">
+    <div ref={root} className="sticky top-0 z-20 -mx-4 space-y-2 bg-bg/95 px-4 py-2 backdrop-blur-sm">
+      <div className="flex gap-2">
         {/* Submitting works as a plain GET before the script has loaded. */}
-        <form action="/" method="get" role="search" onSubmit={onSubmit} className="relative min-w-0 flex-[1_1_16rem]">
+        <form action="/" method="get" role="search" onSubmit={onSubmit} className="relative min-w-0 flex-1">
           {[...applied]
             .filter(([key]) => key !== "q")
             .map(([key, value], index) => (
@@ -172,30 +180,31 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
             value={text}
             maxLength={200}
             onChange={(event) => onType(event.target.value)}
-            aria-label="Search cocktails"
-            placeholder="Search cocktails, ingredients, or bottle brands..."
+            aria-label="Search drinks"
+            placeholder="Search drinks or bottles"
             // Smaller placeholder so the whole hint fits 360px; typed text stays 16px (no iOS zoom).
-            className={`${inputFieldClass} text-ellipsis sm:pl-9 placeholder:text-xs sm:placeholder:text-base`}
+            className={`${inputFieldClass} text-ellipsis sm:pl-9 placeholder:text-sm sm:placeholder:text-base`}
           />
         </form>
-        <select
-          aria-label="Sort"
-          value={applied.get("sort") ?? "name"}
-          onChange={(event) => {
-            const value = event.target.value;
-            const target = change((next) => (value === "name" ? next.delete("sort") : next.set("sort", value)));
-            request(target);
-            router.replace(target, { scroll: false });
-          }}
-          className={`${inputFieldClass} sm:w-auto`}
+        <Button
+          ref={filterButton}
+          className="shrink-0 tabular-nums"
+          aria-haspopup="dialog"
+          disabled={!hydrated}
+          onClick={() => setSheetOpen(true)}
         >
-          {SORTS.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
+          Filter{activeCount > 0 && ` (${activeCount})`}
+        </Button>
       </div>
+
+      <SegmentedNav
+        ariaLabel="Availability"
+        className="tabular-nums md:max-w-md"
+        options={[
+          toggle(`Ready to make (${facets.makeableTotal})`, true),
+          toggle(`All drinks (${facets.allTotal})`, false),
+        ]}
+      />
 
       {brand !== null && (
         <ChipLink
@@ -208,42 +217,17 @@ export function CatalogFilterBar({ search, q, facets }: CatalogFilterBarProps) {
         </ChipLink>
       )}
 
-      {FACETS.some(([key]) => valuesOf(key).length > 0) && (
-        <details className="rounded-xl border border-border-subtle bg-surface">
-          <summary className="flex min-h-[44px] cursor-pointer items-center px-3 text-sm font-medium">
-            Filters{activeCount > 0 && <span className="whitespace-pre tabular-nums">{` (${activeCount} active)`}</span>}
-          </summary>
-          <div className="space-y-3 px-3 pb-3">
-            {FACETS.map(([key, title]) =>
-              valuesOf(key).length === 0 ? null : (
-                <div key={key} role="group" aria-label={title} className="space-y-1">
-                  <p className={textClass.small}>{title}</p>
-                  <div className="flex flex-wrap gap-2">
-                    {valuesOf(key).map((value) => {
-                      const chosen = applied.getAll(key);
-                      const on = chosen.includes(value);
-                      return (
-                        <ChipLink
-                          key={value}
-                          {...barLink(
-                            change((next) => {
-                              next.delete(key);
-                              const values = on ? chosen.filter((other) => other !== value) : [...chosen, value];
-                              for (const each of values) next.append(key, each);
-                            }),
-                          )}
-                          selected={on}
-                        >
-                          {value}
-                        </ChipLink>
-                      );
-                    })}
-                  </div>
-                </div>
-              ),
-            )}
-          </div>
-        </details>
+      {sheetOpen && (
+        <CatalogFilterSheet
+          serverSearch={search}
+          initialFacets={facets}
+          scope={{ makeableOnly, q: text.trim(), brand }}
+          initialSort={sort}
+          initialSelection={selection}
+          returnFocusRef={filterButton}
+          onDismiss={() => setSheetOpen(false)}
+          onApply={applySheet}
+        />
       )}
     </div>
   );

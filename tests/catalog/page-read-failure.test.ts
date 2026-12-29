@@ -8,7 +8,7 @@ import CocktailDetailPage from "@/app/(catalog)/cocktails/[cocktailId]/page";
 import CatalogPage from "@/app/(catalog)/page";
 import { readCatalog } from "@/components/catalog/page-guard";
 import {
-  getCatalogFilterFacets,
+  getCatalogFacetCounts,
   getCocktailDetail,
   listCocktails,
   listIngredients,
@@ -20,7 +20,7 @@ vi.mock("@/modules/access/page-auth", () => ({
   authenticatePage: async () => ({ ok: true, auth: { requestId: "req_1" } }),
 }));
 vi.mock("@/modules/catalog/read-service", () => ({
-  getCatalogFilterFacets: vi.fn(),
+  getCatalogFacetCounts: vi.fn(),
   getCocktailDetail: vi.fn(),
   listCocktails: vi.fn(),
   listIngredients: vi.fn(),
@@ -87,7 +87,7 @@ describe("SEC-N3 page read failures", () => {
     ],
   ])("the %s page rejects with a bare error and logs no SQL or search", async (_, render) => {
     vi.mocked(listCocktails).mockRejectedValueOnce(databaseError());
-    vi.mocked(getCatalogFilterFacets).mockRejectedValueOnce(databaseError());
+    vi.mocked(getCatalogFacetCounts).mockRejectedValueOnce(databaseError());
     vi.mocked(getCocktailDetail).mockRejectedValueOnce(databaseError());
     await expect(render()).rejects.toThrow(/^Catalog read failed$/);
     expect(logged()).toEqual([

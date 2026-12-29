@@ -10,7 +10,7 @@ import { CocktailCard } from "@/components/catalog/CocktailCard";
 import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
 import { UnavailableNoticeBanner } from "@/components/catalog/UnavailableNoticeBanner";
 import { buttonClasses, PAGE_CONTAINER } from "@/components/ui";
-import { getCatalogFilterFacets, listCocktails, type CocktailSort } from "@/modules/catalog/read-service";
+import { getCatalogFacetCounts, listCocktails, type CocktailSort } from "@/modules/catalog/read-service";
 
 export const dynamic = "force-dynamic";
 
@@ -51,26 +51,21 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
     tag: facet(raw, "tag"),
   };
 
+  // The list and the counts use the same filters; each reads its own snapshot.
+  const filters = {
+    makeableOnly,
+    q: q || null,
+    brand,
+    bottleId: null,
+    ingredientIds: [],
+    baseSpirits: selected.baseSpirit,
+    flavorProfiles: selected.flavorProfile,
+    tags: selected.tag,
+  };
   const [{ items, pagination }, facets] = await readCatalog(auth.requestId, () =>
     Promise.all([
-      listCocktails(
-        {
-          makeableOnly,
-          q: q || null,
-          brand,
-          bottleId: null,
-          ingredientIds: [],
-          baseSpirits: selected.baseSpirit,
-          flavorProfiles: selected.flavorProfile,
-          tags: selected.tag,
-          sort,
-          limit: PAGE_SIZE,
-          offset,
-        },
-        undefined,
-        auth.requestId,
-      ),
-      getCatalogFilterFacets(),
+      listCocktails({ ...filters, sort, limit: PAGE_SIZE, offset }, undefined, auth.requestId),
+      getCatalogFacetCounts(filters),
     ]),
   );
 
@@ -112,11 +107,7 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
         {params.notice === "cocktail_unavailable" && (
           <UnavailableNoticeBanner dismissHref={pageHref(offset)} />
         )}
-        <CatalogFilterBar
-          search={filterSearch.toString()}
-          q={q}
-          facets={{ baseSpirit: facets.baseSpirits, flavorProfile: facets.flavorProfiles, tag: facets.tags }}
-        />
+        <CatalogFilterBar search={filterSearch.toString()} q={q} facets={facets} />
         {items.length === 0 ? (
           <CatalogEmptyState
             filtered={filtered}
@@ -125,7 +116,7 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
             showAllHref={hrefWith("/", showAll)}
           />
         ) : (
-          <ul aria-label="Cocktails" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <ul aria-label="Cocktails" className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
             {items.map((card, index) => (
               <li key={card.id} className="min-w-0">
                 <CocktailCard card={card} eager={index < 2} />

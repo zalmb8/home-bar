@@ -138,7 +138,7 @@ async function fitsPhone(page: Page) {
   );
   expect(widest).toBeLessThanOrEqual(360);
   const controls = page.locator(
-    "header a, main a, main button, main select, main summary, main input:not([type=hidden])",
+    "header a, main a, main button, main select, main summary, main input:not([type=hidden]), dialog button",
   );
   for (const control of await controls.all()) {
     if (!(await control.isVisible())) continue;
@@ -149,6 +149,17 @@ async function fitsPhone(page: Page) {
 }
 
 const cards = (page: Page) => page.getByRole("list", { name: "Cocktails" }).getByRole("heading", { level: 2 });
+
+const sheet = (page: Page) => page.getByRole("dialog", { name: "Filter & sort" });
+const filterButton = (page: Page) => page.getByRole("button", { name: /^Filter/ });
+const openSheet = async (page: Page) => {
+  await filterButton(page).click();
+  await expect(sheet(page)).toBeVisible();
+};
+/** A facet chip; its accessible name is the value, then its live count. */
+const chip = (page: Page, group: string, value: string) =>
+  sheet(page).getByRole("group", { name: group }).getByRole("button", { name: new RegExp(`^${value}( \\d+)?$`) });
+const showButton = (page: Page) => sheet(page).getByRole("button", { name: /^(Show|No matching)/ });
 
 const brokenImages = (page: Page) =>
   page.evaluate(() => [...document.images].filter((image) => image.complete && image.naturalWidth === 0).length);
@@ -202,6 +213,12 @@ test.describe("T27 viewer and detail", () => {
     await guest(context);
     await page.goto("/");
     await expect(cards(page)).toHaveText(["Negroni", `${LONG_WORD} Martini`]);
+    // Two columns: the first two cards share a row.
+    const rows = page.getByRole("list", { name: "Cocktails" }).getByRole("listitem");
+    const [left, right] = [await rows.nth(0).boundingBox(), await rows.nth(1).boundingBox()];
+    expect(Math.round(right!.y)).toBe(Math.round(left!.y));
+    expect(right!.x).toBeGreaterThan(left!.x + left!.width);
+    await expect(page.getByRole("link", { name: "Ready to make (2)" })).toHaveAttribute("aria-current", "true");
     await expect(page.getByText("Be the first to rate!").first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     await fitsPhone(page);
@@ -215,9 +232,9 @@ test.describe("T27 viewer and detail", () => {
     await expect(hero).toHaveAttribute("height", "360");
     expect(await brokenImages(page)).toBe(0);
 
-    await page.getByRole("link", { name: "Show All Cocktails" }).click();
+    await page.getByRole("link", { name: "All drinks (3)" }).click();
     await expect(cards(page)).toHaveCount(3);
-    await expect(page.getByText("Missing: Tito's")).toBeVisible();
+    await expect(page.getByText("Not tonight · Missing: Tito's")).toBeVisible();
     await fitsPhone(page);
     expect(problems).toEqual([]);
   });
@@ -249,12 +266,12 @@ test.describe("T27 viewer and detail", () => {
   test("offers a way out of both empty states", async ({ context, page }) => {
     await guest(context);
     await page.goto("/?q=Mule&offset=abc");
-    await expect(page.getByText("No cocktails match your filters.")).toBeVisible();
+    await expect(page.getByText("No drinks match your filters.")).toBeVisible();
     await fitsPhone(page);
-    await page.getByRole("link", { name: "Search All Cocktails" }).click();
+    await page.getByRole("link", { name: "Search all drinks" }).click();
     await expect(cards(page)).toHaveText(["Titos Mule"]);
     await page.goto("/?q=nothing-like-this");
-    await page.getByRole("link", { name: "Clear Filters" }).click();
+    await page.getByRole("link", { name: "Clear filters" }).click();
     await expect(cards(page)).toHaveCount(2);
     await expect(page.getByRole("searchbox")).toHaveValue("");
 
@@ -262,9 +279,9 @@ test.describe("T27 viewer and detail", () => {
     await query("UPDATE stocked_bottles SET in_stock = false WHERE in_stock RETURNING id");
     try {
       await page.goto("/");
-      await expect(page.getByText("No cocktails are currently makeable")).toBeVisible();
+      await expect(page.getByText("No drinks are ready to make")).toBeVisible();
       await fitsPhone(page);
-      await page.getByRole("main").getByRole("link", { name: "Show All Cocktails" }).last().click();
+      await page.getByRole("main").getByRole("link", { name: "All drinks", exact: true }).click();
       await expect(cards(page)).toHaveCount(3);
     } finally {
       await query("UPDATE canonical_ingredients SET direct_in_stock = true");
@@ -277,7 +294,7 @@ test.describe("T27 viewer and detail", () => {
     for (const path of [`/cocktails/${uuidv7()}`, "/cocktails/not-a-uuid", "/?notice=cocktail_unavailable"]) {
       await page.goto(path);
       await expect(page).toHaveURL(`${ORIGIN}/?notice=cocktail_unavailable`);
-      await expect(page.getByRole("status")).toContainText("That cocktail is no longer available.");
+      await expect(page.getByRole("status")).toContainText("That drink is no longer available.");
       await expect(cards(page)).toHaveCount(2);
       await fitsPhone(page);
     }
@@ -358,7 +375,7 @@ test.describe("T27 viewer and detail", () => {
     stall();
     await searchbox.pressSequentially("mule");
     const tapped = page.waitForRequest((request) => request.url().includes("makeableOnly=false"));
-    await page.getByRole("link", { name: "Show All Cocktails" }).click();
+    await page.getByRole("link", { name: /^All drinks/ }).click();
     await tapped;
     // Twice the 200ms debounce, so a search the tap failed to cancel is sent before any answer.
     await page.waitForTimeout(400);
@@ -367,13 +384,14 @@ test.describe("T27 viewer and detail", () => {
     await expect(cards(page)).toHaveText(["Titos Mule"]);
 
     // Tapped and sorted while the search request is still in flight.
-    await page.getByText("Filters", { exact: true }).click();
     stall();
     const sent = page.waitForRequest((request) => request.url().includes("q=negroni"));
     await searchbox.fill("negroni");
     await sent;
-    await page.getByRole("link", { name: "classic", exact: true }).click();
-    await page.getByRole("combobox", { name: "Sort" }).selectOption("-createdAt");
+    await openSheet(page);
+    await chip(page, "Tags", "classic").click();
+    await sheet(page).getByRole("button", { name: "Newest" }).click();
+    await showButton(page).click();
     release();
     await applied({ q: "negroni", makeableOnly: "false", tag: "classic", sort: "-createdAt" });
     await expect(cards(page)).toHaveText(["Negroni"]);
@@ -536,6 +554,12 @@ test("T31 pages through 60 cocktails and filters from the second page", async ({
   await page.goto("/");
   await expect(cards(page)).toHaveCount(50);
   const first = await cards(page).allTextContents();
+  // The controls stay at the top of the viewport while the list scrolls under them.
+  const controls = page.getByRole("search").locator("xpath=../..");
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  expect(Math.round((await controls.boundingBox())!.y)).toBe(0);
+  await expect(filterButton(page)).toBeInViewport();
   await expect(page.getByRole("link", { name: "Previous" })).toHaveCount(0);
   await page.getByRole("link", { name: "Next" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/?offset=50`);
@@ -543,29 +567,95 @@ test("T31 pages through 60 cocktails and filters from the second page", async ({
   expect([...first, ...(await cards(page).allTextContents())]).toEqual(names);
   await fitsPhone(page);
 
-  await page.getByText("Filters", { exact: true }).click();
-  const group = (name: string) => page.getByRole("group", { name }).getByRole("link");
-  await expect(group("Base spirit")).toHaveText(["gin", "rum"]);
-  await expect(group("Flavor")).toHaveText(["bitter", "citrus"]);
-  await expect(group("Tags")).toHaveText(["classic", "modern"]);
+  await openSheet(page);
+  const group = (name: string) => sheet(page).getByRole("group", { name }).getByRole("button");
+  await expect(group("Base spirit")).toHaveText(["gin 30", "rum 30"]);
+  await expect(group("Flavor")).toHaveText(["bitter 20", "citrus 40"]);
+  await expect(group("Tags")).toHaveText(["classic 5", "modern 55"]);
+  await expect(showButton(page)).toHaveText("Show 60 drinks");
   await fitsPhone(page);
-  await group("Base spirit").filter({ hasText: "rum" }).click();
-  await expect(page).toHaveURL(`${ORIGIN}/?baseSpirit=rum`);
-  await expect(cards(page)).toHaveCount(30);
-  await group("Tags").filter({ hasText: "classic" }).click();
-  await expect(cards(page)).toHaveText(["Drink 00", "Drink 02", "Drink 04"]);
-  await page.getByRole("combobox", { name: "Sort" }).selectOption("-createdAt");
+
+  // Counts are live: a group ignores its own selection and narrows the others.
+  await chip(page, "Base spirit", "rum").click();
+  await expect(showButton(page)).toHaveText("Show 30 drinks");
+  await expect(group("Base spirit")).toHaveText(["gin 30", "rum 30"]);
+  await expect(group("Tags")).toHaveText(["classic 3", "modern 27"]);
+  await chip(page, "Tags", "classic").click();
+  await expect(showButton(page)).toHaveText("Show 3 drinks");
+  await expect(group("Base spirit")).toHaveText(["gin 2", "rum 3"]);
+  // Nothing is applied yet.
+  await expect(page).toHaveURL(`${ORIGIN}/?offset=50`);
+
+  await sheet(page).getByRole("button", { name: "Clear" }).click();
+  await expect(showButton(page)).toHaveText("Show 60 drinks");
+  await expect(chip(page, "Base spirit", "rum")).toHaveAttribute("aria-pressed", "false");
+
+  // Closing discards the draft and returns focus to Filter.
+  await chip(page, "Base spirit", "gin").click();
+  await page.keyboard.press("Escape");
+  await expect(sheet(page)).toHaveCount(0);
+  await expect(filterButton(page)).toBeFocused();
+  await expect(page).toHaveURL(`${ORIGIN}/?offset=50`);
+
+  await openSheet(page);
+  await expect(chip(page, "Base spirit", "gin")).toHaveAttribute("aria-pressed", "false");
+  await chip(page, "Base spirit", "rum").click();
+  await chip(page, "Tags", "classic").click();
+  await sheet(page).getByRole("button", { name: "Newest" }).click();
+  await showButton(page).click();
+  await expect(sheet(page)).toHaveCount(0);
+  await expect(filterButton(page)).toBeFocused();
+  await expect(filterButton(page)).toHaveText("Filter (3)");
   await expect(cards(page)).toHaveText(["Drink 04", "Drink 02", "Drink 00"]);
   await expect(page).toHaveURL(`${ORIGIN}/?baseSpirit=rum&tag=classic&sort=-createdAt`);
+  await expect(page.getByRole("link", { name: "All drinks (3)" })).toBeVisible();
 
   await page.goto("/?offset=50");
   await page.getByRole("link", { name: "Previous" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/`);
   // Raw extras, duplicates and mixed case are not copied into links, and the chip switches off.
   await page.goto(`/?baseSpirit=RUM&baseSpirit=rum&junk=x&tag=${"y".repeat(65)}`);
-  await page.getByText("Filters (1 active)").click();
-  await expect(group("Base spirit").filter({ hasText: "rum" })).toHaveAttribute("href", "/");
-  await expect(group("Base spirit").filter({ hasText: "gin" })).toHaveAttribute("href", "/?baseSpirit=rum&baseSpirit=gin");
+  await expect(filterButton(page)).toHaveText("Filter (1)");
+  await openSheet(page);
+  await expect(chip(page, "Base spirit", "rum")).toHaveAttribute("aria-pressed", "true");
+  await chip(page, "Base spirit", "rum").click();
+  await showButton(page).click();
+  await expect(page).toHaveURL(`${ORIGIN}/`);
+
+  // A value nothing has: it stays switchable, and others that would match nothing cannot be chosen.
+  await page.goto("/?baseSpirit=mezcal&q=Drink+0");
+  await openSheet(page);
+  await expect(showButton(page)).toHaveText("No matching drinks");
+  await expect(showButton(page)).toBeDisabled();
+  await expect(chip(page, "Base spirit", "mezcal")).toBeEnabled();
+  await expect(chip(page, "Tags", "classic")).toBeDisabled();
+  await chip(page, "Base spirit", "mezcal").click();
+  await expect(showButton(page)).toHaveText("Show 10 drinks");
+  await expect(chip(page, "Tags", "classic")).toBeEnabled();
+  await fitsPhone(page);
+
+  // A failed count request does not trap the guest.
+  await page.route("**/api/v1/cocktails/facets?**", (route) => route.abort());
+  await chip(page, "Tags", "classic").click();
+  await expect(sheet(page).getByRole("status")).toContainText("Couldn't update the counts.");
+  await expect(showButton(page)).toHaveText("Show drinks");
+  await showButton(page).click();
+  await expect(cards(page)).toHaveCount(5);
+  await page.unroute("**/api/v1/cocktails/facets?**");
+
+  // A lost session goes to the gate.
+  await openSheet(page);
+  await page.route("**/api/v1/cocktails/facets?**", (route) =>
+    route.fulfill({ status: 401, json: { error: { code: "UNAUTHENTICATED" } } }),
+  );
+  await context.clearCookies();
+  await chip(page, "Tags", "modern").click();
+  await expect(page).toHaveURL(`${ORIGIN}/gate`);
+  await addGuestPass(context);
+
+  await page.goto("/?q=Drink+00");
+  await openSheet(page);
+  await expect(showButton(page)).toHaveText("Show 1 drink");
 
   await page.goto("/?offset=500");
   await expect(page).toHaveURL(`${ORIGIN}/`);
