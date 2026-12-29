@@ -40,6 +40,10 @@ updates:
       # together, so the types never move to a non-LTS or different major on their own.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # typescript-eslint (via eslint-config-next) caps TypeScript below 6.1 and does not support
+      # TypeScript 7's native compiler API yet (tracked in #317). Still allows 5.9.x/6.0.x updates.
+      - dependency-name: "typescript"
+        versions: [">=7.0.0"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
