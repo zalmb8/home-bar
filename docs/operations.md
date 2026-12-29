@@ -62,6 +62,54 @@ A failed smoke run leaves the new version live. Decide between rolling back and 
 5. **Merge a revert or fix PR.** If the bad commit added a migration that production already applied, keep its `drizzle/` files and the matching `src/db/schema` changes in the revert (never delete or edit a migration already on `main`, per [the migration rules](../.claude/rules/database-migrations.md)), and undo the schema change with a new forward migration.
 6. **Resume deploys.** Once the fix is on `main` with green CI, turn **Auto-deploy** back on and deploy it with **Deploy Latest Commit** (Command Palette, `Cmd+K`).
 
+### Custom domain
+
+Serve `production` from a dedicated subdomain, such as `bar.example.com`, not an apex such as `example.com`. With `APP_ENV=production`, [`src/proxy.ts`](../src/proxy.ts) sends `Strict-Transport-Security: max-age=31536000; includeSubDomains`, so a subdomain limits HSTS to itself and its own subdomains, while an apex would force HTTPS on every sibling.
+
+`APP_ORIGIN` is the single canonical origin, a bare `https://` origin with no trailing slash. Cookie-authenticated changes must come from it (the CSRF `Origin`/`Referer` check), and the Google `redirect_uri`, Invite Links, display pairing URLs and Rolling QR URLs are built from it. The `hb_identity`, `hb_guest_pass` and `hb_display` cookies belong to the host that set them, so they do not follow to a new domain.
+
+| Where | Setting |
+| :--- | :--- |
+| Railway `production` variables | `APP_ORIGIN=https://bar.example.com` |
+| GitHub repository secret | `PRODUCTION_APP_ORIGIN`, the same value |
+| Railway public networking | Custom domain `bar.example.com` |
+| DNS | **DNS-only** CNAME to the target Railway shows, plus any ownership TXT record it requests |
+| Google OAuth 2.0 Web Client | Authorized redirect URI `https://bar.example.com/auth/google/callback` |
+| Google OAuth consent screen | If authorized domains are configured, include the root domain (`example.com`) |
+
+**The DNS record must be DNS-only while `TRUSTED_PROXY_IP_HEADER=x-real-ip`.** In Cloudflare, the proxy is off (grey cloud), with no orange-cloud proxy or other reverse proxy or WAF in front of Railway. Railway's public edge must terminate TLS itself, because it overwrites `X-Real-IP` with the address that connects to it. Another proxy in front breaks that trust boundary: rate limits collapse onto the proxy's addresses, and restoring the client IP from a forwarded header risks letting clients spoof it.
+
+#### Cutover checklist
+
+The service stays up throughout, but every browser and display starts signed out on the new domain.
+
+**Before the cutover**
+
+1. Attach `bar.example.com` to the Railway service.
+2. Create the DNS-only CNAME and any verification TXT record.
+3. Wait for DNS to propagate and for Railway to issue a valid TLS certificate.
+4. Add the new `/auth/google/callback` URI (and authorized domain) in Google Cloud Console. Keep the old URI for now.
+
+**Cut over**
+
+1. Update `APP_ORIGIN` on Railway `production` and confirm that `APP_ENV=production` and `TRUSTED_PROXY_IP_HEADER=x-real-ip` are still set. Deploy the change so the service restarts.
+2. Update the `PRODUCTION_APP_ORIGIN` repository secret.
+
+**Verify on the live domain**
+
+1. Run **CD Smoke Verification** ([`cd.yml`](../.github/workflows/cd.yml)) from the Actions tab.
+2. Sign in as a Co-Host with Google. A `503` means the request arrived without the trusted client IP header.
+3. Unlock `/gate` with the House Code, then create an Invite Link and confirm that it opens on the new origin.
+4. Make a change in the admin pages, which exercises the CSRF check.
+5. Re-pair each Promotion Mode display and confirm that its Rolling QR codes point to the new origin.
+
+**Clean up**
+
+1. Remove the default `*.up.railway.app` public domain from the Railway service, so only one origin serves the app.
+2. Remove the old callback URI from the Google OAuth client.
+3. Revoke the old-origin displays at `/admin/displays`. If old-origin Invite Links are still circulating, rotate the House Code.
+4. Point local scripts and API Clients at the new origin.
+
 ## Emergency Revocation CLI and Kill Switches
 Invalidate all active Co-Host sessions or API Tokens immediately from the shell:
 ```bash
