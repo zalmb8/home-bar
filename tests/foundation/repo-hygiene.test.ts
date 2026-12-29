@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 
-const FORBIDDEN_FILENAMES = [/^\.env\.local$/, /^\.local-media\//, /\.(?:pem|key|p12|pfx)$/i];
+const FORBIDDEN_FILENAMES = [/^\.env\.local$/, /^\.local-media\//, /^\.local-import\//, /\.(?:pem|key|p12|pfx)$/i];
 
 const PERSONAL_EMAIL_PROVIDERS = ["gmail", "icloud", "yahoo", "outlook", "hotmail", "proton", "protonmail"];
 

@@ -11,7 +11,7 @@ const ADR_DIR = "docs/decisions";
 const ADR_INDEX = `${ADR_DIR}/README.md`;
 const PLANS_DIR = "docs/plans";
 // Untracked output and dependencies: a rule glob that only matches these is dead.
-const SKIPPED_DIRS = new Set([".git", "node_modules", ".local-media", ".next", "dist", "coverage", "playwright-report", "test-results"]);
+const SKIPPED_DIRS = new Set([".git", "node_modules", ".local-media", ".local-import", ".next", "dist", "coverage", "playwright-report", "test-results"]);
 
 /**
  * Every file under `dir`, as `/`-separated paths relative to `rootDir`.
