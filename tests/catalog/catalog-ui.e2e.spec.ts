@@ -2238,6 +2238,37 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(ingredientRow(page, 1)).toContainText(name("Elderflower"));
   });
 
+  coHostTest("#243: only a change to an unmeasured unit drops the quantity", async ({ page, context }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Garnished", gin.id);
+    await query("UPDATE recipe_items SET quantity = 2, unit = 'garnish' WHERE cocktail_id = $1", [id]);
+    await page.goto("/admin/cocktails");
+    await card(page, "Garnished").getByRole("button", { name: "Edit" }).click();
+    await ingredientRow(page, 1).getByRole("button").click();
+    const sheet = recipeSheet(page);
+    // Passing through the field.
+    await unitField(sheet).focus();
+    await unitField(sheet).blur();
+    await expect(sheet.getByLabel("Quantity")).toHaveValue("2");
+    await unitField(sheet).press("Enter");
+    await expect(sheet).toHaveCount(0);
+    const saved = page.waitForResponse((response) => response.request().method() === "PUT");
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    expect((await saved).status()).toBe(200);
+    const stored = () => query("SELECT quantity::float AS quantity, unit FROM recipe_items WHERE cocktail_id = $1", [id]);
+    expect(await stored()).toEqual([{ quantity: 2, unit: "garnish" }]);
+
+    // Enter submits without a blur, on an added row too.
+    await page.getByRole("button", { name: "+ Add ingredient" }).click();
+    await pickIngredient(sheet, "Gin");
+    await sheet.getByLabel("Quantity").fill("3");
+    await unitField(sheet).fill("top");
+    await unitField(sheet).press("Enter");
+    await expect(ingredientRow(page, 2)).toContainText("Top");
+    await expect(ingredientRow(page, 2)).not.toContainText("3");
+  });
+
   coHostTest("#243: a refused save opens Details & tags and jumps to the field", async ({ page, context, provoke }) => {
     await signInCoHost(context);
     const gin = await seedIngredient("Gin");

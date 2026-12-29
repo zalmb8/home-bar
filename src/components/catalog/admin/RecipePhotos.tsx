@@ -1,7 +1,7 @@
 "use client";
 
 // A one-line summary of a Cocktail's photos over the gallery, which opens in place under it.
-import { useCallback, useId, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 
 import { Button, surfaceCardClass } from "@/components/ui";
 import type { CocktailDetail } from "@/modules/catalog/read-service";
@@ -28,16 +28,24 @@ export function RecipePhotos({
   const [open, setOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const panel = useId();
+  // Counts re-reads: several uploads can have some in flight at once, and only the latest may apply.
+  const reads = useRef(0);
 
   // The gallery owns the photos; the bar follows what the server tells it.
   const galleryCall: Call = useCallback(
     async <T,>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => {
-      const result = await call<T>(path, method, body, signal);
       const detail = `/api/v1/cocktails/${cocktailId}`;
+      // The gallery's own re-read is numbered when it starts, like ours.
+      const own = path === detail ? ++reads.current : 0;
+      const result = await call<T>(path, method, body, signal);
       if (!result.ok) return result;
-      if (path === detail) setPhotos((result.data as CocktailDetail).photos);
-      else if (method && method !== "GET") {
-        void call<CocktailDetail>(detail).then((read) => read.ok && setPhotos(read.data.photos));
+      if (own) {
+        if (own === reads.current) setPhotos((result.data as CocktailDetail).photos);
+      } else if (method && method !== "GET") {
+        const mine = ++reads.current;
+        void call<CocktailDetail>(detail).then((read) => {
+          if (read.ok && mine === reads.current) setPhotos(read.data.photos);
+        });
       }
       return result;
     },
@@ -77,6 +85,8 @@ export function RecipePhotos({
           call={galleryCall}
           onUploading={(on) => {
             setUploading(on);
+            // An upload's error and its Retry are in the panel, so a finished upload opens it.
+            if (!on) setOpen(true);
             onUploading(on);
           }}
         />

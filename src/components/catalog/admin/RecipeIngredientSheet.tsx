@@ -1,7 +1,7 @@
 "use client";
 
 // One Sheet for a recipe item: search, create a missing ingredient, then its amount and details.
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   Button,
@@ -210,8 +210,8 @@ export function RecipeIngredientSheet(props: RecipeSheetProps) {
             setSearch("");
             setStep("pick");
           }}
-          onDone={() => {
-            if (adding) props.onAdd(pending);
+          onDone={(done) => {
+            if (adding) props.onAdd(done);
             props.onClose();
           }}
         />
@@ -239,13 +239,26 @@ function AmountStep({
   adding: boolean;
   change: (patch: Partial<Row>) => void;
   onPickAgain: () => void;
-  onDone: () => void;
+  onDone: (row: Row) => void;
 }) {
   const bottles = ingredient?.bottles ?? [];
   const heading = useStepFocus<HTMLHeadingElement>();
   // A quantity already on the row stays visible, so nothing is ever sent unseen.
   const showQuantity = !isUnmeasured(row.unit) || row.quantity !== "" || !!errorFor("quantity");
   const setUnit = (unit: string) => change({ unit, ...(isUnmeasured(unit) ? { quantity: "" } : {}) });
+  // The unit as it was when the Unit field took focus; null while it does not have it.
+  const unitBefore = useRef<string | null>(null);
+  /**
+   * The row once typing in Unit is over. Only a change to an unmeasured unit drops the quantity: passing
+   * through the field keeps a stored "2 garnish". Not on change, as "top" also starts longer units.
+   */
+  function typed(): Row {
+    const before = unitBefore.current;
+    const changed = before !== null && before.trim().toLowerCase() !== row.unit.trim().toLowerCase();
+    if (!changed || !isUnmeasured(row.unit) || row.quantity === "") return row;
+    change({ quantity: "" });
+    return { ...row, quantity: "" };
+  }
 
   return (
     // Enter in a field means Done.
@@ -255,7 +268,8 @@ function AmountStep({
       className="space-y-3"
       onSubmit={(event) => {
         event.preventDefault();
-        onDone();
+        // Enter submits without a blur.
+        onDone(typed());
       }}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -294,8 +308,13 @@ function AmountStep({
             maxLength={32}
             value={row.unit}
             onChange={(event) => change({ unit: event.target.value })}
-            // Only once typing is over: "top" is also the start of a longer unit.
-            onBlur={() => isUnmeasured(row.unit) && row.quantity !== "" && change({ quantity: "" })}
+            onFocus={() => {
+              unitBefore.current = row.unit;
+            }}
+            onBlur={() => {
+              typed();
+              unitBefore.current = null;
+            }}
           />
         )}
       </RecipeField>

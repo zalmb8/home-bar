@@ -360,7 +360,11 @@ export function CocktailEditorForm({
 
         <section aria-label="Ingredients" className="space-y-2">
           <h3 className={textClass.heading}>Ingredients</h3>
-          {errorFor("recipeItems") && <p className={errorTextClass}>{errorFor("recipeItems")}</p>}
+          {errorFor("recipeItems") && (
+            <p id={idFor("recipeItems-error")} className={errorTextClass}>
+              {errorFor("recipeItems")}
+            </p>
+          )}
           {form.recipeItems.length > 0 && (
             <ul className={`divide-y divide-border-subtle ${listCard}`}>
               {form.recipeItems.map((row, index) => {
@@ -427,7 +431,8 @@ export function CocktailEditorForm({
           <Button
             ref={addButton}
             id={idFor("recipeItems")}
-            className="w-full"
+            aria-describedby={errorFor("recipeItems") ? idFor("recipeItems-error") : undefined}
+            className={errorFor("recipeItems") ? "w-full border-danger-border!" : "w-full"}
             disabled={busy || form.recipeItems.length >= 50}
             onClick={() => setSheet({ key: uniqueKey(), add: true })}
           >

@@ -87,9 +87,11 @@ export function IngredientPicker({
         />
       </div>
       {error && (
-        <p role="alert" className={errorTextClass}>
-          {error}
-        </p>
+        <div role="alert" className="flex flex-wrap items-center gap-2">
+          <p className={`${errorTextClass} min-w-0 break-words`}>{error}</p>
+          {/* A new object, so the same search is sent again. */}
+          <Button onClick={() => setQuery((current) => ({ ...current }))}>Retry</Button>
+        </div>
       )}
       {missing && (
         <Button variant="primary" className="w-full wrap-anywhere" onClick={() => onCreate(typed)}>
