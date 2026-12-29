@@ -88,6 +88,8 @@ describe("Dependabot intake guardrails", () => {
               "update-types": ["version-update:semver-major", "version-update:semver-minor"],
             },
             { "dependency-name": "@types/node", "update-types": ["version-update:semver-major"] },
+            // typescript-eslint does not support TypeScript 7 yet (#317).
+            { "dependency-name": "typescript", versions: [">=7.0.0"] },
           ],
           groups: {
             "minor-and-patch": {
