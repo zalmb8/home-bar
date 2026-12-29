@@ -34,7 +34,7 @@ There is one Railway environment, `production`. Railway builds and deploys `main
    | Wait for CI | **On** |
    | App Sleeping | **Off** (always awake) |
 
-   It needs its own PostgreSQL 18 database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens (the R2 API token scoped to that bucket only). Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
+   It needs its own PostgreSQL 18 database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens (the R2 API token scoped to that bucket only). Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment. Re-running a failed CI job does not un-skip that deployment: once CI is green, deploy the commit manually with **Deploy Latest Commit**. Railway also keeps that commit's GitHub deployment status as `failure` after the skipped attempt, so `.github/workflows/cd.yml` will not auto-trigger for it; run **CD Smoke Verification** manually from the Actions tab.
 4. **Service settings and variables:** set these directly on the service (the last two are service variables; the repository has no Railway config file):
 
    | Setting | Value |
