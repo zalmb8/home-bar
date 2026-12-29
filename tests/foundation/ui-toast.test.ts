@@ -132,7 +132,9 @@ afterEach(() => {
 });
 
 const elements = () => container.all().filter((node) => node.nodeType === 1);
-const region = (role: "status" | "alert") => elements().find((node) => node.getAttribute("role") === role)!;
+const region = (tone: "status" | "alert") =>
+  elements().find((node) => node.getAttribute("aria-live") === (tone === "alert" ? "assertive" : "polite"))!;
+const roles = () => elements().flatMap((node) => node.getAttribute("role") ?? []);
 const buttons = () => elements().filter((node) => node.nodeName === "BUTTON");
 const button = (name: string) =>
   buttons().find((node) => (node.getAttribute("aria-label") ?? node.textContent) === name)!;
@@ -187,8 +189,7 @@ const click = (target: FakeNode) =>
 
 describe("live regions", () => {
   it("are mounted, empty and unstyled before any toast", () => {
-    expect(region("status").getAttribute("aria-live")).toBe("polite");
-    expect(region("alert").getAttribute("aria-live")).toBe("assertive");
+    expect(roles()).toEqual([]);
     for (const role of ["status", "alert"] as const) {
       expect(region(role).getAttribute("aria-atomic")).toBe("true");
     }
@@ -201,12 +202,16 @@ describe("live regions", () => {
     const [status, alert] = [region("status"), region("alert")];
     show({ message: "Saved" });
     expect(messages()).toEqual(["Saved", ""]);
+    expect(roles()).toEqual(["status"]);
     expect(card().getAttribute("class")).toContain("border-border-control");
     show({ message: "Couldn’t save", tone: "error" });
     expect(messages()).toEqual(["", "Couldn’t save"]);
+    expect(roles()).toEqual(["alert"]);
     expect(card().getAttribute("class")).toContain("border-danger-border");
     expect(region("status")).toBe(status);
     expect(region("alert")).toBe(alert);
+    act(() => toast.dismiss());
+    expect(roles()).toEqual([]);
   });
 
   it("add a new node when the same message repeats", () => {

@@ -109,9 +109,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  // The live regions stay mounted so that screen readers are already watching them when text arrives.
-  // The key makes a repeated message a new node, which is announced again.
-  const message = (tone: ToastTone) => toast?.tone === tone && <span key={toast.id}>{toast.message}</span>;
+  // The `aria-live` containers stay mounted so that screen readers are already watching them when text
+  // arrives. The role sits on the message, so an idle page has no empty status or alert. The key makes a
+  // repeated message a new node, which is announced again.
+  const message = (tone: ToastTone) =>
+    toast?.tone === tone && (
+      <div key={toast.id} role={tone === "error" ? "alert" : "status"}>
+        {toast.message}
+      </div>
+    );
 
   const surface = toast
     ? `pointer-events-auto flex items-center gap-2 rounded-xl border bg-surface-raised px-4 py-3 text-sm text-ink shadow-xl ${
@@ -134,10 +140,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           }}
         >
           <div className="min-w-0 flex-1 break-words">
-            <div role="status" aria-live="polite" aria-atomic="true">
+            <div aria-live="polite" aria-atomic="true">
               {message("status")}
             </div>
-            <div role="alert" aria-live="assertive" aria-atomic="true">
+            <div aria-live="assertive" aria-atomic="true">
               {message("error")}
             </div>
           </div>
