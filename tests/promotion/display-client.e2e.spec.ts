@@ -406,6 +406,17 @@ async function elapse(page: Page, ms: number): Promise<void> {
   }
 }
 
+/**
+ * Steps virtual time until the slide is no longer `from`. The installed clock also runs with the wall clock, so
+ * one fixed jump can cross two rotations and bring a 2-slide deck back to where it started.
+ */
+async function elapseUntilSlideChanges(page: Page, from: string, maxMs = 10_000): Promise<void> {
+  for (let moved = 0; (await slideName(page).textContent()) === from; moved += 500) {
+    expect(moved, "virtual milliseconds waited for the next slide").toBeLessThan(maxMs);
+    await elapse(page, 500);
+  }
+}
+
 /** Reload with the browser's clock at `epochMs`; time keeps running from there. */
 async function reloadAt(page: Page, epochMs: number): Promise<void> {
   await page.clock.setSystemTime(epochMs);
@@ -443,7 +454,7 @@ test("T20: offline rotation, QR expiry, clock jump and the 12h cold-reload wipe"
 
   await expect(slideName(page)).toHaveText("Alpha Fizz");
   await expect(qr).not.toHaveCount(0);
-  await elapse(page, 5_600);
+  await elapseUntilSlideChanges(page, "Alpha Fizz");
   await expect(slideName(page)).toHaveText("Bravo Smash");
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
@@ -457,7 +468,7 @@ test("T20: offline rotation, QR expiry, clock jump and the 12h cold-reload wipe"
   await expect(prompt).toBeVisible();
   await expect(page.getByText("Reconnecting...")).toBeVisible();
   const before = await slideName(page).textContent();
-  await elapse(page, 5_600);
+  await elapseUntilSlideChanges(page, before!);
   await expect(slideName(page)).not.toHaveText(before!);
   await expect(qr).toHaveCount(0);
 
