@@ -905,6 +905,9 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(page.getByText("Enter a name", { exact: true })).toBeVisible();
     await expect(page.getByText("Add at least one step", { exact: true })).toBeVisible();
     await expect(page.getByText("Add at least one ingredient", { exact: true })).toBeVisible();
+    const addIngredient = page.getByRole("button", { name: "+ Add ingredient" });
+    await expect(addIngredient).toHaveAccessibleDescription("Add at least one ingredient");
+    await expect(addIngredient).toHaveClass(/border-danger-border!/);
     // The first bad field takes focus, and each has a jump of its own.
     await expect(page.getByLabel("Name")).toBeFocused();
     await expect(page.getByLabel("Name")).toHaveAttribute("aria-invalid", "true");
@@ -1246,6 +1249,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await inStockSwitch(page, name("Syrup")).click();
     await expect(page.getByRole("status").getByText("No drinks affected.", { exact: false })).toBeVisible();
     await expect(page.getByText("1 drink ready", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Out (0)" })).toBeVisible();
   });
 
   coHostTest("T30: a draft survives a 401 and is wiped by a 403 and by sign-out", async ({ page, context, provoke }) => {
@@ -2459,6 +2463,15 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Cancel upload" })).toBeVisible();
+
+    // Collapsing the panel must not drop the guard.
+    await page.getByRole("button", { name: "Hide photos" }).click();
+    await expect(page.getByRole("button", { name: "Cancel upload" })).toBeHidden();
+    await page.getByRole("button", { name: "Back to list" }).click();
+    await expect(dialog).toContainText("A photo is still uploading");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await managePhotos(page);
 
     const aborted = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/photos"));
     await page.getByRole("button", { name: "Cancel upload" }).click();
