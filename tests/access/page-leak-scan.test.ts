@@ -77,9 +77,11 @@ describe("any other failed read", () => {
     ]);
   });
 
-  it("is expected on a path that navigates away at once", async () => {
+  it("is expected only for the body on a path that navigates away at once", async () => {
     const response = stubResponse({ path: "/api/v1/auth/logout", allHeaders: broken, body: broken });
-    expect(await violationsFor(response)).toEqual([]);
+    expect(await violationsFor(response)).toEqual([
+      expect.stringMatching(/^unread headers: GET \/api\/v1\/auth\/logout 200 /),
+    ]);
   });
 
   it("is reported when the response cannot be scanned at all", async () => {

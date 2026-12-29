@@ -58,7 +58,7 @@ export function createLeakScan({ houseCode, readServerLog }: LeakScanSources) {
     const { pathname } = new URL(url);
     /** Records a failed read, unless navigating or closing the page explains it. */
     const unread = (what: string, error: unknown) => {
-      if (BODY_MAY_BE_LOST.has(pathname) || TARGET_CLOSED.test(String(error))) return;
+      if ((what === "body" && BODY_MAY_BE_LOST.has(pathname)) || TARGET_CLOSED.test(String(error))) return;
       problems.push(`unread ${what}: ${method} ${pathname} ${status} ${error}`);
     };
     let headers: Record<string, string> = {};
