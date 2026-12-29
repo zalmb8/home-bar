@@ -142,11 +142,13 @@ describe("segmented controls", () => {
     );
   });
 
-  it("keys links by label, so a new query string keeps the focused link mounted", () => {
-    const nav = SegmentedNav({ ariaLabel: "Availability", options: links }) as ReactElement<{
-      children: ReactElement[];
-    }>;
-    expect(nav.props.children.map((link) => link.key)).toEqual(["Makeable", "All"]);
+  it("keys links by position, so a new count or query string keeps the focused link mounted", () => {
+    const keys = (options: typeof links) => {
+      const nav = SegmentedNav({ ariaLabel: "Availability", options }) as ReactElement<{ children: ReactElement[] }>;
+      return nav.props.children.map((link) => link.key);
+    };
+    const updated = links.map((link) => ({ ...link, href: `${link.href}&q=gin`, label: `${link.label} (3)` }));
+    expect(keys(updated)).toEqual(keys(links));
   });
 
   it("is a labelled nav with one current link", () => {

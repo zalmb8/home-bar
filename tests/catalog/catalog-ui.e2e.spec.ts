@@ -148,7 +148,7 @@ async function fitsPhone(page: Page) {
   }
 }
 
-const cards = (page: Page) => page.getByRole("list", { name: "Cocktails" }).getByRole("heading", { level: 2 });
+const cards = (page: Page) => page.getByRole("list", { name: "Drinks" }).getByRole("heading", { level: 2 });
 
 const sheet = (page: Page) => page.getByRole("dialog", { name: "Filter & sort" });
 const filterButton = (page: Page) => page.getByRole("button", { name: /^Filter/ });
@@ -214,7 +214,7 @@ test.describe("T27 viewer and detail", () => {
     await page.goto("/");
     await expect(cards(page)).toHaveText(["Negroni", `${LONG_WORD} Martini`]);
     // Two columns: the first two cards share a row.
-    const rows = page.getByRole("list", { name: "Cocktails" }).getByRole("listitem");
+    const rows = page.getByRole("list", { name: "Drinks" }).getByRole("listitem");
     const [left, right] = [await rows.nth(0).boundingBox(), await rows.nth(1).boundingBox()];
     expect(Math.round(right!.y)).toBe(Math.round(left!.y));
     expect(right!.x).toBeGreaterThan(left!.x + left!.width);

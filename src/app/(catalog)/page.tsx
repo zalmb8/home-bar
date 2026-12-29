@@ -98,7 +98,7 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
     <>
       <CatalogHeader auth={auth} returnTo={returnTo} />
       <main className={`${PAGE_CONTAINER} space-y-3 py-3`}>
-        <h1 className="sr-only">Cocktails</h1>
+        <h1 className="sr-only">Drinks</h1>
         <AuthErrorNotice
           code={params.authError}
           returnTo={returnTo}
@@ -116,7 +116,7 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
             showAllHref={hrefWith("/", showAll)}
           />
         ) : (
-          <ul aria-label="Cocktails" className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
+          <ul aria-label="Drinks" className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
             {items.map((card, index) => (
               <li key={card.id} className="min-w-0">
                 <CocktailCard card={card} eager={index < 2} />
