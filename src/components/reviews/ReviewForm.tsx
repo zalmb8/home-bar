@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { useHydrated } from "@/components/access/ui";
 import { describe, request, type Failure } from "@/components/catalog/admin/api";
 import { clearDraft, type DraftMeta } from "@/components/catalog/admin/draft-storage";
-import { noticeClass, textLink } from "@/components/catalog/styles";
+import { textLink } from "@/components/catalog/styles";
 import { Button, errorTextClass, inputFieldClass, StarIcon, surfaceCardClass, textClass } from "@/components/ui";
 import type { AggregateRating, ViewerReview } from "@/modules/reviews/projections";
 
@@ -216,7 +216,7 @@ export function ReviewForm({
     >
       <h3 className={textClass.heading}>{viewerReview ? "Edit your Review" : "Rate this Cocktail"}</h3>
       {unavailable && (
-        <div role="alert" className={`${noticeClass} flex flex-wrap items-center justify-between gap-2`}>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warn-tint p-3 text-sm">
           <p>This Cocktail is no longer available.</p>
           <Link href="/" prefetch={false} className={textLink}>
             Back to the catalog

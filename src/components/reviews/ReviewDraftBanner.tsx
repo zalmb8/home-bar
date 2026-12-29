@@ -13,7 +13,7 @@ export function ReviewDraftBanner({
 }) {
   return (
     <div
-      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${stale ? "border-warn-border bg-warn-tint" : "border-border-control"}`}
+      className={`flex flex-wrap items-center justify-between gap-2 border-b pb-3 ${stale ? "border-warn-border" : "border-border-subtle"}`}
     >
       <p className="min-w-0 text-sm text-ink-muted">
         {/* Only rendered for a draft read after mount, so local time cannot mismatch the server's. */}
