@@ -11,7 +11,7 @@ Dependency updates are handled in three layers:
 1. **Intake** (`.github/dependabot.yml`): weekly updates for `github-actions`, `npm`, `docker` and `docker-compose`, each with a 7-day cooldown. Minor and patch updates are grouped per ecosystem, except the npm `0.x` packages `drizzle-orm`, `drizzle-kit`, `esbuild` and `uqr`, which get their own PRs; majors are kept separate, and `sharp`, `node-addon-api`, `node`/`@types/node`, `postgres` and `typescript` (`>=7`) have targeted ignore rules.
 
    `package.json#allowScripts` records an allow or deny for every locked package with an install script, and a unit test fails when one is missing. `sharp` is allowed at its exact pinned version, so review its script and update that key with any version change.
-2. **Routine auto-merge** (`.github/workflows/dependabot-auto-merge.yml`): enables squash auto-merge on minor and patch PRs with the token of a minimal GitHub App installed on this repository only (**Contents: Read and write**, **Pull requests: Read and write** and **Workflows: Read and write**, the last for `github-actions` PRs that edit `.github/workflows/*`). Merges made this way trigger `main` CI and the Railway `staging` deploy. Set the repository variable `DEPENDABOT_AUTO_MERGE_APP_ID` and the repository secret `DEPENDABOT_AUTO_MERGE_APP_PRIVATE_KEY`, turn on **Allow auto-merge** in the repository settings, and keep the required status checks of the `Protect main` ruleset, which auto-merge waits for. The workflow runs on `pull_request_target`, so it reads these Actions values; no Dependabot secret is needed. GitHub blocks `pull_request_target` by default in public repositories, so also create an active Actions event policy (*Settings → Actions → Policies*) that allows it for `.github/workflows/dependabot-auto-merge.yml` only.
+2. **Routine auto-merge** (`.github/workflows/dependabot-auto-merge.yml`): enables squash auto-merge on minor and patch PRs with the token of a minimal GitHub App installed on this repository only (**Contents: Read and write**, **Pull requests: Read and write** and **Workflows: Read and write**, the last for `github-actions` PRs that edit `.github/workflows/*`). Merges made this way trigger `main` CI and the Railway `production` deploy. Set the repository variable `DEPENDABOT_AUTO_MERGE_APP_ID` and the repository secret `DEPENDABOT_AUTO_MERGE_APP_PRIVATE_KEY`, turn on **Allow auto-merge** in the repository settings, and keep the required status checks of the `Protect main` ruleset, which auto-merge waits for. The workflow runs on `pull_request_target`, so it reads these Actions values; no Dependabot secret is needed. GitHub blocks `pull_request_target` by default in public repositories, so also create an active Actions event policy (*Settings → Actions → Policies*) that allows it for `.github/workflows/dependabot-auto-merge.yml` only.
 3. **Exception triage** (`scripts/dependabot-triage-precheck.mjs`): a daily Orca Bot automation runs this as its local precheck. It wakes the bot for major bumps, failed CI, merge conflicts and stalled PRs, and otherwise skips the run.
 
 ```bash
@@ -20,36 +20,47 @@ node scripts/dependabot-triage-precheck.mjs
 
 It needs an authenticated GitHub CLI (`gh`) and exits `0` when a PR needs triage, `1` when none does and `2` when the check itself failed. `--repo <owner/name>` checks a repository other than the current one, and `--stale-hours <n>` (or `DEPENDABOT_TRIAGE_STALE_HOURS`, default `3`) sets when a PR counts as stalled.
 
-## Deployment and CD (Railway Staging and Production)
+## Deployment and CD (Railway Production)
 
-Railway builds `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or other deploy credential is stored in GitHub. `staging` deploys automatically and `production` is promoted by hand (step 3).
+There is one Railway environment, `production`. Railway builds and deploys `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or other deploy credential is stored in GitHub.
 
-1. **CI gate:** Railway's **Wait for CI** (step 3) holds each `staging` deployment until the six CI checks (`static`, `unit`, `integration`, `e2e`, `e2e-soak`, `docker`) are green, including on GitHub Free. This repository is public and the active `Protect main` ruleset also requires those six checks before a merge. A private fork on GitHub Free has no branch protection or rulesets, so there Railway's **Wait for CI** is the only gate unless the fork is on GitHub Pro or Team.
-2. **Repository variables:** under *Settings → Secrets and variables → Actions → Variables*, set `STAGING_APP_ORIGIN` and `PRODUCTION_APP_ORIGIN`, each the deployment's bare `https://` origin with no trailing slash, path or credentials. These are repository variables, not GitHub Environment variables, so they work on a private repository on GitHub Free.
-3. **Railway:** create a `staging` and a `production` environment:
+1. **CI gate:** Railway's **Wait for CI** (step 3) holds each deployment until the six CI checks (`static`, `unit`, `integration`, `e2e`, `e2e-soak`, `docker`) are green, including on GitHub Free. This repository is public and the active `Protect main` ruleset also requires those six checks before a merge. A private fork on GitHub Free has no branch protection or rulesets, so there Railway's **Wait for CI** is the only gate unless the fork is on GitHub Pro or Team.
+2. **Repository variable:** under *Settings → Secrets and variables → Actions → Variables*, set `PRODUCTION_APP_ORIGIN` to the deployment's bare `https://` origin with no trailing slash, path or credentials. It is a repository variable, not a GitHub Environment variable, so it works on a private repository on GitHub Free.
+3. **Railway:** create a `production` environment:
 
-   | Setting | `staging` | `production` |
-   | :--- | :--- | :--- |
-   | Auto-deploy | **On**, watching `main` | **Off**: promote with the Command Palette (`Cmd+K`) → **Deploy Latest Commit**, after confirming that the head of `main` has green CI and is the commit verified on `staging`. **Redeploy** re-runs the selected deployment's existing code. |
-   | Wait for CI | **On** | Not applicable (manual promotion) |
-   | App Sleeping | **On** | **Off** (always awake) |
+   | Setting | `production` |
+   | :--- | :--- |
+   | Auto-deploy | **On**, watching `main` |
+   | Wait for CI | **On** |
+   | App Sleeping | **Off** (always awake) |
 
-   Each environment needs its own PostgreSQL 18 database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens (each R2 API token scoped to that environment's bucket only); never share a database or bucket between them. Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
-4. **Service settings and variables:** set these directly on each environment's service (the last two are service variables; the repository has no Railway config file):
+   It needs its own PostgreSQL 18 database, its own private Cloudflare R2 bucket (`r2.dev` access disabled) and its own secrets and tokens (the R2 API token scoped to that bucket only). Wait for CI waits for every workflow run on the commit, so a failed CI run skips the deployment.
+4. **Service settings and variables:** set these directly on the service (the last two are service variables; the repository has no Railway config file):
 
    | Setting | Value |
    | :--- | :--- |
    | Builder | `DOCKERFILE` (`Dockerfile`) |
-   | Pre-deploy command | `node dist/scripts/migrate.js`: runs SQL migrations before traffic shifts. Required, because `/api/health`'s database check is only `SELECT 1` and would not catch a missing migration. |
+   | Pre-deploy command | `node dist/scripts/migrate.js`: runs SQL migrations before traffic shifts. Required, because `/api/health`'s database check is only `SELECT 1` and would not catch a missing migration. Before merging a migration that drops or rewrites data, take a [backup](#backups): `production` is the first populated database it runs on. |
    | Healthcheck path | `/api/health` (timeout `60s`) |
    | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15`: the graceful shutdown drain window, which must exceed the ~9s shutdown sequence in [`src/instrumentation.ts`](../src/instrumentation.ts) |
    | `TRUSTED_PROXY_IP_HEADER` | `x-real-ip`: Railway's public edge overwrites `X-Real-IP` with the true client IP, whereas `X-Forwarded-For` ends with a Railway edge proxy IP |
 
-[`.github/workflows/cd.yml`](../.github/workflows/cd.yml) runs [`scripts/cd-smoke.mjs`](../scripts/cd-smoke.mjs) after Railway reports a successful deployment to either environment (named `staging`, `production`, or `<project> / staging|production`). It checks `/api/health`, the security headers on `/gate`, and that `/api/v1/cocktails` answers `401` without credentials. It runs after the new version is live, so a failure does not roll the deployment back. To check an environment at any time, run **CD Smoke Verification** from the Actions tab, or locally:
+[`.github/workflows/cd.yml`](../.github/workflows/cd.yml) runs [`scripts/cd-smoke.mjs`](../scripts/cd-smoke.mjs) after Railway reports a successful `production` deployment (`deployment_status` `success`, environment named `production` or `<project> / production`). It checks `/api/health`, the security headers on `/gate`, and that `/api/v1/cocktails` answers `401` without credentials. It runs after the new version is live, so a failure does not roll the deployment back. To check the deployment at any time, run **CD Smoke Verification** from the Actions tab, or locally:
 
 ```bash
 APP_ORIGIN=https://bar.example.com node scripts/cd-smoke.mjs
 ```
+
+### If smoke verification fails
+
+A failed smoke run leaves the new version live. Decide between rolling back and fixing forward (merging a fix to `main`) before you touch Railway:
+
+1. **Check the schema first.** Migrations are forward-only: a rollback does not undo one that the pre-deploy command already applied. If the previous release is incompatible with the new schema, do not roll back; fix forward. A passing smoke run does not prove compatibility, because it does not query application tables.
+2. **Check the variables.** A Railway rollback restores both the Docker image and that deployment's service variables. Note every variable changed since that deployment, especially `COHOST_SESSION_GENERATION`, `API_TOKEN_GENERATION`, `APP_SIGNING_SECRET` and `DATABASE_URL`. If an old value must not go live even briefly (such as a pre-revocation generation or signing secret), fix forward instead.
+3. **Turn Auto-deploy off.** Otherwise any merge to `main` while rolled back, including a Dependabot auto-merge, redeploys the bad commit.
+4. **Roll back** to the previous healthy deployment. Re-apply the current values of the variables you noted, confirm that the rolled-back release is running with them, then run **CD Smoke Verification** again.
+5. **Merge a revert or fix PR.** If the bad commit added a migration that production already applied, keep its `drizzle/` files and the matching `src/db/schema` changes in the revert (never delete or edit a migration already on `main`, per [the migration rules](../.claude/rules/database-migrations.md)), and undo the schema change with a new forward migration.
+6. **Resume deploys.** Once the fix is on `main` with green CI, turn **Auto-deploy** back on and deploy it with **Deploy Latest Commit** (Command Palette, `Cmd+K`).
 
 ## Emergency Revocation CLI and Kill Switches
 Invalidate all active Co-Host sessions or API Tokens immediately from the shell:
