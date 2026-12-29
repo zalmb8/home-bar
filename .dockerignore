@@ -2,6 +2,14 @@ node_modules
 .next
 dist
 .git
+.claude/
+.github/
+docs/
+README.md
+AGENTS.md
+CLAUDE.md
+docker-compose.yml
+eslint.config.mjs
 .env
 .env.*
 !.env.example

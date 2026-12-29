@@ -40,6 +40,7 @@ There is one Railway environment, `production`. Railway builds and deploys `main
    | Setting | Value |
    | :--- | :--- |
    | Builder | `DOCKERFILE` (`Dockerfile`) |
+   | Watch paths | `src/**`, `public/**`, `drizzle/**`, `scripts/migrate.ts`, `scripts/homebar-cli.ts`, `scripts/backup-raw.sh`, `Dockerfile`, `.dockerignore`, `package.json`, `package-lock.json`, `next.config.ts`, `postcss.config.mjs`, `tsconfig.json`: skips production deploys on docs, rules, CI, local-script, and test-only merges |
    | Pre-deploy command | `node dist/scripts/migrate.js`: runs SQL migrations before traffic shifts. Required, because `/api/health`'s database check is only `SELECT 1` and would not catch a missing migration. Before merging a migration that drops or rewrites data, take a [backup](#backups): `production` is the first populated database it runs on. |
    | Healthcheck path | `/api/health` (timeout `60s`) |
    | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15`: the graceful shutdown drain window, which must exceed the ~9s shutdown sequence in [`src/instrumentation.ts`](../src/instrumentation.ts) |
