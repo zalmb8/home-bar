@@ -12,6 +12,7 @@ next-env.d.ts
 
 .local-media/
 .local-import/
+.import-state.json
 backups/
 playwright-report/
 test-results/

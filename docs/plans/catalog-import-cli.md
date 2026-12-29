@@ -135,6 +135,16 @@ Aligned with [`docs/security.md`](../security.md), [`src/modules/access/rate-lim
 
 *(Populated by the coordinator between waves from `pr-lens-review` `Active Plan` notes; workers treat this file as read-only during parallel waves.)*
 
+Consolidated from PR #369 and PR #370 for Wave 2.
+
+- **Idempotency replay verification (`PR #369 DI-N1`):** Deterministic `Idempotency-Key` values replay a cached `201` for 24h per API Token even if an entity or photo was deleted or renamed in the meantime. In Wave 2, after a `POST` create, confirm returned IDs still exist (or handle 404/stale replay cleanly by retrying with an explicit distinct key) before referencing them in dependents or persisting a `photoId` to `.import-state.json`.
+- **Multipart `altText` newline normalization (`PR #369 DI-N2`, `PR #370 DI-N2`):** `multipart/form-data` turns `\n` in `altText` into `\r\n`, while JSON `PATCH` preserves `\n`, which can break exact `altText` matching/diffing and push a value near 200 code points over the limit. Normalize line endings (e.g., collapse or convert `\r\n` to `\n` before diff/match, and avoid sending raw `\r\n` bloat) in Wave 2.
+- **3-decimal quantity comparison (`PR #370 DI-N1`):** PostgreSQL stores `recipe_items.quantity` as `numeric(8,3)`. Round manifest quantities to 3 decimal places when diffing against server cocktail details so values like `0.3333` do not trigger unnecessary `PUT` updates on every run.
+- **Server-side photo rejections (`PR #370 DI-N3`):** Photos exceeding 10,000 px per edge, 40 MP, multi-page HEIF, excess JPEG scans, or corrupt streams pass offline preflight and are refused by the server on upload. Record these as per-photo failures in Wave 2 and document the image bounds in Wave 3 (`docs/operations.md`).
+- **Hero upload order & `isHero: false` (`PR #370 DI-N4`):** The server automatically designates the first uploaded photo as Hero and rejects `PATCH { isHero: false }` on the current Hero (`422`). Upload photos in `displayOrder` order when no manifest photo sets `isHero: true`, and never send `isHero: false` to a photo that is currently Hero (promote the target Hero with `{ isHero: true }` instead).
+- **Omitted ingredient `inStock` (`PR #370 DI-N5`):** An omitted `inStock` (`undefined`) on a manifest ingredient must leave existing server direct stock unchanged (never coerce to `false`).
+- **Single-read photo upload + digest check (`PR #370 SEC-N2`):** Read each photo file once under the `10_485_760`-byte cap, confirm its SHA-256 matches the preflight digest before uploading that exact buffer, and never log `absolutePath`.
+
 ## Closeout Distillation Checklist
 
 Before deleting this file in Wave 3:
