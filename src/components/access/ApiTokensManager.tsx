@@ -64,6 +64,7 @@ export function ApiTokensManager() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmingAll, setConfirmingAll] = useState(false);
+  const [revoking, setRevoking] = useState<Token | null>(null);
   // The only copy of the raw token. Cleared as soon as the dialog closes.
   const [secret, setSecret] = useState<string | null>(null);
 
@@ -106,6 +107,7 @@ export function ApiTokensManager() {
     const result = await call(path, "DELETE");
     setBusy(false);
     setConfirmingAll(false);
+    setRevoking(null);
     if (!result.ok) setActionError(describeFailure(result));
     list.reload();
   }
@@ -287,7 +289,7 @@ export function ApiTokensManager() {
                       type="button"
                       className={buttonDanger}
                       disabled={busy}
-                      onClick={() => revoke(`/api/v1/tokens/${token.id}`)}
+                      onClick={() => setRevoking(token)}
                     >
                       Revoke
                     </button>
@@ -297,6 +299,17 @@ export function ApiTokensManager() {
           />
         )}
         {list.page && <Pager page={list.page} move={list.move} />}
+        {revoking && (
+          <ConfirmModal
+            title={`Revoke ${revoking.label}?`}
+            confirmLabel="Revoke token"
+            busy={busy}
+            onConfirm={() => revoke(`/api/v1/tokens/${revoking.id}`)}
+            onCancel={() => setRevoking(null)}
+          >
+            <p>Scripts and integrations using this token stop working immediately.</p>
+          </ConfirmModal>
+        )}
         <button type="button" className={buttonDanger} disabled={!hydrated} onClick={() => setConfirmingAll(true)}>
           Revoke All API Tokens
         </button>

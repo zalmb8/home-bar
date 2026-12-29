@@ -80,7 +80,7 @@ export function Modal({
       onClose={() => (dismissable ? onDismiss() : ref.current?.showModal())}
       className="m-auto w-[calc(100%-2rem)] max-w-md space-y-3 rounded-xl border-2 border-amber-400 bg-neutral-950 p-4 text-neutral-100 backdrop:bg-black/80"
     >
-      <h2 className="text-lg font-semibold">{title}</h2>
+      <h2 className="wrap-anywhere text-lg font-semibold">{title}</h2>
       {children}
     </dialog>
   );

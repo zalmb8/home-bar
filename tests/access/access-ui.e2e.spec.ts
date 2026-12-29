@@ -218,8 +218,11 @@ async function assertLayout(page: Page) {
 function watchRequests(page: Page) {
   const requests: Request[] = [];
   page.on("request", (request) => requests.push(request));
-  return (method: string, path: string) =>
-    requests.filter((request) => request.method() === method && new URL(request.url()).pathname === path);
+  return (method: string, path: string | RegExp) =>
+    requests.filter((request) => {
+      const { pathname } = new URL(request.url());
+      return request.method() === method && (typeof path === "string" ? pathname === path : path.test(pathname));
+    });
 }
 
 /** The document HTML and the RSC flight payload of the same URL, with the browser's cookies. */
@@ -386,6 +389,14 @@ test.describe("T26: Co-Host administration", () => {
     await expect(page.getByTestId("house-code")).toHaveText("••••-••••");
     expect(sent("GET", "/api/v1/access/house-code")).toHaveLength(0);
     await assertLayout(page);
+    await expect(page.getByRole("heading", { level: 2 })).toHaveText([
+      "Active House Code",
+      "Invite Link",
+      "Rotate House Code",
+    ]);
+    // The primary style is the amber fill; rotating is destructive and must not carry it.
+    await expect(page.getByRole("button", { name: "Rotate House Code" })).toHaveClass(/border-red-500/);
+    await expect(page.getByRole("button", { name: "Rotate House Code" })).not.toHaveClass(/bg-amber-400/);
 
     await page.getByRole("button", { name: "Reveal" }).click();
     await expect(page.getByTestId("house-code")).toHaveText(original);
@@ -508,8 +519,22 @@ test.describe("T26: Co-Host administration", () => {
     await expect(page.getByText("Awaiting first check-in")).toBeVisible();
     await assertLayout(page);
 
-    await page.getByRole("button", { name: "Revoke", exact: true }).click();
+    const revoke = page.getByRole("button", { name: "Revoke", exact: true });
+    const dialog = page.getByRole("dialog");
+    const deletes = () => sent("DELETE", /^\/api\/v1\/promotion\/displays\/[^/]+$/);
+    await revoke.click();
+    await expect(dialog.getByRole("heading", { name: "Disconnect Living Room TV?" })).toBeVisible();
+    await assertLayout(page);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(revoke).toBeVisible();
+    expect(deletes()).toHaveLength(0);
+
+    await revoke.click();
+    await dialog.getByRole("button", { name: "Revoke display" }).click();
+    await expect(dialog).toHaveCount(0);
     await expect(page.getByText("No displays to show.")).toBeVisible();
+    expect(deletes()).toHaveLength(1);
     await page.getByRole("button", { name: "Revoked", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Living Room TV" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Revoke", exact: true })).toHaveCount(0);
@@ -601,8 +626,21 @@ test.describe("T26: Co-Host administration", () => {
     expect(await serverPayloads(page, scan, "/admin/tokens")).not.toContain("@example.com");
     await assertLayout(page);
 
+    const tokenDeletes = () => sent("DELETE", /^\/api\/v1\/tokens\/[^/]+$/);
     await former.getByRole("button", { name: "Revoke", exact: true }).click();
+    await expect(dialog.getByRole("heading", { name: "Revoke Old integration?" })).toBeVisible();
+    await expect(dialog).toContainText("stop working immediately");
+    await assertLayout(page);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(former).toBeVisible();
+    expect(tokenDeletes()).toHaveLength(0);
+
+    await former.getByRole("button", { name: "Revoke", exact: true }).click();
+    await dialog.getByRole("button", { name: "Revoke token" }).click();
+    await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Old integration" })).toHaveCount(0);
+    expect(tokenDeletes()).toHaveLength(1);
 
     await page.getByRole("button", { name: "Revoke All API Tokens" }).click();
     expect(sent("DELETE", "/api/v1/tokens")).toHaveLength(0);
@@ -695,6 +733,13 @@ test.describe("T26: Co-Host administration", () => {
       await expect(table.getByRole("button", { name: "Revoke" })).toBeVisible();
       await expect(table.getByRole("columnheader", { name: "Status" })).toBeHidden();
       await assertLayout(page);
+      // An 80-character label with no break point, named in the confirmation's title.
+      await table.getByRole("button", { name: "Revoke" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await assertLayout(page);
+      const title = page.getByRole("dialog").getByRole("heading");
+      expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
       for (const width of [768, 1280]) {
         await page.setViewportSize({ width, height: 800 });
         await expect(table.getByRole("columnheader", { name: "Status" })).toBeVisible();
