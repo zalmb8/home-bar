@@ -13,7 +13,7 @@ import {
   type SheetProps,
 } from "@/components/ui/Sheet";
 
-let doc: { activeElement: unknown };
+let doc: { activeElement: unknown; body: ReturnType<typeof element>; documentElement: ReturnType<typeof element> };
 
 function element(isConnected = true) {
   const node = {
@@ -24,6 +24,9 @@ function element(isConnected = true) {
   };
   return node;
 }
+
+/** Connected, but `focus()` leaves focus where it was: the page itself or a disabled button. */
+const unfocusable = () => ({ isConnected: true, focus: vi.fn() });
 
 const ref = (node: ReturnType<typeof element> | null) => ({ current: node as unknown as HTMLElement | null });
 
@@ -55,7 +58,8 @@ function setup(options: Partial<SheetControllerOptions> = {}) {
 const settle = () => Promise.resolve();
 
 beforeEach(() => {
-  doc = { activeElement: null };
+  // Neither takes focus from a script, as in a browser.
+  doc = { activeElement: null, body: unfocusable(), documentElement: unfocusable() };
   vi.stubGlobal("document", doc);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -137,6 +141,21 @@ describe("focus restoration", () => {
     });
     expect(trigger.focus).not.toHaveBeenCalled();
     expect(fallback.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["body", "documentElement"] as const)("does not treat <%s> as the trigger", async (page) => {
+    const fallback = element();
+    await closeWith(doc[page], { fallbackFocusRef: ref(fallback) });
+    expect(doc[page].focus).not.toHaveBeenCalled();
+    expect(doc.activeElement).toBe(fallback);
+  });
+
+  it("falls through a connected but disabled trigger", async () => {
+    const trigger = unfocusable();
+    const fallback = element();
+    await closeWith(trigger, { fallbackFocusRef: ref(fallback) });
+    expect(trigger.focus).toHaveBeenCalledTimes(1);
+    expect(doc.activeElement).toBe(fallback);
   });
 
   it("does nothing when no candidate is left", async () => {

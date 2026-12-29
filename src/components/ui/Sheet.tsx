@@ -42,7 +42,9 @@ export function createSheetController() {
     },
 
     attach(dialog: HTMLDialogElement) {
-      const trigger = document.activeElement as HTMLElement | null;
+      const active = document.activeElement as HTMLElement | null;
+      // With nothing focused the browser reports the page itself, which is not a trigger.
+      const trigger = active === document.body || active === document.documentElement ? null : active;
       held = dialog;
       if (!dialog.open) dialog.showModal();
       return () => {
@@ -51,10 +53,12 @@ export function createSheetController() {
         // After the current commit, so a row removed along with the dialog no longer counts.
         queueMicrotask(() => {
           if (dialog.open) return; // Opened again in the meantime (Strict Mode).
-          const target = [options.returnFocusRef?.current, trigger, options.fallbackFocusRef?.current].find(
-            (element) => element?.isConnected,
-          );
-          target?.focus();
+          for (const candidate of [options.returnFocusRef?.current, trigger, options.fallbackFocusRef?.current]) {
+            if (!candidate?.isConnected) continue;
+            candidate.focus();
+            // A disabled or otherwise unfocusable element does not take focus: try the next one.
+            if (document.activeElement === candidate) break;
+          }
         });
       };
     },
@@ -105,17 +109,21 @@ export interface SheetProps {
   children: ReactNode;
 }
 
-export function Sheet({
+export function Sheet({ open = true, ...props }: SheetProps) {
+  // Closing unmounts OpenSheet, whose cleanup closes the dialog while it is still in the document.
+  return open ? <OpenSheet {...props} /> : null;
+}
+
+function OpenSheet({
   title,
   onDismiss,
-  open = true,
   dismissable = true,
   onBack,
   backLabel = "Back",
   returnFocusRef,
   fallbackFocusRef,
   children,
-}: SheetProps) {
+}: Omit<SheetProps, "open">) {
   const titleId = useId();
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
   const [controller] = useState(createSheetController);
@@ -125,8 +133,6 @@ export function Sheet({
   });
   // A layout effect, so the dialog is closed before React removes it.
   useLayoutEffect(() => (dialog ? controller.attach(dialog) : undefined), [controller, dialog]);
-
-  if (!open) return null;
 
   return (
     <dialog
