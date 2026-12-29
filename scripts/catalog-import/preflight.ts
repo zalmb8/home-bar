@@ -147,7 +147,7 @@ function isAnimatedWebp(buf: Buffer): boolean {
   return false;
 }
 
-/** Null when the server would refuse the bytes. */
+/** Null for a format the server refuses. Its decode, dimension and scan-count checks are not repeated here. */
 function sniffMimeType(buf: Buffer): PhotoMimeType | null {
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
   if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
@@ -176,7 +176,7 @@ const escapes = (base: string, target: string) => {
 };
 
 type PhotoCheck =
-  | (Pick<VerifiedPhotoFile, "absolutePath" | "byteSize" | "mimeType" | "sha256"> & { identity: string })
+  | Pick<VerifiedPhotoFile, "absolutePath" | "byteSize" | "mimeType" | "sha256">
   | { code: string; message: string };
 
 const OUTSIDE = { code: "photo_outside_base", message: "must stay inside the photo directory" };
@@ -216,8 +216,6 @@ async function checkPhoto(baseDir: string, realBaseDir: string, file: string): P
       byteSize: bytes.length,
       mimeType,
       sha256: createHash("sha256").update(bytes).digest("hex"),
-      // Device and inode, so two spellings of one file count as the same photo.
-      identity: `${info.dev}:${info.ino}`,
     };
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -256,12 +254,11 @@ async function checkPhotos(input: unknown, baseDir: string, report: Report): Pro
       report(at, result.code, result.message);
       continue;
     }
-    const { identity, ...found } = result;
-    if (seen.has(`${cocktailIndex}:${identity}`)) {
-      report(at, "duplicate_photo_file", "this cocktail already lists this file");
-    }
-    seen.add(`${cocktailIndex}:${identity}`);
-    verified.push({ cocktailIndex, photoIndex, ...found });
+    // By content, so that copies of one image count as the same photo.
+    const digest = `${cocktailIndex}:${result.sha256}`;
+    if (seen.has(digest)) report(at, "duplicate_photo_file", "this cocktail already lists a photo with these bytes");
+    seen.add(digest);
+    verified.push({ cocktailIndex, photoIndex, ...result });
   }
   return verified;
 }

@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MAX_ALT_TEXT, MAX_DISPLAY_ORDER } from "@/modules/catalog/openapi-catalog-photos";
+import { MAX_RECIPE_ITEMS } from "@/modules/catalog/openapi-catalog-write";
 
 import { MAX_PHOTO_BYTES, preflightCatalogManifest, type PreflightResult } from "../../scripts/catalog-import/preflight";
 import * as schema from "../../scripts/catalog-import/schema";
@@ -34,6 +35,7 @@ const ftyp = (major: string, compatible: string[] = [], declared?: number) => {
 };
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]);
+const OTHER_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 1]);
 
 let root: string;
 let base: string;
@@ -87,7 +89,8 @@ const itemWith = async (fields: Record<string, unknown>) =>
   issuesAfter((input) => Object.assign(input.cocktails[0]!.recipeItems as object[], [{ ingredient: "Example Gin", quantity: 1, unit: "oz", ...fields }]));
 
 describe("manifest schema", () => {
-  it("keeps its photo limits equal to the server's", () => {
+  it("keeps its limits equal to the server's", () => {
+    expect(schema.MAX_RECIPE_ITEMS).toBe(MAX_RECIPE_ITEMS);
     expect(schema.MAX_ALT_TEXT).toBe(MAX_ALT_TEXT);
     expect(schema.MAX_PHOTO_DISPLAY_ORDER).toBe(MAX_DISPLAY_ORDER);
   });
@@ -149,10 +152,14 @@ describe("manifest schema", () => {
     ["tags", ["x".repeat(41)]],
     ["recipeItems", []],
     ["recipeItems", Array(51).fill({ ingredient: "Example Gin", quantity: 1, unit: "oz" })],
-    ["photos", Array.from({ length: 21 }, () => ({ file: "a.jpg" }))],
   ])("rejects an out of range %s (%#)", async (field, value) => {
     const issues = await cocktailWith({ [field]: value });
     expect(issues.some((issue) => issue.includes(`cocktails[0].${field}`))).toBe(true);
+  });
+
+  it("caps a cocktail at 20 photos", async () => {
+    const photos = Array.from({ length: 21 }, () => ({ file: "a.jpg" }));
+    expect(await cocktailWith({ photos })).toContain("too_big cocktails[0].photos");
   });
 
   it.each([0, 10_000, Infinity, "1"])("rejects the quantity %j", async (quantity) => {
@@ -178,7 +185,7 @@ describe("manifest schema", () => {
   });
 
   it("allows only one hero photo", async () => {
-    await writeFile(path.join(base, "b.jpg"), JPEG);
+    await writeFile(path.join(base, "b.jpg"), OTHER_JPEG);
     const photos = [
       { file: "a.jpg", isHero: true },
       { file: "b.jpg", isHero: true },
@@ -254,7 +261,7 @@ describe("relations", () => {
   });
 
   it("rejects a repeated photo displayOrder, including a defaulted one", async () => {
-    await writeFile(path.join(base, "b.jpg"), JPEG);
+    await writeFile(path.join(base, "b.jpg"), OTHER_JPEG);
     expect(await cocktailWith({ photos: [{ file: "a.jpg", displayOrder: 1 }, { file: "b.jpg" }] })).toEqual([
       "duplicate_display_order cocktails[0].photos[1].displayOrder",
     ]);
@@ -366,6 +373,13 @@ describe("photo files", () => {
         "duplicate_photo_file cocktails[0].photos[1].file",
       ]);
     }
+  });
+
+  it("rejects byte-identical copies in one cocktail", async () => {
+    await writeFile(path.join(base, "copy.jpg"), JPEG);
+    expect(await cocktailWith({ photos: [{ file: "a.jpg" }, { file: "copy.jpg" }] })).toEqual([
+      "duplicate_photo_file cocktails[0].photos[1].file",
+    ]);
   });
 
   it("reports an unavailable photo directory once", async () => {
