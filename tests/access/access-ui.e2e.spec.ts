@@ -1,6 +1,6 @@
 // VER-002 T25-T26: the gate and the Co-Host admin screens at 360x800.
 import { readLiveServerLog } from "../support/e2e-external-server";
-import { expect, test as base, type APIResponse, type Page, type Request, type Response } from "../support/e2e-test";
+import { expect, test as base, type ConsoleMessage, type Page, type Request, type Response } from "../support/e2e-test";
 import { v7 as uuidv7 } from "uuid";
 
 import {
@@ -17,7 +17,7 @@ import {
   signInCoHost,
   signInLockedGuest,
 } from "../support/sessions";
-import { createsApiToken, leaksIn, revealsHouseCode } from "./support/leak-patterns";
+import { createLeakScan, withPageListeners } from "./support/page-leak-scan";
 
 const GUEST_EMAIL = "e2e-guest@example.com";
 const FORMER_EMAIL = "e2e-former@example.com";
@@ -33,108 +33,15 @@ interface Problems {
   expectAbort(path: string): void;
 }
 
-/** Signing out and unpairing navigate away at once, which can discard the response body. */
-const BODY_MAY_BE_LOST = new Set(["/api/v1/auth/logout", "/api/v1/promotion/displays/local-unpair"]);
-
-interface Scanned {
-  method: string;
-  url: string;
-  status: number;
-  headers: Record<string, string>;
-  body: string;
-}
-
-/** VER-002 zero-leak scan of what the server sent during one test, and of what it logged. */
-function leakScan() {
-  const entries: Scanned[] = [];
-  const pending: Promise<void>[] = [];
-  const problems: string[] = [];
-
-  /** A response the page itself received. */
-  async function fromPage(response: Response) {
-    const method = response.request().method();
-    const url = response.url();
-    const status = response.status();
-    const { pathname } = new URL(url);
-    const headers = await response.allHeaders();
-    let body = "";
-    // Playwright exposes no body for a redirect.
-    if (status < 300 || status >= 400) {
-      try {
-        body = (await response.body()).toString("utf8");
-      } catch (error) {
-        if (!BODY_MAY_BE_LOST.has(pathname)) problems.push(`unread body: ${method} ${pathname} ${status} ${error}`);
-      }
-    }
-    entries.push({ method, url, status, headers, body });
-  }
-
-  /** A response fetched outside the page, which raises no `response` event. */
-  async function fetched(method: "GET" | "POST", response: APIResponse) {
-    entries.push({
-      method,
-      url: response.url(),
-      status: response.status(),
-      headers: response.headers(),
-      body: await response.text(),
-    });
-    return response;
-  }
-
-  async function violations(): Promise<string[]> {
-    // More responses can arrive while earlier bodies are being read.
-    for (let done = 0; done < pending.length; ) {
-      done = pending.length;
-      await Promise.all(pending);
-    }
-    const houseCodes = new Set([(await houseCode()).toUpperCase()]);
-    for (const { method, url, status, body } of entries) {
-      if (!revealsHouseCode(method, new URL(url).pathname, status) || !body) continue;
-      const revealed = (JSON.parse(body) as { houseCode: string | null }).houseCode;
-      if (revealed) houseCodes.add(revealed.toUpperCase());
-    }
-    const found = [...problems];
-    if (entries.length === 0) found.push("no response was scanned");
-    for (const { method, url, status, headers, body } of entries) {
-      const { pathname } = new URL(url);
-      const allow = {
-        houseCode: revealsHouseCode(method, pathname, status),
-        apiToken: createsApiToken(method, pathname, status),
-      };
-      const inHeaders = leaksIn(JSON.stringify(headers), { houseCodes });
-      for (const label of [...inHeaders, ...leaksIn(body, { houseCodes, allow })]) {
-        found.push(`${method} ${pathname} ${status}: ${label}`);
-      }
-    }
-    const logFile = process.env.E2E_SERVER_LOG;
-    if (!logFile) {
-      found.push("E2E_SERVER_LOG is not set, so the server log was not scanned: name the file the server writes to");
-      return found;
-    }
-    let log: string;
-    try {
-      // Only a log the server is still writing for this run is worth scanning.
-      log = await readLiveServerLog(ORIGIN, logFile);
-    } catch (error) {
-      found.push(`the server log was not scanned: ${error}`);
-      return found;
-    }
-    if (!log.includes("Ready in")) found.push("the server log has no startup line, so it was not captured");
-    for (const label of leaksIn(log, { houseCodes })) found.push(`server log: ${label}`);
-    return found;
-  }
-
-  return { fromPage: (response: Response) => void pending.push(fromPage(response)), fetched, violations };
-}
-
 // Every test fails on any page error, unexpected console error, privacy header gap or leak.
-const test = base.extend<{ scan: ReturnType<typeof leakScan>; problems: Problems }>({
-  scan: async ({}, provide) => provide(leakScan()),
+const test = base.extend<{ scan: ReturnType<typeof createLeakScan>; problems: Problems }>({
+  scan: async ({}, provide) =>
+    provide(createLeakScan({ houseCode, readServerLog: (logFile) => readLiveServerLog(ORIGIN, logFile) })),
   problems: [
     async ({ page, scan }, use, testInfo) => {
       const seen: string[] = [];
       const expected: [string, string][] = [];
-      page.on("response", (response) => {
+      const onResponse = (response: Response) => {
         const { origin, pathname } = new URL(response.url());
         const api = pathname.startsWith("/api/v1/");
         const type = response.headers()["content-type"] ?? "";
@@ -150,20 +57,22 @@ const test = base.extend<{ scan: ReturnType<typeof leakScan>; problems: Problems
               headers["vary"]?.includes("Authorization, Cookie") &&
               headers["cache-control"] === "no-store"));
         if (!isPrivate) seen.push(`privacy headers: ${response.status()} ${pathname} ${JSON.stringify(headers)}`);
-      });
-      page.on("pageerror", (error) => seen.push(`pageerror: ${error.message}`));
-      page.on("console", (message) => {
+      };
+      const onPageError = (error: Error) => void seen.push(`pageerror: ${error.message}`);
+      const onConsole = (message: ConsoleMessage) => {
         if (message.type() !== "error") return;
         const { url } = message.location();
         const provoked = expected.some(
           ([text, path]) => message.text().includes(text) && new URL(url).pathname === path,
         );
         if (!provoked) seen.push(`console: ${message.text()} (${url})`);
-      });
-      await use({
-        expectHttp: (status, path) => expected.push([`status of ${status}`, path]),
-        expectAbort: (path) => expected.push(["net::ERR_FAILED", path]),
-      });
+      };
+      await withPageListeners(page, { response: onResponse, pageerror: onPageError, console: onConsole }, () =>
+        use({
+          expectHttp: (status, path) => expected.push([`status of ${status}`, path]),
+          expectAbort: (path) => expected.push(["net::ERR_FAILED", path]),
+        }),
+      );
       // Auto fixtures are torn down for skipped tests too, and those have nothing to scan.
       if (testInfo.status === "skipped") return;
       expect([...seen, ...(await scan.violations())]).toEqual([]);
@@ -225,7 +134,7 @@ function watchRequests(page: Page) {
 }
 
 /** The document HTML and the RSC flight payload of the same URL, with the browser's cookies. */
-async function serverPayloads(page: Page, scan: ReturnType<typeof leakScan>, path: string): Promise<string> {
+async function serverPayloads(page: Page, scan: ReturnType<typeof createLeakScan>, path: string): Promise<string> {
   const html = await scan.fetched("GET", await page.request.get(path));
   const flight = await scan.fetched("GET", await page.request.get(path, { headers: { RSC: "1" } }));
   for (const response of [html, flight]) {
@@ -254,7 +163,7 @@ test.describe("T25: locked gate", () => {
     );
   });
 
-  async function expectNoHouseholdData(page: Page, scan: ReturnType<typeof leakScan>, path: string) {
+  async function expectNoHouseholdData(page: Page, scan: ReturnType<typeof createLeakScan>, path: string) {
     const payload = await serverPayloads(page, scan, path);
     for (const secret of [COCKTAIL, REVIEW, "accessEpoch", String(EPOCH), GUEST_EMAIL, coHostEmail(), AVATAR]) {
       expect(payload).not.toContain(secret);
