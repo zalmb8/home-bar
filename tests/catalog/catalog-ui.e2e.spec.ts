@@ -1493,6 +1493,131 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     expect(saved).toEqual({ flavor_profiles: ["smoky"], tags: ["winter"] });
   });
 
+  /** Lets the server answer a save, then keeps the response from the page until released. */
+  async function holdResponse(page: Page, url: string, method: string) {
+    let release!: () => void;
+    let answered!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const reached = new Promise<void>((resolve) => (answered = resolve));
+    await page.route(url, async (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      const response = await route.fetch();
+      answered();
+      await released;
+      await route.fulfill({ response });
+    });
+    return { reached, release };
+  }
+
+  const storedName = (page: Page, key: string) =>
+    page.evaluate((key) => (JSON.parse(sessionStorage.getItem(key) ?? "null") as { name?: string } | null)?.name, key);
+
+  /** Starts a save whose response is held, for an existing Cocktail or a new one. */
+  async function startHeldSave(page: Page, method: "PUT" | "POST", sent = name("Sent")) {
+    const gin = await seedIngredient("Gin");
+    const id = method === "PUT" ? await seedCocktail("Old", gin.id) : null;
+    await page.goto("/admin/cocktails");
+    if (id) await card(page, "Old").getByRole("button", { name: "Edit" }).click();
+    else {
+      await page.getByRole("button", { name: "New cocktail" }).click();
+      await page.getByRole("textbox", { name: "Step 1" }).fill("Stir.");
+      const row = page.getByRole("group", { name: "Ingredient 1" });
+      await pickIngredient(row, "Gin");
+      await row.getByLabel("Unit").fill("top");
+    }
+    await page.getByLabel("Name").fill(sent);
+    const held = await holdResponse(page, id ? `**/api/v1/cocktails/${id}` : "**/api/v1/cocktails", method);
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    await held.reached;
+    const key = id ? `hb_draft:cocktail:${id}` : "hb_draft:cocktail:new";
+    return { id, key, release: held.release };
+  }
+
+  const backToList = (page: Page) => page.getByRole("button", { name: "Back to list" }).click();
+
+  /** Releases a save whose editor was left, and waits for the list it then reloads. */
+  async function releaseLeft(page: Page, release: () => void) {
+    const reloaded = page.waitForResponse(
+      (response) => response.request().method() === "GET" && new URL(response.url()).pathname === "/api/v1/cocktails",
+    );
+    release();
+    await (await reloaded).finished();
+  }
+
+  for (const method of ["PUT", "POST"] as const) {
+    const reopen = (page: Page) =>
+      method === "PUT"
+        ? card(page, "Sent").or(card(page, "Old")).getByRole("button", { name: "Edit" }).click()
+        : page.getByRole("button", { name: "New cocktail" }).click();
+
+    coHostTest(`#331: a late ${method} leaves a newer draft typed in a remounted editor`, async ({ page, context }) => {
+      await signInCoHost(context);
+      const { key, release } = await startHeldSave(page, method);
+      await backToList(page);
+      await reopen(page);
+      await page.getByLabel("Name").fill(name("Newer"));
+      await releaseLeft(page, release);
+      expect(await storedName(page, key)).toBe(name("Newer"));
+      expect(await draftKeys(page)).toEqual([key]);
+    });
+
+    coHostTest(`#331: a late ${method} does not bring back a discarded draft`, async ({ page, context }) => {
+      await signInCoHost(context);
+      const { release } = await startHeldSave(page, method);
+      await page.getByLabel("Name").fill(name("Typed"));
+      await backToList(page);
+      await reopen(page);
+      await page.getByRole("button", { name: "Discard draft" }).click();
+      expect(await draftKeys(page)).toEqual([]);
+      await releaseLeft(page, release);
+      expect(await draftKeys(page)).toEqual([]);
+    });
+
+    coHostTest(`#331: a late ${method} writes no draft back after sign-out from another page`, async ({ page, context }) => {
+      await signInCoHost(context);
+      const { release } = await startHeldSave(page, method);
+      await page.getByLabel("Name").fill(name("Typed"));
+      // A page with no catalog forms, so nothing there counts the wipe.
+      await page.getByRole("link", { name: "Access", exact: true }).click();
+      await page.waitForURL("**/admin/access");
+      // A 204 keeps this document, and its pending save, alive past the sign-out navigation.
+      await page.route("**/gate", (route) => route.fulfill({ status: 204 }));
+      const leaving = page.waitForRequest("**/gate");
+      await page.getByRole("button", { name: "Sign out" }).click();
+      await leaving;
+      expect(await draftKeys(page)).toEqual([]);
+      const answered = page.waitForResponse((response) => response.request().method() === method);
+      release();
+      await (await answered).finished();
+      // Nothing on screen marks the end of the handler.
+      await page.waitForTimeout(500);
+      expect(await draftKeys(page)).toEqual([]);
+    });
+  }
+
+  coHostTest("#331: a late POST keeps a newer draft of the Cocktail it created", async ({ page, context }) => {
+    await signInCoHost(context);
+    const { release } = await startHeldSave(page, "POST");
+    await page.getByLabel("Name").fill(name("Typed"));
+    await backToList(page);
+    await card(page, "Sent").getByRole("button", { name: "Edit" }).click();
+    await page.getByLabel("Name").fill(name("Newer"));
+    const [saved] = await query<{ id: string }>("SELECT id FROM cocktails");
+    await releaseLeft(page, release);
+    expect(await storedName(page, `hb_draft:cocktail:${saved!.id}`)).toBe(name("Newer"));
+  });
+
+  coHostTest("#331: an edit made during a save that matches the saved Cocktail is not unsaved", async ({ page, context }) => {
+    await signInCoHost(context);
+    // The server trims the name, so removing the space while it saves leaves nothing to keep.
+    const { release } = await startHeldSave(page, "PUT", `${name("Sent")} `);
+    await page.getByLabel("Name").fill(name("Sent"));
+    release();
+    await expect(page.getByRole("button", { name: "Save cocktail" })).toBeEnabled();
+    await expect(page.getByText("Cocktail saved.", { exact: true })).toBeVisible();
+    expect(await draftKeys(page)).toEqual([]);
+  });
+
   coHostTest("STR-024: a re-read keeps typed alt text unless the server's changed", async ({ page, context, provoke }) => {
     await signInCoHost(context);
     const gin = await seedIngredient("Gin");
