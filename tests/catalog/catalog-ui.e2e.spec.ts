@@ -1793,7 +1793,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
       }
 
       const makeable = await openFromCatalog(page, "House 03");
-      await page.getByRole("link", { name: "← Makeable Cocktails" }).click();
+      await page.getByRole("link", { name: "Makeable Cocktails", exact: true }).click();
       await expectRestored(page, makeable);
 
       const unavailable = await openFromCatalog(page, "House 04");
@@ -1804,7 +1804,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
       // browser's own Back button does not restore it either.
       const reloaded = await openFromCatalog(page, "House 03");
       await page.reload({ waitUntil: "networkidle" });
-      await page.getByRole("link", { name: "← Makeable Cocktails" }).click();
+      await page.getByRole("link", { name: "Makeable Cocktails", exact: true }).click();
       await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);
       await expect(cards(page)).toHaveText(reloaded.shown);
       expect(problems).toEqual([]);
@@ -1815,7 +1815,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
       if (api === "without") {
         await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
       }
-      const back = page.getByRole("link", { name: "← Makeable Cocktails" });
+      const back = page.getByRole("link", { name: "Makeable Cocktails", exact: true });
       const path = `/cocktails/${ids.get("House 03")}`;
       const atRoot = async () => {
         await expect(page).toHaveURL(`${ORIGIN}/`);
@@ -1851,7 +1851,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
       await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
     });
 
-    const back = (page: Page) => page.getByRole("link", { name: "← Makeable Cocktails" });
+    const back = (page: Page) => page.getByRole("link", { name: "Makeable Cocktails", exact: true });
     const detail = () => `/cocktails/${ids.get("House 03")}`;
 
     test("not the earlier shared-link entry for the same drink", async ({ page }) => {
@@ -1931,7 +1931,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
         await route.continue().catch(() => {});
       },
     );
-    const back = page.getByRole("link", { name: "← Makeable Cocktails" });
+    const back = page.getByRole("link", { name: "Makeable Cocktails", exact: true });
     await back.click();
     await expect(page).toHaveURL(`${ORIGIN}${FILTERED}`);
     await back.click({ noWaitAfter: true });
@@ -1943,7 +1943,7 @@ test.describe("#238 the detail page's back link keeps the catalog position", () 
   test("leaves modified and middle clicks to the browser", async ({ context, page }) => {
     await guest(context);
     await openFromCatalog(page, "House 03");
-    const back = page.getByRole("link", { name: "← Makeable Cocktails" });
+    const back = page.getByRole("link", { name: "Makeable Cocktails", exact: true });
     for (const options of [{ modifiers: ["ControlOrMeta" as const] }, { button: "middle" as const }]) {
       const opened = context.waitForEvent("page");
       await back.click(options);

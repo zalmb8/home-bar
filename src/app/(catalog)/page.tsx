@@ -8,9 +8,8 @@ import { CatalogFilterBar } from "@/components/catalog/CatalogFilterBar";
 import { CatalogHeader } from "@/components/catalog/CatalogHeader";
 import { CocktailCard } from "@/components/catalog/CocktailCard";
 import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
-import { secondaryLink } from "@/components/catalog/styles";
 import { UnavailableNoticeBanner } from "@/components/catalog/UnavailableNoticeBanner";
-import { PAGE_CONTAINER } from "@/components/ui/frame";
+import { buttonClasses, PAGE_CONTAINER } from "@/components/ui";
 import { getCatalogFilterFacets, listCocktails, type CocktailSort } from "@/modules/catalog/read-service";
 
 export const dynamic = "force-dynamic";
@@ -137,17 +136,17 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
         {(offset > 0 || pagination.hasMore) && (
           <nav aria-label="Pagination" className="flex flex-wrap items-center justify-between gap-2">
             {offset > 0 ? (
-              <Link href={pageHref(Math.max(0, offset - PAGE_SIZE))} prefetch={false} className={secondaryLink}>
+              <Link href={pageHref(Math.max(0, offset - PAGE_SIZE))} prefetch={false} className={buttonClasses()}>
                 Previous
               </Link>
             ) : (
               <span />
             )}
-            <span className="text-sm text-neutral-400">
+            <span className="text-sm text-ink-muted tabular-nums">
               {offset + 1}–{offset + items.length} of {pagination.total}
             </span>
             {pagination.hasMore ? (
-              <Link href={pageHref(offset + PAGE_SIZE)} prefetch={false} className={secondaryLink}>
+              <Link href={pageHref(offset + PAGE_SIZE)} prefetch={false} className={buttonClasses()}>
                 Next
               </Link>
             ) : (

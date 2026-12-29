@@ -103,7 +103,7 @@ export function PromotionDisplayShell({ initialPaired }: { initialPaired: boolea
 
   const qrExpired = runtimeStatus === "DegradedOfflineQrExpired" || !runtime.qrVisible;
   return (
-    <div className="relative h-full w-full" data-runtime-status={runtimeStatus}>
+    <div className="relative h-full w-full bg-bg text-ink" data-runtime-status={runtimeStatus}>
       {([0, 1] as const).map((index) => {
         const slot = view.slots[index];
         const active = view.mode === "slides" && view.activeSlot === index;
@@ -123,7 +123,7 @@ export function PromotionDisplayShell({ initialPaired }: { initialPaired: boolea
         <div className="absolute inset-0">
           <Standby title="Home Bar" subtitle="Ask a host or scan to explore the bar menu">
             {qrExpired || !view.standbyQrUrl ? (
-              <p className="text-4xl font-semibold text-amber-300">{HOUSE_CODE_PROMPT}</p>
+              <p className="text-4xl font-semibold text-accent-2">{HOUSE_CODE_PROMPT}</p>
             ) : (
               <div className="h-[min(44vh,70vw)] w-[min(44vh,70vw)] overflow-hidden rounded-3xl bg-white">
                 <QrCodeSvg value={view.standbyQrUrl} label="Bar menu QR code" className="h-full w-full" />
@@ -140,14 +140,14 @@ export function PromotionDisplayShell({ initialPaired }: { initialPaired: boolea
 function ConnectionIndicator({ status }: { status: DisplayClientRuntimeState["runtimeStatus"] }) {
   if (status === "DegradedOfflineQrExpired") {
     return (
-      <p role="status" className="absolute top-4 right-4 rounded-full bg-black/80 px-4 py-2 text-lg text-amber-200">
+      <p role="status" className="absolute top-4 right-4 rounded-full bg-bg/80 px-4 py-2 text-lg text-accent-2">
         Reconnecting...
       </p>
     );
   }
   if (status !== "DegradedOfflineQrValid") return null;
   return (
-    <p role="status" className="absolute top-4 right-4 h-4 w-4 rounded-full bg-amber-400 ring-4 ring-black/70">
+    <p role="status" className="absolute top-4 right-4 h-4 w-4 rounded-full bg-accent-2 ring-4 ring-bg/70">
       <span className="sr-only">Offline</span>
     </p>
   );
@@ -155,9 +155,9 @@ function ConnectionIndicator({ status }: { status: DisplayClientRuntimeState["ru
 
 function Standby({ title, subtitle, children }: { title: string; subtitle?: string; children?: React.ReactNode }) {
   return (
-    <section className="flex h-full w-full flex-col items-center justify-center gap-[3vh] bg-neutral-950 p-[4vmin] text-center">
+    <section className="flex h-full w-full flex-col items-center justify-center gap-[3vh] bg-bg p-[4vmin] text-center">
       <h1 className="text-5xl font-semibold lg:text-7xl">{title}</h1>
-      {subtitle && <p className="text-2xl text-neutral-300 lg:text-4xl">{subtitle}</p>}
+      {subtitle && <p className="text-2xl text-ink-muted lg:text-4xl">{subtitle}</p>}
       {children}
     </section>
   );
@@ -212,7 +212,7 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
         </h2>
         {slide.description && (
           <p
-            className={`shrink-0 break-words text-neutral-300 portrait:text-xl portrait:lg:text-3xl landscape:text-[length:calc(var(--u)*2.778)] landscape:leading-[1.2] ${descriptionClamp}`}
+            className={`shrink-0 break-words text-ink-muted portrait:text-xl portrait:lg:text-3xl landscape:text-[length:calc(var(--u)*2.778)] landscape:leading-[1.2] ${descriptionClamp}`}
           >
             {slide.description}
           </p>
@@ -220,12 +220,12 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
         {/* At most three rows of badges, each no wider than the panel. */}
         <ul className="flex max-h-[calc(3lh+10*var(--spacing))] shrink-0 flex-wrap gap-2 overflow-hidden portrait:text-lg portrait:lg:text-2xl landscape:text-[length:calc(var(--u)*2.222)] landscape:leading-[1.333]">
           {slide.keyIngredients.slice(0, 6).map((ingredient) => (
-            <li key={ingredient} className="max-w-full truncate rounded-full bg-neutral-800 px-4 py-1">
+            <li key={ingredient} className="max-w-full truncate rounded-full bg-surface-raised px-4 py-1">
               {ingredient}
             </li>
           ))}
         </ul>
-        <p className="shrink-0 font-semibold text-amber-300 portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3.333)] landscape:leading-[1.111]">
+        <p className="shrink-0 font-semibold text-accent-2 tabular-nums portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3.333)] landscape:leading-[1.111]">
           {reviewCount > 0 && averageRating !== null
             ? `${averageRating.toFixed(1)} ★ (${reviewCount})`
             : "Be the first to rate!"}
@@ -234,7 +234,7 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
           {/* When space runs out the comment gives way, never the QR card below it. */}
           <div className="min-w-0 portrait:md:flex-1 landscape:min-h-0 landscape:flex-1 landscape:overflow-hidden">
             {comment && (
-              <figure data-testid="comment-card" className="rounded-2xl bg-neutral-900 p-[2vmin]">
+              <figure data-testid="comment-card" className="rounded-2xl bg-surface p-[2vmin] ring-1 ring-border-subtle ring-inset">
                 <figcaption className="flex items-center gap-4 portrait:text-xl portrait:lg:text-2xl landscape:text-[length:calc(var(--u)*2.222)] landscape:leading-[1.333]">
                   {avatar ? (
                     // eslint-disable-next-line @next/next/no-img-element -- a local ObjectURL of the gated avatar
@@ -243,7 +243,7 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
                     <span
                       aria-hidden="true"
                       data-testid="avatar-initials"
-                      className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-amber-800 font-semibold [unicode-bidi:isolate]"
+                      className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-surface-pressed font-semibold [unicode-bidi:isolate]"
                     >
                       {computeInitials(comment.authorDisplayName)}
                     </span>
@@ -251,10 +251,10 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
                   <span className="min-w-0 truncate font-semibold [unicode-bidi:isolate]">
                     {comment.authorDisplayName}
                   </span>
-                  <span className="ml-auto shrink-0 text-amber-300">{comment.rating.toFixed(1)} ★</span>
+                  <span className="ml-auto shrink-0 text-accent-2 tabular-nums">{comment.rating.toFixed(1)} ★</span>
                 </figcaption>
                 <blockquote
-                  className={`mt-3 break-words text-neutral-100 portrait:text-xl portrait:lg:text-3xl landscape:text-[length:calc(var(--u)*2.778)] landscape:leading-[1.2] ${commentClamp}`}
+                  className={`mt-3 break-words text-ink portrait:text-xl portrait:lg:text-3xl landscape:text-[length:calc(var(--u)*2.778)] landscape:leading-[1.2] ${commentClamp}`}
                 >
                   {comment.comment}
                 </blockquote>
@@ -263,7 +263,7 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
           </div>
           <div
             data-testid="qr-card"
-            className={`flex shrink-0 items-center gap-6 rounded-3xl bg-white p-3 text-neutral-950 ${
+            className={`flex shrink-0 items-center gap-6 rounded-3xl bg-white p-3 text-bg ${
               comment ? "portrait:md:w-[calc(28vh+1.5rem)] portrait:md:flex-col portrait:md:gap-2 portrait:md:text-center" : ""
             }`}
           >

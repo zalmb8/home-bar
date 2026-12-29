@@ -3,13 +3,14 @@
 import { useRef, useState } from "react";
 
 import { useHydrated } from "@/components/access/ui";
+import { ChevronLeftIcon, ChevronRightIcon } from "@/components/ui";
 
 import { GlassPlaceholder } from "./CocktailCard";
 import type { CocktailDetail } from "./types";
 
 const SWIPE_PX = 48;
 const arrow =
-  "absolute top-1/2 inline-flex size-11 -translate-y-1/2 items-center justify-center rounded-full bg-neutral-950/80 text-2xl disabled:opacity-50";
+  "absolute top-1/2 inline-flex size-11 -translate-y-1/2 items-center justify-center rounded-full bg-bg/80 text-2xl text-ink hover:bg-surface-raised active:bg-surface-pressed focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50";
 
 /** `photos` arrive Hero first. */
 export function CocktailPhotoGallery({ name, photos }: { name: string; photos: CocktailDetail["photos"] }) {
@@ -23,7 +24,7 @@ export function CocktailPhotoGallery({ name, photos }: { name: string; photos: C
   return (
     <div className="min-w-0 space-y-2">
       <div
-        className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-neutral-900"
+        className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-surface"
         onTouchStart={(event) => (touchX.current = event.touches[0]!.clientX)}
         onTouchEnd={(event) => {
           if (!many || touchX.current === null) return;
@@ -50,10 +51,10 @@ export function CocktailPhotoGallery({ name, photos }: { name: string; photos: C
         {many && (
           <>
             <button type="button" aria-label="Previous photo" disabled={!hydrated} onClick={() => step(-1)} className={`${arrow} left-2`}>
-              ‹
+              <ChevronLeftIcon />
             </button>
             <button type="button" aria-label="Next photo" disabled={!hydrated} onClick={() => step(1)} className={`${arrow} right-2`}>
-              ›
+              <ChevronRightIcon />
             </button>
           </>
         )}
@@ -69,7 +70,7 @@ export function CocktailPhotoGallery({ name, photos }: { name: string; photos: C
                 disabled={!hydrated}
                 onClick={() => setIndex(position)}
                 className={`block size-16 overflow-hidden rounded-lg border-2 ${
-                  photo.id === active?.id ? "border-amber-400" : "border-transparent"
+                  photo.id === active?.id ? "border-accent" : "border-transparent"
                 }`}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element -- gated, pre-sized derivative */}

@@ -4,9 +4,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { clearDrafts } from "@/components/shell/AppHeader";
+import { Button, errorTextClass, inputFieldClass } from "@/components/ui";
 
 import { apiFetch, describeFailure, isAlreadySignedOut } from "./api";
-import { buttonPrimary, buttonSecondary, errorClass, inputClass, useHydrated } from "./ui";
+import { useHydrated } from "./ui";
 
 export function GateUnlockForm() {
   const router = useRouter();
@@ -60,19 +61,19 @@ export function GateUnlockForm() {
           autoCapitalize="characters"
           autoComplete="off"
           spellCheck={false}
-          className={inputClass}
+          className={inputFieldClass}
         />
       </label>
-      <button type="submit" disabled={!hydrated || busy || wait > 0} className={`${buttonPrimary} w-full`}>
+      <Button type="submit" variant="primary" className="w-full" disabled={!hydrated || wait > 0} pending={busy}>
         Unlock
-      </button>
+      </Button>
       {error && (
-        <p role="alert" className={errorClass}>
+        <p role="alert" className={errorTextClass}>
           {error}
         </p>
       )}
       {wait > 0 && (
-        <p role="status" className={errorClass}>
+        <p role="status" className={errorTextClass}>
           Too many attempts. Try again in {wait} seconds.
         </p>
       )}
@@ -100,11 +101,11 @@ export function GatePostButton({ path, label }: { path: string; label: string })
 
   return (
     <>
-      <button type="button" className={buttonSecondary} disabled={!hydrated || busy} onClick={send}>
+      <Button disabled={!hydrated} pending={busy} onClick={send}>
         {label}
-      </button>
+      </Button>
       {error && (
-        <p role="alert" className={errorClass}>
+        <p role="alert" className={errorTextClass}>
           {error}
         </p>
       )}

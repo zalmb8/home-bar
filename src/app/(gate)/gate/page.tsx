@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 
 import { initialsOf, signInHref } from "@/components/access/format";
 import { GatePostButton, GateUnlockForm } from "@/components/access/GateUnlockForm";
+import { buttonClasses, surfaceCardClass, textClass } from "@/components/ui";
 import { authenticatePage } from "@/modules/access/page-auth";
 import type { RoutePolicy } from "@/modules/access/types";
 
@@ -40,14 +41,14 @@ export default async function GatePage({ searchParams }: { searchParams: SearchP
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-4 px-4 py-8 text-center">
-      <h1 className="text-2xl font-semibold">Home Bar — Private Access</h1>
+      <h1 className={textClass.title}>Home Bar — Private Access</h1>
       {notices.map((notice) => (
-        <p key={notice} role="status" className="rounded-lg border border-amber-500 p-3 text-sm">
+        <p key={notice} role="status" className="rounded-xl border border-warn-border bg-warn-tint p-3 text-sm">
           {notice}
         </p>
       ))}
       {pairedDisplay ? (
-        <section className="space-y-3">
+        <section className={`${surfaceCardClass} space-y-3`}>
           <p>This browser is a paired display.</p>
           {/* A full navigation: Promotion Mode is its own page and is not prefetched from here. */}
           <a href="/promotion" className="inline-flex min-h-[44px] items-center justify-center underline">
@@ -63,7 +64,7 @@ export default async function GatePage({ searchParams }: { searchParams: SearchP
             <section className="space-y-2">
               <span
                 aria-hidden="true"
-                className="mx-auto flex size-12 items-center justify-center rounded-full bg-neutral-700 font-semibold"
+                className="mx-auto flex size-12 items-center justify-center rounded-full bg-surface-raised font-semibold"
               >
                 {initialsOf(lockedName)}
               </span>
@@ -74,12 +75,12 @@ export default async function GatePage({ searchParams }: { searchParams: SearchP
             </section>
           )}
           <GateUnlockForm />
-          <hr className="border-neutral-800" />
+          <hr className="border-border-subtle" />
           <section>
-            <p className="text-sm text-neutral-400">Household Co-Host?</p>
+            <p className="mb-2 text-sm text-ink-muted">Household Co-Host?</p>
             <a
               href={signInHref("/")}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-neutral-600 px-4"
+              className={buttonClasses()}
             >
               Sign in with Google
             </a>

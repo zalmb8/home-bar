@@ -4,9 +4,10 @@
 import { useEffect, useState } from "react";
 
 import { apiFetch, describeFailure, isAlreadySignedOut } from "@/components/access/api";
-import { buttonSecondary, errorClass, useHydrated } from "@/components/access/ui";
+import { useHydrated } from "@/components/access/ui";
 import { sweepForeignReviewDrafts } from "@/components/reviews/review-draft";
 import { clearDrafts } from "@/components/shell/AppHeader";
+import { Button, errorTextClass } from "@/components/ui";
 
 /** Anything but a same-origin path becomes "/". Browsers read "\" as "/" and drop tabs and newlines. */
 export const safeReturnTo = (returnTo: string) =>
@@ -47,13 +48,13 @@ export function GuestSignOut({ displayName, returnTo }: { displayName: string | 
   return (
     <>
       <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-        <bdi className="min-w-0 truncate text-sm text-neutral-300">{displayName}</bdi>
-        <button type="button" className={`${buttonSecondary} shrink-0`} disabled={!hydrated || busy} onClick={signOut}>
+        <bdi className="min-w-0 truncate text-sm text-ink-muted">{displayName}</bdi>
+        <Button className="shrink-0" disabled={!hydrated} pending={busy} onClick={signOut}>
           Sign out
-        </button>
+        </Button>
       </div>
       {error && (
-        <p role="alert" className={`${errorClass} basis-full`}>
+        <p role="alert" className={`${errorTextClass} basis-full`}>
           {error}
         </p>
       )}

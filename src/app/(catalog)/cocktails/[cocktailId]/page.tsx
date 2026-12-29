@@ -4,13 +4,22 @@ import { redirect } from "next/navigation";
 import { AuthErrorNotice } from "@/components/catalog/AuthErrorNotice";
 import { CatalogBackLink } from "@/components/catalog/CatalogBackLink";
 import { CatalogHeader } from "@/components/catalog/CatalogHeader";
-import { formatRating, missingNames } from "@/components/catalog/CocktailCard";
+import { missingNames, RatingSummary } from "@/components/catalog/CocktailCard";
 import { CocktailPhotoGallery } from "@/components/catalog/CocktailPhotoGallery";
 import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
-import { noticeClass, secondaryLink, stockLabel, stockPill, tagPill, textLink } from "@/components/catalog/styles";
+import { noticeClass, stockLabel, stockTone, textLink } from "@/components/catalog/styles";
 import type { CocktailDetail } from "@/components/catalog/types";
 import { CocktailReviewsSection } from "@/components/reviews/CocktailReviewsSection";
-import { PAGE_CONTAINER } from "@/components/ui/frame";
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  Badge,
+  badgeClasses,
+  buttonClasses,
+  PAGE_CONTAINER,
+  surfaceCardClass,
+  textClass,
+} from "@/components/ui";
 import { getCocktailDetail } from "@/modules/catalog/read-service";
 import { listVisibleReviews } from "@/modules/reviews/projections";
 
@@ -22,34 +31,35 @@ function RecipeLine({ item }: { item: RecipeItem }) {
   const { pinnedBottle, availableBottles } = item;
   const amount = item.quantity === null ? item.unit : `${item.quantity} ${item.unit}`;
   return (
-    <li
-      className={`space-y-1 rounded-lg border p-3 break-words ${
-        item.isSatisfied ? "border-neutral-800" : "border-amber-600 bg-amber-950/30"
-      }`}
-    >
+    <li className={`space-y-1 p-3 break-words ${item.isSatisfied ? "" : "bg-warn-tint"}`}>
       <p>
-        <span className="text-neutral-400">{amount}</span> <span className="font-medium">{item.ingredient.name}</span>
-        {!item.isRequired && <span className={`${tagPill} ml-2`}>Optional</span>}
+        <span className="text-ink-muted tabular-nums">{amount}</span> <span className="font-medium">{item.ingredient.name}</span>
+        {!item.isRequired && <Badge className="ml-2">Optional</Badge>}
       </p>
-      {item.preparationNote && <p className="text-sm text-neutral-400">{item.preparationNote}</p>}
-      {!item.isSatisfied && <p className="text-sm font-semibold text-amber-300">⚠ Not available</p>}
+      {item.preparationNote && <p className="text-sm text-ink-muted">{item.preparationNote}</p>}
+      {!item.isSatisfied && (
+        <p className="flex items-center gap-1 text-sm font-semibold text-accent-2">
+          <AlertTriangleIcon />
+          Not available
+        </p>
+      )}
       {pinnedBottle ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <p className="min-w-0">
-            <span className="text-neutral-400">Requires bottle:</span> {pinnedBottle.brandName}
-            {pinnedBottle.note && <span className="text-neutral-400"> ({pinnedBottle.note})</span>}
+            <span className="text-ink-muted">Requires bottle:</span> {pinnedBottle.brandName}
+            {pinnedBottle.note && <span className="text-ink-muted"> ({pinnedBottle.note})</span>}
           </p>
-          <span className={stockPill(pinnedBottle.inStock)}>{stockLabel(pinnedBottle.inStock)}</span>
+          <Badge tone={stockTone(pinnedBottle.inStock)}>{stockLabel(pinnedBottle.inStock)}</Badge>
         </div>
       ) : (
         availableBottles.length > 0 && (
           <div className="text-sm">
-            <p className="text-neutral-400">On hand:</p>
+            <p className="text-ink-muted">On hand:</p>
             <ul className="list-disc pl-5">
               {availableBottles.map((bottle) => (
                 <li key={bottle.id}>
                   {bottle.brandName}
-                  {bottle.note && <span className="text-neutral-400"> ({bottle.note})</span>}
+                  {bottle.note && <span className="text-ink-muted"> ({bottle.note})</span>}
                 </li>
               ))}
             </ul>
@@ -99,13 +109,14 @@ export default async function CocktailDetailPage({
         <AuthErrorNotice code={query.authError} returnTo={returnTo} canRetry={auth.principalType === "GUEST_PASS"} />
         {cocktail.isMakeable ? (
           <CatalogBackLink className={`${textLink} -ml-2`}>
-            ← Makeable Cocktails
+            <ArrowLeftIcon />
+            Makeable Cocktails
           </CatalogBackLink>
         ) : (
           <section aria-label="Availability" className={`${noticeClass} space-y-2`}>
             <p className="text-base font-semibold">Currently Unavailable</p>
             <p>Missing: {missingNames(cocktail.missingRequiredItems)}</p>
-            <CatalogBackLink className={secondaryLink}>
+            <CatalogBackLink className={buttonClasses()}>
               Back to Makeable Cocktails
             </CatalogBackLink>
           </section>
@@ -113,38 +124,40 @@ export default async function CocktailDetailPage({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-start">
           <CocktailPhotoGallery name={cocktail.name} photos={photos} />
           <div className="min-w-0 space-y-2">
-            <h1 className="text-2xl font-semibold">{cocktail.name}</h1>
-            <p className="text-amber-300">{formatRating(cocktail.aggregateRating)}</p>
-            {cocktail.description && <p className="text-neutral-300">{cocktail.description}</p>}
+            <h1 className={textClass.title}>{cocktail.name}</h1>
+            <p className="text-accent-2">
+              <RatingSummary rating={cocktail.aggregateRating} />
+            </p>
+            {cocktail.description && <p>{cocktail.description}</p>}
             {labels.length > 0 && (
               <ul aria-label="Tags" className="flex flex-wrap gap-1">
                 {labels.map((label) => (
-                  <li key={label} className={tagPill}>
+                  <li key={label} className={badgeClasses()}>
                     {label}
                   </li>
                 ))}
               </ul>
             )}
-            {cocktail.attribution && <p className="text-sm text-neutral-400">From: {cocktail.attribution}</p>}
+            {cocktail.attribution && <p className="text-sm text-ink-muted">From: {cocktail.attribution}</p>}
           </div>
         </div>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-start">
           <section className="min-w-0 space-y-2">
-            <h2 className="text-lg font-semibold">Ingredients</h2>
-            <ul className="space-y-2">
+            <h2 className={textClass.heading}>Ingredients</h2>
+            <ul className={`${surfaceCardClass} divide-y divide-border-subtle overflow-hidden p-0!`}>
               {cocktail.recipeItems.map((item) => (
                 <RecipeLine key={item.id} item={item} />
               ))}
             </ul>
           </section>
           <section className="min-w-0 space-y-2">
-            <h2 className="text-lg font-semibold">Preparation</h2>
+            <h2 className={textClass.heading}>Preparation</h2>
             <ol className="list-decimal space-y-2 pl-6">
               {cocktail.preparationSteps.map((step, index) => (
                 <li key={index}>{step}</li>
               ))}
             </ol>
-            {cocktail.preparationNotes && <p className="text-sm text-neutral-400">{cocktail.preparationNotes}</p>}
+            {cocktail.preparationNotes && <p className="text-sm text-ink-muted">{cocktail.preparationNotes}</p>}
           </section>
         </div>
         <CocktailReviewsSection

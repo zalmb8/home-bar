@@ -4,10 +4,19 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 
 import { signInHref } from "@/components/access/format";
-import { buttonPrimary, buttonSecondary, errorClass, inputClass, LocalTime, useHydrated } from "@/components/access/ui";
+import { useHydrated } from "@/components/access/ui";
 import { describe, request } from "@/components/catalog/admin/api";
-import { formatRating } from "@/components/catalog/CocktailCard";
+import { RatingSummary, StarRating } from "@/components/catalog/CocktailCard";
 import { noticeClass } from "@/components/catalog/styles";
+import {
+  Button,
+  buttonClasses,
+  errorTextClass,
+  formatGuestDate,
+  inputFieldClass,
+  surfaceCardClass,
+  textClass,
+} from "@/components/ui";
 import type {
   AggregateRating,
   ListVisibleReviewsOptions,
@@ -30,17 +39,24 @@ const SORTS: [Sort, string][] = [
 ];
 
 function ReviewCard({ review }: { review: VisibleReviewItem }) {
+  const hydrated = useHydrated();
   return (
-    <li className="space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3">
+    <li className={`${surfaceCardClass} space-y-2`}>
       <div className="flex items-center gap-3">
         <ReviewerAvatar avatarUrl={review.author.avatarUrl} displayName={review.author.displayName} />
         <div className="min-w-0">
           <p className="font-medium wrap-anywhere">
             <bdi>{review.author.displayName}</bdi>
           </p>
-          <p className="text-sm text-neutral-400">
-            <span className="text-amber-300">{review.rating.toFixed(1)} ★</span> ·{" "}
-            <LocalTime iso={review.updatedAt} />
+          <p className="text-sm text-ink-muted">
+            <span className="text-accent-2">
+              <StarRating value={review.rating} />
+            </span>{" "}
+            ·{" "}
+            <time dateTime={review.updatedAt}>
+              {/* The server and the first client render show the UTC date; relative time follows. */}
+              {formatGuestDate(review.updatedAt, hydrated ? new Date() : undefined)}
+            </time>
           </p>
         </div>
       </div>
@@ -115,7 +131,7 @@ export function CocktailReviewsSection({
 
   const signIn = (
     // A full navigation: the sign-in route redirects to Google.
-    <a className={buttonPrimary} href={signInHref(`/cocktails/${cocktailId}`)}>
+    <a className={buttonClasses({ variant: "primary" })} href={signInHref(`/cocktails/${cocktailId}`)}>
       Sign in with Google to rate &amp; review
     </a>
   );
@@ -123,9 +139,9 @@ export function CocktailReviewsSection({
   return (
     <section aria-label="Reviews" data-slot="cocktail-reviews" className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-lg font-semibold">Reviews</h2>
-        <p data-testid="aggregate-rating" className="text-amber-300">
-          {formatRating(aggregate)}
+        <h2 className={textClass.heading}>Reviews</h2>
+        <p data-testid="aggregate-rating" className="text-accent-2">
+          <RatingSummary rating={aggregate} />
         </p>
       </div>
       {unavailable && (
@@ -156,13 +172,13 @@ export function CocktailReviewsSection({
         />
       )}
       {(items.length > 0 || aggregate.reviewCount > 0) && (
-        <label className="flex items-center gap-2 text-sm text-neutral-300">
+        <label className="flex items-center gap-2 text-sm text-ink-muted">
           Sort
           <select
             value={sort}
             disabled={!hydrated || loading}
             onChange={(event) => void load(event.target.value as Sort, 0)}
-            className={`${inputClass} max-w-56`}
+            className={`${inputFieldClass} max-w-56`}
           >
             {SORTS.map(([value, label]) => (
               <option key={value} value={value}>
@@ -173,7 +189,7 @@ export function CocktailReviewsSection({
         </label>
       )}
       {error && (
-        <p role="alert" className={errorClass}>
+        <p role="alert" className={errorTextClass}>
           {error}
         </p>
       )}
@@ -183,14 +199,14 @@ export function CocktailReviewsSection({
         ))}
       </ul>
       {hasMore && (
-        <button
-          type="button"
-          className={`${buttonSecondary} w-full md:w-auto`}
-          disabled={!hydrated || loading}
+        <Button
+          className="w-full md:w-auto"
+          disabled={!hydrated}
+          pending={loading}
           onClick={() => void load(sort, items.length)}
         >
           Load more
-        </button>
+        </Button>
       )}
     </section>
   );

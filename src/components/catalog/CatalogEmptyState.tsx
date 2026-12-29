@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { primaryLink, secondaryLink } from "./styles";
+import { buttonClasses, surfaceCardClass } from "@/components/ui";
 
 export function CatalogEmptyState({
   filtered,
@@ -13,13 +13,13 @@ export function CatalogEmptyState({
   clearHref: string;
   showAllHref: string;
 }) {
-  const link = (href: string, label: string, className: string) => (
-    <Link href={href} replace prefetch={false} className={className}>
+  const link = (href: string, label: string, variant: "primary" | "secondary") => (
+    <Link href={href} replace prefetch={false} className={buttonClasses({ variant })}>
       {label}
     </Link>
   );
   return (
-    <section className="space-y-4 rounded-xl border border-neutral-800 bg-neutral-900/60 p-6 text-center">
+    <section className={`${surfaceCardClass} space-y-4 text-center`}>
       <p>
         {filtered
           ? "No cocktails match your filters."
@@ -28,9 +28,9 @@ export function CatalogEmptyState({
             : "No cocktails have been added yet."}
       </p>
       <div className="flex flex-wrap justify-center gap-2">
-        {filtered && link(clearHref, "Clear Filters", primaryLink)}
+        {filtered && link(clearHref, "Clear Filters", "primary")}
         {makeableOnly &&
-          link(showAllHref, filtered ? "Search All Cocktails" : "Show All Cocktails", filtered ? secondaryLink : primaryLink)}
+          link(showAllHref, filtered ? "Search All Cocktails" : "Show All Cocktails", filtered ? "secondary" : "primary")}
       </div>
     </section>
   );

@@ -160,7 +160,7 @@ export function PairingScreen({ onPaired }: { onPaired: () => void }) {
   const seconds = String(secondsLeft % 60).padStart(2, "0");
 
   return (
-    <section className="flex h-full w-full flex-col items-center justify-center gap-[3vh] p-[4vmin] text-center">
+    <section className="flex h-full w-full flex-col items-center justify-center gap-[3vh] bg-bg p-[4vmin] text-center text-ink">
       <h1 className="text-4xl font-semibold lg:text-6xl">Home Bar — Pair Display</h1>
       <div className="flex flex-col items-center gap-[4vmin] landscape:flex-row">
         <div className="flex h-[min(44vh,70vw)] w-[min(44vh,70vw)] items-center justify-center overflow-hidden rounded-3xl bg-white">
@@ -169,17 +169,17 @@ export function PairingScreen({ onPaired }: { onPaired: () => void }) {
         <div className="flex flex-col items-center gap-[2vh]">
           <p
             data-testid="pairing-code"
-            className="font-mono text-6xl font-bold tracking-widest whitespace-nowrap text-amber-300 lg:text-8xl"
+            className="font-mono text-6xl font-bold tracking-widest whitespace-nowrap text-accent-2 lg:text-8xl"
           >
             {challenge?.pairingCode ?? "····-····"}
           </p>
-          <p className="max-w-[24ch] text-2xl text-neutral-200 lg:text-3xl">
+          <p className="max-w-[24ch] text-2xl lg:text-3xl">
             Scan with a Co-Host phone or enter this code under Admin → Paired Displays
           </p>
-          <p data-testid="pairing-countdown" className="text-xl text-neutral-400">
+          <p data-testid="pairing-countdown" className="text-xl text-ink-muted">
             {challenge ? `New code in ${minutes}:${seconds}` : " "}
           </p>
-          <p role="status" className="h-7 text-xl text-neutral-400">
+          <p role="status" className="h-7 text-xl text-ink-muted">
             {waiting ? "Waiting to connect..." : ""}
           </p>
         </div>

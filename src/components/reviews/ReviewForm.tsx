@@ -3,10 +3,11 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
-import { buttonDanger, buttonPrimary, buttonSecondary, errorClass, inputClass, useHydrated } from "@/components/access/ui";
+import { useHydrated } from "@/components/access/ui";
 import { describe, request, type Failure } from "@/components/catalog/admin/api";
 import { clearDraft, type DraftMeta } from "@/components/catalog/admin/draft-storage";
-import { noticeClass, textLink } from "@/components/catalog/styles";
+import { textLink } from "@/components/catalog/styles";
+import { Button, errorTextClass, inputFieldClass, StarIcon, surfaceCardClass, textClass } from "@/components/ui";
 import type { AggregateRating, ViewerReview } from "@/modules/reviews/projections";
 
 import {
@@ -72,14 +73,14 @@ function RatingPicker({
           disabled={disabled}
           onClick={() => onChange(rating)}
           onKeyDown={(event) => onKeyDown(event, index)}
-          className={`min-h-[44px] min-w-[44px] rounded-lg border text-sm font-medium disabled:opacity-50 ${
+          className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-lg border text-sm tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 ${
             index === selected
-              ? "border-amber-400 bg-amber-400 text-neutral-950"
-              : "border-neutral-600 text-neutral-100"
+              ? "border-accent bg-accent/15 font-semibold text-ink"
+              : "border-border-control font-medium text-ink hover:bg-surface-raised"
           }`}
         >
           {rating.toFixed(1)}
-          <span aria-hidden="true"> ★</span>
+          <StarIcon className={index === selected ? "text-accent-2" : "text-ink-muted"} />
         </button>
       ))}
     </div>
@@ -106,7 +107,8 @@ export function ReviewForm({
   const hydrated = useHydrated();
   const [rating, setRating] = useState<number | null>(viewerReview?.rating ?? null);
   const [comment, setComment] = useState(viewerReview?.comment ?? "");
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<"save" | "delete" | null>(null);
+  const busy = pending !== null;
   const [confirming, setConfirming] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [error, setError] = useState<string | null>(null);
@@ -155,8 +157,8 @@ export function ReviewForm({
     setStatus(null);
   }
 
-  function start() {
-    setBusy(true);
+  function start(action: "save" | "delete") {
+    setPending(action);
     setError(null);
     setStatus(null);
     setErrors({});
@@ -178,12 +180,12 @@ export function ReviewForm({
     event.preventDefault();
     if (rating === null) return setErrors({ rating: "Choose a star rating." });
     if (tooLong) return;
-    start();
+    start("save");
     const result = await request<{ review: ViewerReview; aggregate: AggregateRating }>(path, "PUT", {
       rating,
       comment: normalizeText(comment) === "" ? null : comment,
     });
-    setBusy(false);
+    setPending(null);
     if (!result.ok) return fail(result);
     forgetDraft();
     setComment(result.data.review.comment ?? "");
@@ -192,9 +194,9 @@ export function ReviewForm({
   }
 
   async function remove() {
-    start();
+    start("delete");
     const result = await request<{ aggregate: AggregateRating }>(path, "DELETE");
-    setBusy(false);
+    setPending(null);
     setConfirming(false);
     // A 404 here is usually a Review already deleted elsewhere; the reload tells the two apart.
     if (!result.ok && result.code !== "NOT_FOUND") return fail(result);
@@ -210,11 +212,11 @@ export function ReviewForm({
       onSubmit={submit}
       noValidate
       aria-label="Your Review"
-      className="space-y-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 md:p-4"
+      className={`${surfaceCardClass} space-y-3`}
     >
-      <h3 className="font-semibold">{viewerReview ? "Edit your Review" : "Rate this Cocktail"}</h3>
+      <h3 className={textClass.heading}>{viewerReview ? "Edit your Review" : "Rate this Cocktail"}</h3>
       {unavailable && (
-        <div role="alert" className={`${noticeClass} flex flex-wrap items-center justify-between gap-2`}>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warn-tint p-3 text-sm">
           <p>This Cocktail is no longer available.</p>
           <Link href="/" prefetch={false} className={textLink}>
             Back to the catalog
@@ -241,17 +243,17 @@ export function ReviewForm({
             setStatus(null);
           }}
         />
-        <p id="rating-readout" className="text-sm text-neutral-300">
+        <p id="rating-readout" className="text-sm text-ink-muted tabular-nums">
           {rating === null ? "No rating selected" : `${rating.toFixed(1)} out of 5 stars`}
         </p>
         {errors.rating && (
-          <p role="alert" className={errorClass}>
+          <p role="alert" className={errorTextClass}>
             {errors.rating}
           </p>
         )}
       </div>
       <div className="space-y-1">
-        <label htmlFor="review-comment" className="block text-sm text-neutral-300">
+        <label htmlFor="review-comment" className="block text-sm text-ink-muted">
           Comment (optional)
         </label>
         <textarea
@@ -267,50 +269,55 @@ export function ReviewForm({
             setErrors((current) => ({ ...current, comment: undefined }));
             setStatus(null);
           }}
-          className={`${inputClass} ${commentError ? "border-red-500" : ""}`}
+          className={`${inputFieldClass} ${commentError ? "border-danger!" : ""}`}
         />
-        <p id="review-count" className={`text-right text-sm ${tooLong ? "font-semibold text-red-300" : "text-neutral-400"}`}>
+        <p id="review-count" className={`text-right text-sm tabular-nums ${tooLong ? "font-semibold text-danger" : "text-ink-muted"}`}>
           {count} / {MAX_COMMENT}
         </p>
         {commentError && (
-          <p role="alert" className={errorClass}>
+          <p role="alert" className={errorTextClass}>
             {commentError}
           </p>
         )}
       </div>
-      <p className="rounded-lg border border-neutral-700 p-3 text-sm text-neutral-300">
+      <p className="border-t border-border-subtle pt-3 text-sm text-ink-muted">
         Comments rated 4.0 stars or higher may be displayed with your Google display name and profile photo on the
         bar&apos;s room-visible Promotion Mode screen. Household Co-Hosts may hide any Review.
       </p>
       {error && (
-        <p role="alert" className={errorClass}>
+        <p role="alert" className={errorTextClass}>
           {error}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <button type="submit" className={buttonPrimary} disabled={disabled || tooLong}>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={disabled || tooLong}
+          pending={pending === "save"}
+        >
           {viewerReview ? "Update Review" : "Submit Review"}
-        </button>
+        </Button>
         {viewerReview && !confirming && (
-          <button type="button" className={buttonDanger} disabled={disabled} onClick={() => setConfirming(true)}>
+          <Button variant="danger" disabled={disabled} onClick={() => setConfirming(true)}>
             Delete My Review
-          </button>
+          </Button>
         )}
       </div>
       {viewerReview && confirming && (
-        <div role="group" aria-label="Confirm deletion" className="space-y-2 rounded-lg border border-red-500 p-3">
+        <div role="group" aria-label="Confirm deletion" className="space-y-2 border-t border-danger-border pt-3">
           <p className="text-sm">Delete your rating and comment for this Cocktail?</p>
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={buttonDanger} disabled={disabled} onClick={remove}>
+            <Button variant="danger" disabled={disabled} pending={pending === "delete"} onClick={remove}>
               Yes, delete
-            </button>
-            <button type="button" className={buttonSecondary} disabled={disabled} onClick={() => setConfirming(false)}>
+            </Button>
+            <Button disabled={disabled} onClick={() => setConfirming(false)}>
               Keep Review
-            </button>
+            </Button>
           </div>
         </div>
       )}
-      <p role="status" className="text-sm text-emerald-300 empty:hidden">
+      <p role="status" className="text-sm text-ready empty:hidden">
         {status}
       </p>
     </form>

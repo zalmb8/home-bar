@@ -1,19 +1,35 @@
+import { badgeClasses, Badge, formatRatingValue, StarIcon } from "@/components/ui";
+
 import { AfterLoad } from "./AfterLoad";
 import { CatalogCardLink } from "./CatalogCardLink";
 import type { CocktailCard as Card, MissingRequiredItem } from "./types";
-import { stockLabel, stockPill, tagPill } from "./styles";
+import { stockLabel, stockTone } from "./styles";
 
-export const formatRating = ({ averageRating, reviewCount }: Card["aggregateRating"]) =>
-  reviewCount > 0 && averageRating !== null
-    ? `${averageRating.toFixed(1)} ★ (${reviewCount})`
-    : "Be the first to rate!";
+/** A 1-decimal rating with a star icon; screen readers hear "out of 5 stars". */
+export function StarRating({ value }: { value: number }) {
+  return (
+    <span className="whitespace-nowrap tabular-nums">
+      {formatRatingValue(value)} <StarIcon className="inline align-[-0.125em]" />
+      <span className="sr-only"> out of 5 stars</span>
+    </span>
+  );
+}
+
+export function RatingSummary({ rating: { averageRating, reviewCount } }: { rating: Card["aggregateRating"] }) {
+  if (reviewCount === 0 || averageRating === null) return "Be the first to rate!";
+  return (
+    <>
+      <StarRating value={averageRating} /> <span className="tabular-nums">({reviewCount})</span>
+    </>
+  );
+}
 
 export const missingNames = (items: MissingRequiredItem[]) =>
   [...new Set(items.map((item) => item.pinnedBottleName ?? item.ingredientName))].join(", ");
 
 export function GlassPlaceholder() {
   return (
-    <div className="flex h-full w-full items-center justify-center text-neutral-600">
+    <div className="flex h-full w-full items-center justify-center text-border-control">
       <svg
         aria-hidden="true"
         data-testid="photo-placeholder"
@@ -50,19 +66,21 @@ export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
     />
   );
   return (
-    <article className="h-full min-w-0 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
-      <CatalogCardLink href={`/cocktails/${card.id}`} className="flex h-full flex-col">
-        <div className="aspect-[4/3] w-full overflow-hidden bg-neutral-900">
+    <article className="h-full min-w-0 overflow-hidden rounded-xl border border-border-subtle bg-surface">
+      <CatalogCardLink href={`/cocktails/${card.id}`} className="flex h-full flex-col rounded-xl transition-colors duration-(--duration-press) ease-standard hover:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent active:bg-surface-pressed">
+        <div className="aspect-[4/3] w-full overflow-hidden bg-bg">
           {photo ? eager ? photo : <AfterLoad>{photo}</AfterLoad> : <GlassPlaceholder />}
         </div>
         <div className="min-w-0 space-y-2 p-3 break-words">
           <h2 className="text-lg leading-snug font-semibold">{card.name}</h2>
-          <p className="text-sm text-amber-300">{formatRating(card.aggregateRating)}</p>
-          {card.description && <p className="line-clamp-2 text-sm text-neutral-400">{card.description}</p>}
+          <p className="text-sm text-accent-2">
+            <RatingSummary rating={card.aggregateRating} />
+          </p>
+          {card.description && <p className="line-clamp-2 text-sm text-ink-muted">{card.description}</p>}
           {labels.length > 0 && (
             <ul aria-label="Tags" className="flex flex-wrap gap-1">
               {labels.map((label) => (
-                <li key={label} className={tagPill}>
+                <li key={label} className={badgeClasses()}>
                   {label}
                 </li>
               ))}
@@ -71,7 +89,7 @@ export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
           {card.matchedBottles.length > 0 && (
             <ul aria-label="Matched bottles" className="flex flex-wrap gap-1">
               {card.matchedBottles.map((bottle) => (
-                <li key={bottle.id} className={stockPill(bottle.inStock)}>
+                <li key={bottle.id} className={badgeClasses(stockTone(bottle.inStock))}>
                   {bottle.brandName} · {stockLabel(bottle.inStock)}
                   {bottle.isPinned && " · Pinned"}
                 </li>
@@ -79,8 +97,12 @@ export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
             </ul>
           )}
           {!card.isMakeable && (
-            <p className="rounded-lg border border-amber-700 px-2 py-1 text-sm text-amber-200">
-              <span className="font-semibold">Missing:</span> {missingNames(card.missingRequiredItems)}
+            <p>
+              <Badge tone="warn" className="rounded-lg!">
+                <span>
+                  <span className="font-semibold">Missing:</span> {missingNames(card.missingRequiredItems)}
+                </span>
+              </Badge>
             </p>
           )}
         </div>
