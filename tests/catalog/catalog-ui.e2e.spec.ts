@@ -1369,6 +1369,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(resumedCards(page)).toBeVisible();
     const box = page.getByLabel("Search ingredients");
     await search(page, box, "ingredients", label);
+    await expect(resumedCards(page)).toHaveCount(0);
     await page.getByRole("button", { name: `Delete ${label}` }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Delete ingredient" }).click();
     await expect(page.getByText("No ingredients found.")).toBeVisible();
