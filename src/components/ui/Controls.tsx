@@ -6,6 +6,7 @@ import type { ComponentProps } from "react";
 const join = (...classes: (string | undefined)[]) => classes.filter(Boolean).join(" ");
 
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+const disabledLook = "disabled:pointer-events-none disabled:opacity-50";
 
 export type SwitchProps = Omit<ComponentProps<"button">, "onChange" | "onClick" | "children"> & {
   checked: boolean;
@@ -79,6 +80,7 @@ export function segmentedItemClasses(selected: boolean): string {
     "inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg border px-3 py-1 text-center text-sm font-medium",
     "transition-colors duration-(--duration-press) ease-standard",
     focusRing,
+    disabledLook,
     selected ? "border-accent/65 bg-surface-raised text-ink" : "border-transparent text-ink-muted hover:text-ink",
   );
 }
@@ -88,6 +90,7 @@ export type SegmentedControlProps<T extends string> = {
   options: readonly { value: T; label: string }[];
   value: T;
   onChange: (value: T) => void;
+  disabled?: boolean;
   className?: string;
 };
 
@@ -96,6 +99,7 @@ export function SegmentedControl<T extends string>({
   options,
   value,
   onChange,
+  disabled,
   className,
 }: SegmentedControlProps<T>) {
   return (
@@ -105,6 +109,7 @@ export function SegmentedControl<T extends string>({
           key={option.value}
           type="button"
           aria-pressed={option.value === value}
+          disabled={disabled}
           className={segmentedItemClasses(option.value === value)}
           onClick={() => onChange(option.value)}
         >
@@ -134,7 +139,7 @@ export function SegmentedNav({ ariaLabel, options, replace = true, scroll = fals
     <nav aria-label={ariaLabel} className={join(segmentedTrack, className)}>
       {options.map((option) => (
         <Link
-          key={option.href}
+          key={option.label}
           href={option.href}
           prefetch={false}
           replace={replace}
@@ -157,6 +162,7 @@ export function chipClasses(selected: boolean): string {
     "text-center text-sm wrap-anywhere",
     "transition-[background-color,border-color,scale] duration-(--duration-press) ease-standard active:scale-[0.97]",
     focusRing,
+    disabledLook,
     selected ? "border-accent bg-accent/15 font-semibold text-ink" : "border-border-control text-ink hover:bg-surface-raised",
   );
 }

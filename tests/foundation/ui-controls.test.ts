@@ -130,6 +130,25 @@ describe("segmented controls", () => {
     expect(onChange).toHaveBeenCalledExactlyOnceWith("b");
   });
 
+  it("disables every button, and looks it, only when asked", () => {
+    const render = (disabled?: boolean) =>
+      renderToStaticMarkup(
+        createElement(SegmentedControl, { ariaLabel: "Lifetime", options, value: "a", onChange: () => {}, disabled }),
+      );
+    expect(count(render(true), 'disabled=""')).toBe(2);
+    expect(render()).not.toContain('disabled=""');
+    expect(segmentedItemClasses(false).split(" ")).toEqual(
+      expect.arrayContaining(["disabled:pointer-events-none", "disabled:opacity-50"]),
+    );
+  });
+
+  it("keys links by label, so a new query string keeps the focused link mounted", () => {
+    const nav = SegmentedNav({ ariaLabel: "Availability", options: links }) as ReactElement<{
+      children: ReactElement[];
+    }>;
+    expect(nav.props.children.map((link) => link.key)).toEqual(["Makeable", "All"]);
+  });
+
   it("is a labelled nav with one current link", () => {
     const html = renderToStaticMarkup(createElement(SegmentedNav, { ariaLabel: "Availability", options: links }));
     expect(html).toMatch(/^<nav aria-label="Availability"/);
@@ -164,6 +183,12 @@ describe("chips", () => {
         expect.arrayContaining(["min-h-[44px]", "min-w-[44px]", "rounded-full", "focus-visible:outline-accent"]),
       );
     }
+  });
+
+  it("looks disabled when disabled", () => {
+    const html = renderToStaticMarkup(createElement(Chip, { selected: false, disabled: true }, "Gin"));
+    expect(html).toContain('disabled=""');
+    expect(html).toContain("disabled:pointer-events-none disabled:opacity-50");
   });
 
   it("is a pressed or unpressed button", () => {
