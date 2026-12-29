@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -62,6 +62,7 @@ class FakeServer {
     if (key && this.replays.has(key)) return Response.json(this.replays.get(key), { status: 201 });
     const result = this.handle(method, url.pathname.replace("/api/v1/", "").split("/"), body);
     if (result === undefined) return this.error(404, "NOT_FOUND");
+    if (result instanceof Response) return result;
     if (key) this.replays.set(key, structuredClone(result));
     return Response.json(result, { status: method === "POST" ? 201 : 200 });
   }) as unknown as typeof fetch;
@@ -142,6 +143,10 @@ class FakeServer {
       return photo;
     }
     if (childId === "order") {
+      const ids: string[] = body.photoIds;
+      const permutation =
+        ids.length === photos.length && new Set(ids).size === ids.length && photos.every((p) => ids.includes(p.id));
+      if (!permutation) return this.error(422, "VALIDATION_ERROR", "not_a_permutation");
       body.photoIds.forEach((photoId: string, index: number) => {
         photos.find((photo) => photo.id === photoId)!.displayOrder = index;
       });
@@ -149,6 +154,7 @@ class FakeServer {
     }
     const photo = photos.find((entry) => entry.id === childId);
     if (!photo) return undefined;
+    if (body.isHero === false && photo.isHero) return this.error(422, "VALIDATION_ERROR", "hero_required");
     if (body.isHero) for (const entry of photos) entry.isHero = false;
     Object.assign(photo, body);
     return photo;
@@ -292,6 +298,18 @@ describe("sync", () => {
     await expect(stat(statePath())).rejects.toThrow();
     expect(out).toContain("Ingredients: 2 to create, 0 to update, 0 to skip");
     expect(out).toContain("  create: Gin / Example Dry");
+  });
+
+  it("reports the Hero and order changes that planned uploads cause in --dry-run", async () => {
+    const data = manifest();
+    data.cocktails[0]!.photos = [{ file: "a.jpg", altText: "A" }];
+    await run(data);
+    data.cocktails[0]!.photos = [{ file: "b.jpg" }, { file: "a.jpg", altText: "A" }];
+
+    expect(await run(data, ["--dry-run"])).toBe(0);
+    expect(server.writes()).toEqual([]);
+    expect(out).toContain("Photos: 1 to create, 1 to update, 0 to skip");
+    expect(out).toContain("  reorder gallery: Sample Gimlet");
   });
 
   it("sends only changed fields and leaves omitted or bottle-derived stock alone", async () => {
@@ -460,6 +478,51 @@ describe("failures", () => {
     expect(await run(data)).toBe(1);
     expect(server.calls).toEqual([]);
     expect(err).toEqual(["cocktails[0].photos[0].file: file does not exist"]);
+  });
+});
+
+describe("stopping early", () => {
+  const failOn = (path: string, status: number) => {
+    server.intercept = (call) => {
+      if (call.method !== "POST" || !call.path.endsWith(path)) return undefined;
+      if (status === 0) throw new TypeError("fetch failed");
+      return server.error(status, "UNAVAILABLE");
+    };
+  };
+
+  it.each([0, 429, 503, 504])("stops at the first item on an outage (%i)", async (status) => {
+    failOn("/ingredients", status);
+    expect(await run()).toBe(1);
+    // Only the first ingredient is tried, however often the client retries it.
+    expect(new Set(server.writes().map((call) => call.body.name))).toEqual(new Set(["Gin"]));
+    expect(err.join()).toContain("Import stopped");
+    expect(summaryLine("Ingredients")).toContain("0 failed");
+  });
+
+  it.each([401, 503])("reports what was created before stopping on %i", async (status) => {
+    failOn("/cocktails", status);
+    expect(await run()).toBe(1);
+    expect(summaryLine("Ingredients")).toContain("2 created");
+    expect(summaryLine("Bottles")).toContain("1 created");
+    expect(summaryLine("Cocktails")).toContain("0 created");
+  });
+
+  it("counts creations whose confirmation was cut off", async () => {
+    server.intercept = (call) =>
+      call.method === "GET" && call.path.endsWith("/ingredients") && server.ingredients.length > 0
+        ? server.error(503, "UNAVAILABLE")
+        : undefined;
+    expect(await run()).toBe(1);
+    expect(summaryLine("Ingredients")).toContain("2 created");
+    expect(server.writes()).toHaveLength(2);
+  });
+
+  it("writes nothing to the server when the state file cannot be written", async () => {
+    // A dangling link: the file reads as missing, but its directory cannot be made.
+    await symlink(path.join(dir, "gone", "deeper"), path.join(dir, "link"));
+    expect(await run(manifest(), ["--state-file", path.join(dir, "link", "state.json")])).toBe(1);
+    expect(err.join()).toContain("state file could not be written");
+    expect(server.writes()).toEqual([]);
   });
 });
 

@@ -85,7 +85,10 @@ function describeError(error: ImportApiError | ItemError): string {
   return `${error.message}${fields ? ` [${fields}]` : ""}${request}`;
 }
 
-/** Records the failure and returns null. A refused credential or anything unexpected still throws. */
+/** The client gave up on the server or the network, so every later request would fail the same way. */
+const isOutage = (error: unknown) => error instanceof ImportApiError && [0, 429, 503, 504].includes(error.status);
+
+/** Records the failure and returns null. A refused credential, an outage or anything unexpected still throws. */
 async function attempt<T>(
   summary: ImportSummary,
   category: Category,
@@ -96,7 +99,7 @@ async function attempt<T>(
     return await work();
   } catch (error) {
     const perItem = error instanceof ImportApiError || error instanceof ItemError;
-    if (!perItem || error instanceof ImportAuthError) throw error;
+    if (!perItem || isOutage(error) || error instanceof ImportAuthError) throw error;
     summary.counts[category].failed += 1;
     summary.failures.push(`${category} "${label}": ${describeError(error)}`);
     return null;
@@ -163,13 +166,16 @@ async function confirmCreated<S>(
   try {
     listing = await run.client.listAllIngredients();
   } catch (error) {
-    if (!(error instanceof ImportApiError) || error instanceof ImportAuthError) throw error;
+    if (!(error instanceof ImportApiError) || isOutage(error) || error instanceof ImportAuthError) throw error;
     run.summary.warnings.push(`new ${category.toLowerCase()} could not be verified: ${describeError(error)}`);
   }
   for (const { step, id, label } of created) {
-    const confirmed =
-      !listing || exists(listing, step, id) ? id : await attempt(run.summary, category, label, () => recreate(step));
-    if (confirmed !== null) run.summary.counts[category].created += 1;
+    let confirmed: string | null = id;
+    if (listing && !exists(listing, step, id)) {
+      run.summary.counts[category].created -= 1;
+      confirmed = await attempt(run.summary, category, label, () => recreate(step));
+      if (confirmed !== null) run.summary.counts[category].created += 1;
+    }
     keep(step, confirmed);
   }
 }
@@ -188,7 +194,10 @@ async function syncIngredients(run: Run): Promise<void> {
       if (done) summary.counts.Ingredients.updated += 1;
     } else {
       const done = await attempt(summary, "Ingredients", step.name, () => client.createIngredient(step.createBody!));
-      if (done) created.push({ step, id: done.id, label: step.name });
+      if (done) {
+        summary.counts.Ingredients.created += 1;
+        created.push({ step, id: done.id, label: step.name });
+      }
     }
   }
   await confirmCreated<Step>(
@@ -221,7 +230,10 @@ async function syncBottles(run: Run): Promise<void> {
       summary.warnings.push(`bottle "${step.label}" skipped: its ingredient was not created`);
     } else {
       const id = await attempt(summary, "Bottles", step.label, () => post(step));
-      if (id) created.push({ step, id, label: step.label });
+      if (id) {
+        summary.counts.Bottles.created += 1;
+        created.push({ step, id, label: step.label });
+      }
     }
   }
   await confirmCreated<Step>(
@@ -247,7 +259,7 @@ async function cocktailExists(run: Run, id: string, key: string): Promise<boolea
     const detail = await run.client.getCocktailDetail(id);
     return normalizeCatalogKey(detail.name) === key;
   } catch (error) {
-    if (!(error instanceof ImportApiError) || error instanceof ImportAuthError) throw error;
+    if (!(error instanceof ImportApiError) || isOutage(error) || error instanceof ImportAuthError) throw error;
     if (error.status === 404) return false;
     run.summary.warnings.push(`a new cocktail could not be verified: ${describeError(error)}`);
     return true;
@@ -279,13 +291,14 @@ async function syncCocktails(run: Run): Promise<void> {
     }
     const id = await attempt(summary, "Cocktails", step.name, async () => {
       const first = await client.createCocktail(body);
-      if (await cocktailExists(run, first.id, step.key)) return first.id;
-      return (await client.createCocktail(body, freshKey("cocktail"))).id;
-    });
-    if (id) {
-      cocktailIds.set(step.key, id);
       summary.counts.Cocktails.created += 1;
-    }
+      if (await cocktailExists(run, first.id, step.key)) return first.id;
+      summary.counts.Cocktails.created -= 1;
+      const second = await client.createCocktail(body, freshKey("cocktail"));
+      summary.counts.Cocktails.created += 1;
+      return second.id;
+    });
+    if (id) cocktailIds.set(step.key, id);
   }
 }
 
@@ -323,6 +336,8 @@ async function uploadPhoto(
       // The planner ignores ids the gallery does not hold, so recording an unverified one is safe.
       await remember(run, gallery, photo, id);
       photo.photoId = id;
+      // The run stops here, so the upload is counted now.
+      if (isOutage(error) || error instanceof ImportAuthError) run.summary.counts.Photos.created += 1;
       throw error;
     }
     if (detail.photos.some((stored) => stored.id === id)) {
@@ -468,6 +483,10 @@ export async function runImport(options: ImportRunOptions, deps: ImportRunDeps =
       bottleIds: new Map(),
       cocktailIds: new Map(),
     };
+    // An unwritable state path must fail before a photo reaches the server.
+    if (plan.galleries.some((gallery) => gallery.photos.some((p) => p.action === "upload" || p.matchedBy === "altText"))) {
+      await saveImportState(options.statePath, state);
+    }
     syncing = true;
     await syncIngredients(run);
     await syncBottles(run);

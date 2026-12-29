@@ -370,6 +370,20 @@ export function buildImportPlan(input: PlanInput): ImportPlan {
   return plan;
 }
 
+/** The changes a live run would make after its uploads, each of which the server appends. */
+function reconcileAfterUploads(gallery: GalleryStep): GalleryChanges {
+  const remote = [...gallery.remote];
+  let displayOrder = Math.max(-1, ...remote.map((photo) => photo.displayOrder));
+  const photos = gallery.photos.map((photo, index) => {
+    if (photo.action !== "upload") return photo;
+    const id = `planned-${index}`;
+    displayOrder += 1;
+    remote.push({ id, displayOrder, altText: photo.altText, isHero: remote.length === 0 } as ApiCocktailPhoto);
+    return { ...photo, photoId: id };
+  });
+  return reconcileGallery(photos, remote);
+}
+
 /** The dry-run report: every change, then the totals. */
 export function formatPlanReport(plan: ImportPlan): string[] {
   const lines = ["Dry run: nothing was changed."];
@@ -385,7 +399,7 @@ export function formatPlanReport(plan: ImportPlan): string[] {
 
   const reordered: string[] = [];
   const photos = plan.galleries.flatMap((gallery) => {
-    const changes = plan.createOnly ? null : reconcileGallery(gallery.photos, gallery.remote);
+    const changes = plan.createOnly ? null : reconcileAfterUploads(gallery);
     if (changes?.order) reordered.push(gallery.name);
     const changed = new Set([...(changes?.altText.map((p) => p.photoId) ?? []), changes?.heroId, ...(changes?.moved ?? [])]);
     return gallery.photos.map((photo) => ({
