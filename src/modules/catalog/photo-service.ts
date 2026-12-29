@@ -317,7 +317,9 @@ export async function uploadCocktailPhoto(
   }
 
   const photoId = uuidv7();
-  const { variants } = await deps.processAndUploadCocktailPhoto(cocktailId, photoId, Readable.from([file]));
+  const { variants } = await deps.processAndUploadCocktailPhoto(cocktailId, photoId, Readable.from([file]), {
+    requestId: input.requestId,
+  });
 
   let outcome: Awaited<ReturnType<typeof withIdempotencyKey>>;
   // Until the insert has run, a failed transaction cannot have committed the row.

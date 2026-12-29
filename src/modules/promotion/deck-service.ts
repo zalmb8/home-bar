@@ -15,7 +15,7 @@ import { AppError, conflict, serviceUnavailable, validationError, type Validatio
 import { formatUtcIso } from "@/lib/http/headers";
 import { accessRoute, isTransientDbError } from "@/modules/access/access-service";
 import { mintRollingQrTokensForDeck } from "@/modules/access/projections";
-import { logDbWarning } from "@/modules/access/rate-limit";
+import { failClosed as failClosedWithCause, logDbWarning } from "@/modules/access/rate-limit";
 import type { AuthContext } from "@/modules/access/types";
 import {
   listMakeableCocktailsWithHeroAndKeyIngredients,
@@ -107,7 +107,7 @@ const rotationOf = (row: RotationSettings): RotationSettings => ({
 });
 
 /** One snapshot, so `updatedAt` always belongs to the overrides returned with it. */
-async function loadCuration(database: DbClient) {
+async function loadCuration(database: DbClient, requestId: string) {
   const read = () =>
     guardedTransaction(
       async (tx) => {
@@ -130,7 +130,7 @@ async function loadCuration(database: DbClient) {
     await ensurePromotionModeSettings(database);
     ({ settings, overrides } = await read());
   }
-  if (!settings) throw serviceUnavailable();
+  if (!settings) throw failClosedWithCause("PROMOTION_SETTINGS_MISSING", requestId);
 
   const pinned = new Map<string, number>();
   const excluded: string[] = [];
@@ -167,8 +167,8 @@ function ineligiblePins(
 type EligibleCocktail = PromotionCandidateCocktail & { heroPhoto: PromotionCandidateHeroPhoto };
 
 /** Everything the deck and the preview share. Callers must have authorized the request (STR-019 SEC-N2). */
-async function assemble(deps: PromotionDeps) {
-  const curation = await loadCuration(deps.db);
+async function assemble(deps: PromotionDeps, requestId: string) {
+  const curation = await loadCuration(deps.db, requestId);
   const { pinned } = curation;
   const excluded = new Set(curation.excluded);
   const candidates = await deps.listMakeableCocktailsWithHeroAndKeyIngredients(
@@ -220,7 +220,7 @@ const withoutThumb = ({ photoId, displayUrl, width, height }: PromotionCandidate
 });
 
 async function buildDeck(auth: AuthContext, deps: PromotionDeps) {
-  const assembled = await assemble(deps);
+  const assembled = await assemble(deps, auth.requestId);
   const minted = await deps.mintRollingQrTokensForDeck(
     deps.db,
     auth,
@@ -281,7 +281,7 @@ export async function handleDeckRequest(request: Request, overrides: Partial<Pro
 /** Zero-token by construction: nothing here reaches the minting dependency. */
 export async function getDeckPreview(requestId: string, overrides: Partial<PromotionDeps> = {}) {
   const deps = resolveDeps(overrides);
-  const assembled = await failClosed(requestId, () => assemble(deps));
+  const assembled = await failClosed(requestId, () => assemble(deps, requestId));
   return {
     generatedAt: formatUtcIso(new Date(deps.clock() * 1000)),
     qrTokenExpiresAt: null,
@@ -300,7 +300,7 @@ export async function getPromotionSettings(
 ): Promise<PromotionSettings> {
   const deps = resolveDeps(overrides);
   return failClosed(requestId, async () => {
-    const curation = await loadCuration(deps.db);
+    const curation = await loadCuration(deps.db, requestId);
     const pinnedCocktailIds = [...curation.pinned.keys()];
     const candidates =
       pinnedCocktailIds.length === 0

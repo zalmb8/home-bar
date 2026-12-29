@@ -17,6 +17,7 @@ import { mintRollingQrToken, mintRollingQrTokensForDeck } from "@/modules/access
 import { flushThrottledWritesForTest } from "@/modules/access/rate-limit";
 import { deleteCocktail, setCatalogWriteAdaptersForTest } from "@/modules/catalog/write-service";
 import { handleDeckRequest, matchesIfNoneMatch } from "@/modules/promotion/deck-service";
+import { ensurePromotionModeSettings } from "@/modules/promotion/projections";
 import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 vi.mock("@/modules/access/projections", async (importOriginal) => {
@@ -26,6 +27,11 @@ vi.mock("@/modules/access/projections", async (importOriginal) => {
     mintRollingQrToken: vi.fn(actual.mintRollingQrToken),
     mintRollingQrTokensForDeck: vi.fn(actual.mintRollingQrTokensForDeck),
   };
+});
+
+vi.mock("@/modules/promotion/projections", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/promotion/projections")>();
+  return { ...actual, ensurePromotionModeSettings: vi.fn(actual.ensurePromotionModeSettings) };
 });
 
 const ORIGIN = "http://127.0.0.1:3000";
@@ -522,6 +528,33 @@ describe("T7: zero-token preview", () => {
     expect(tv.headers.get("set-cookie")).toBeNull();
     const guest = await preview({ cookie: await guestPass() });
     expect([guest.status, guest.body.error.code]).toEqual([403, "FORBIDDEN_COHOST_REQUIRED"]);
+  });
+});
+
+describe("missing settings singleton (#234)", () => {
+  it.each(["deck", "preview", "settings"] as const)("%s names the cause of its 503 in the log", async (name) => {
+    const { route, headers } = {
+      deck: { route: deckRoute, headers: { cookie: (await display()).cookie } },
+      preview: { route: previewRoute, headers: host },
+      settings: { route: settingsRoute, headers: host },
+    }[name];
+    await getDb().delete(schema.promotionModeSettings);
+    // The row stays missing however hard the read tries to create it.
+    vi.mocked(ensurePromotionModeSettings).mockResolvedValueOnce(undefined as never);
+    // The spy `beforeAll` installed, which must stay in place for the tests after this one.
+    const warn = vi.mocked(console.warn);
+    warn.mockClear();
+
+    const response = await send(route, headers);
+    expect(response.status).toBe(503);
+    expect(response.body.error.code).toBe("SERVICE_UNAVAILABLE");
+    expect(warn.mock.calls.map(([line]) => JSON.parse(line as string))).toContainEqual({
+      level: "warn",
+      event: "request_failed_closed",
+      requestId: response.headers.get("x-request-id"),
+      error: "FailClosed",
+      code: "PROMOTION_SETTINGS_MISSING",
+    });
   });
 });
 

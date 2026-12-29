@@ -589,6 +589,14 @@ describe("upload input, idempotency and backpressure", () => {
     expect([getInFlightUploadCount(), getInFlightUploadActorCount()]).toEqual([0, 0]);
   });
 
+  it("passes the request ID to the pipeline, which logs it when storage fails", async () => {
+    const id = await addCocktail();
+    const process = vi.fn(processAndUploadCocktailPhoto);
+    const res = await upload(id, {}, { deps: { processAndUploadCocktailPhoto: process } });
+    expect(res.status).toBe(201);
+    expect(process.mock.calls[0]![3]).toEqual({ requestId: res.headers.get("x-request-id") });
+  });
+
   it("frees an actor's slots after success and failure", async () => {
     const id = await addCocktail();
     const failing: Partial<PhotoServiceDeps> = {

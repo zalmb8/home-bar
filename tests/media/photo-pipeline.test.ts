@@ -642,6 +642,54 @@ describe("upload failure and rollback (T8)", () => {
     expect(outcome).toMatchObject({ status: 503, details: { reason: "media_upload_timeout" } });
   });
 
+  const SECRET_MESSAGE = `PUT https://bucket.r2.example.invalid/${KEYS.detail} secret=hunter2`;
+  const warnings = () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    return () => warn.mock.calls.map(([line]) => JSON.parse(line as string));
+  };
+
+  it.each([
+    ["a validated code", "ECONNRESET", "ECONNRESET"],
+    ["an unsafe code", SECRET_MESSAGE, null],
+  ])("logs the cause of a failed upload with %s, and nothing from the provider", async (_name, code, logged) => {
+    const logs = warnings();
+    const store = new MemoryStore();
+    store.put = async () => {
+      throw Object.assign(new Error(SECRET_MESSAGE), { name: "StorageError", code });
+    };
+    await expect(
+      processAndUploadCocktailPhoto(COCKTAIL, PHOTO, stream(await smallJpeg()), {
+        blobStore: store,
+        requestId: "req_upload",
+      }),
+    ).rejects.toMatchObject({ details: { reason: "media_upload_failed" } });
+    expect(logs()).toEqual([
+      { level: "warn", event: "media_upload_failed", requestId: "req_upload", error: "StorageError", code: logged },
+    ]);
+  });
+
+  it("logs a fixed descriptor for an upload timeout", async () => {
+    const logs = warnings();
+    const store = new MemoryStore();
+    store.put = () => new Promise<void>(() => {});
+    await expect(
+      processAndUploadCocktailPhoto(COCKTAIL, PHOTO, stream(await smallJpeg()), {
+        blobStore: store,
+        uploadTimeoutMs: 20,
+        requestId: "req_slow",
+      }),
+    ).rejects.toMatchObject({ details: { reason: "media_upload_timeout" } });
+    expect(logs()).toEqual([
+      {
+        level: "warn",
+        event: "media_upload_timeout",
+        requestId: "req_slow",
+        error: "UploadTimeout",
+        code: "MEDIA_UPLOAD_TIMEOUT",
+      },
+    ]);
+  });
+
   it("deletes every key best-effort and never throws", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const store = new MemoryStore();
