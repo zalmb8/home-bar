@@ -77,6 +77,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
   async function rotate() {
     setRotating(true);
     setRotateError(null);
+    setRotated(false);
     const result = await call<HouseCode>("/api/v1/access/house-code", "POST", {
       houseCode: custom === "" ? null : custom,
       confirmEpochRotation: true,
@@ -85,7 +86,6 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
       // The shown code and link may be dead: drop them and read the current code back.
       setCode(null);
       setInvite(null);
-      setRotated(false);
       const current = await fetchCode();
       setCode(current);
       setRotateError(

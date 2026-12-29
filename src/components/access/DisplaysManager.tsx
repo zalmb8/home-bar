@@ -252,7 +252,7 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
         <ol className="list-decimal pl-5 text-sm">
           <li>Revoke all displays with the button above.</li>
           <li>
-            <Link prefetch={false} href="/admin/access" className="inline-flex min-h-[44px] items-center underline">
+            <Link prefetch={false} href="/admin/access#rotate-code" className="inline-flex min-h-[44px] items-center underline">
               Rotate the House Code
             </Link>
           </li>
