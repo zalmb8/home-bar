@@ -53,6 +53,7 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmingAll, setConfirmingAll] = useState(false);
+  const [revoking, setRevoking] = useState<Display | null>(null);
   const [paired, setPaired] = useState(canUnpair);
 
   async function approve(event: FormEvent) {
@@ -87,6 +88,7 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
     const result = await call(path, method, body);
     setBusy(false);
     setConfirmingAll(false);
+    setRevoking(null);
     if (!result.ok) {
       setActionError(describeFailure(result));
       list.reload();
@@ -196,7 +198,7 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
                       type="button"
                       className={buttonDanger}
                       disabled={busy}
-                      onClick={() => mutate(`/api/v1/promotion/displays/${display.id}`, "DELETE", "Display revoked.")}
+                      onClick={() => setRevoking(display)}
                     >
                       Revoke
                     </button>
@@ -206,6 +208,17 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
           />
         )}
         {list.page && <Pager page={list.page} move={list.move} />}
+        {revoking && (
+          <ConfirmModal
+            title={`Disconnect ${revoking.label ?? "Unnamed Display"}?`}
+            confirmLabel="Revoke display"
+            busy={busy}
+            onConfirm={() => mutate(`/api/v1/promotion/displays/${revoking.id}`, "DELETE", "Display revoked.")}
+            onCancel={() => setRevoking(null)}
+          >
+            <p>This screen stops immediately and must be paired again.</p>
+          </ConfirmModal>
+        )}
       </section>
 
       <section className={cardClass} aria-labelledby="bulk">
@@ -239,7 +252,7 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
         <ol className="list-decimal pl-5 text-sm">
           <li>Revoke all displays with the button above.</li>
           <li>
-            <Link prefetch={false} href="/admin/access" className="inline-flex min-h-[44px] items-center underline">
+            <Link prefetch={false} href="/admin/access#rotate-code" className="inline-flex min-h-[44px] items-center underline">
               Rotate the House Code
             </Link>
           </li>

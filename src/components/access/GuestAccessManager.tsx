@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 import { HOUSE_CODE_LENGTH } from "@/modules/access/house-code";
 import { describeFailure, mayHaveApplied } from "./api";
 import {
+  buttonDanger,
   buttonPrimary,
   buttonSecondary,
   cardClass,
@@ -76,6 +77,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
   async function rotate() {
     setRotating(true);
     setRotateError(null);
+    setRotated(false);
     const result = await call<HouseCode>("/api/v1/access/house-code", "POST", {
       houseCode: custom === "" ? null : custom,
       confirmEpochRotation: true,
@@ -84,7 +86,6 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
       // The shown code and link may be dead: drop them and read the current code back.
       setCode(null);
       setInvite(null);
-      setRotated(false);
       const current = await fetchCode();
       setCode(current);
       setRotateError(
@@ -129,7 +130,6 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
         <p className="text-sm text-neutral-400">
           Access epoch {meta.accessEpoch} · rotated <LocalTime iso={meta.rotatedAt} />
         </p>
-        {rotated && <p role="status">House Code rotated. Share the new code with your guests.</p>}
         <div className="flex flex-wrap items-start gap-2">
           <button
             type="button"
@@ -143,52 +143,6 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
           <CopyButton key={`${meta.accessEpoch}-${code === null}-${rotateError}`} label="Copy" value={code ?? fetchCode} />
         </div>
         {codeError && <p className={errorClass}>{codeError}</p>}
-      </section>
-
-      <section className={cardClass} aria-labelledby="rotate-code">
-        <h2 id="rotate-code" className="text-lg font-semibold">
-          Rotate House Code
-        </h2>
-        <label className="block text-sm">
-          Custom House Code (optional)
-          <input
-            value={custom}
-            onChange={(event) => setCustom(event.target.value)}
-            disabled={!hydrated}
-            autoCapitalize="characters"
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={customInvalid}
-            className={inputClass}
-          />
-        </label>
-        <p className={customInvalid ? errorClass : "text-sm text-neutral-400"}>{CODE_HINT}</p>
-        <p className="text-sm text-neutral-400">
-          Avoid codes that are easy to guess, such as a cocktail name and a year.
-        </p>
-        <button
-          type="button"
-          className={buttonPrimary}
-          disabled={!hydrated || customInvalid}
-          onClick={() => setConfirming(true)}
-        >
-          Rotate House Code
-        </button>
-        {rotateError && <p className={errorClass}>{rotateError}</p>}
-        {confirming && (
-          <ConfirmModal
-            title="Rotate the House Code?"
-            confirmLabel="Confirm rotation"
-            busy={rotating}
-            onConfirm={rotate}
-            onCancel={() => setConfirming(false)}
-          >
-            <p>
-              Immediately invalidates all active Guest Passes, Invite Links, and Rolling QR Tokens. Household Co-Hosts,
-              Paired Displays, and API Tokens remain active.
-            </p>
-          </ConfirmModal>
-        )}
       </section>
 
       <section className={cardClass} aria-labelledby="invite-link">
@@ -245,6 +199,53 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
         <p className="text-sm text-neutral-400">
           Individual Invite Links cannot be revoked. Rotating the House Code revokes all of them.
         </p>
+      </section>
+
+      <section className={cardClass} aria-labelledby="rotate-code">
+        <h2 id="rotate-code" className="text-lg font-semibold">
+          Rotate House Code
+        </h2>
+        <label className="block text-sm">
+          Custom House Code (optional)
+          <input
+            value={custom}
+            onChange={(event) => setCustom(event.target.value)}
+            disabled={!hydrated}
+            autoCapitalize="characters"
+            autoComplete="off"
+            spellCheck={false}
+            aria-invalid={customInvalid}
+            className={inputClass}
+          />
+        </label>
+        <p className={customInvalid ? errorClass : "text-sm text-neutral-400"}>{CODE_HINT}</p>
+        <p className="text-sm text-neutral-400">
+          Avoid codes that are easy to guess, such as a cocktail name and a year.
+        </p>
+        <button
+          type="button"
+          className={buttonDanger}
+          disabled={!hydrated || customInvalid}
+          onClick={() => setConfirming(true)}
+        >
+          Rotate House Code
+        </button>
+        {rotated && <p role="status">House Code rotated. Share the new code with your guests.</p>}
+        {rotateError && <p className={errorClass}>{rotateError}</p>}
+        {confirming && (
+          <ConfirmModal
+            title="Rotate the House Code?"
+            confirmLabel="Confirm rotation"
+            busy={rotating}
+            onConfirm={rotate}
+            onCancel={() => setConfirming(false)}
+          >
+            <p>
+              Immediately invalidates all active Guest Passes, Invite Links, and Rolling QR Tokens. Household Co-Hosts,
+              Paired Displays, and API Tokens remain active.
+            </p>
+          </ConfirmModal>
+        )}
       </section>
     </>
   );

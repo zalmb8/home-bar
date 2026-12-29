@@ -2,7 +2,14 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { buttonDanger, buttonSecondary, cardClass, errorClass, inputClass } from "@/components/access/ui";
+import {
+  buttonDanger,
+  buttonSecondary,
+  cardClass,
+  ConfirmModal,
+  errorClass,
+  inputClass,
+} from "@/components/access/ui";
 import type { CocktailDetail } from "@/modules/catalog/read-service";
 
 import { describe, type Failure } from "./api";
@@ -54,6 +61,7 @@ export function CocktailGalleryManager({
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [cancelled, setCancelled] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const inFlight = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
@@ -80,6 +88,9 @@ export function CocktailGalleryManager({
   }
   const base = `/api/v1/cocktails/${cocktailId}/photos`;
   const full = photos.length >= MAX_PHOTOS;
+  // Looked up on every render, so a photo that leaves the list takes its dialog with it.
+  const deletingIndex = photos.findIndex((photo) => photo.id === deletingId);
+  const deleting = photos[deletingIndex];
 
   /** Shows what the server holds now: another tab, or a cancelled upload, may have changed it. */
   async function reconcile() {
@@ -300,12 +311,33 @@ export function CocktailGalleryManager({
                 Move Later
               </button>
             </div>
-            <button type="button" className={`${buttonDanger} w-full`} disabled={busy} onClick={() => remove(photo.id)}>
+            <button type="button" className={`${buttonDanger} w-full`} disabled={busy} onClick={() => setDeletingId(photo.id)}>
               Delete photo
             </button>
           </li>
         ))}
       </ul>
+      {deleting && (
+        <ConfirmModal
+          title={deleting.altText ? `Delete "${deleting.altText}"?` : `Delete Photo ${deletingIndex + 1}?`}
+          confirmLabel="Delete permanently"
+          busy={busy}
+          onConfirm={async () => {
+            await remove(deleting.id);
+            setDeletingId(null);
+          }}
+          onCancel={() => setDeletingId(null)}
+        >
+          <p>This permanently deletes the photo.</p>
+          {deleting.isHero && (
+            <p>
+              {photos.length > 1
+                ? "It is the Hero Photo, so another photo takes its place."
+                : "It is the Hero Photo, and the cocktail is left without one."}
+            </p>
+          )}
+        </ConfirmModal>
+      )}
     </section>
   );
 }

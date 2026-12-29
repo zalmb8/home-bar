@@ -815,8 +815,37 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await gallery.nth(1).getByRole("button", { name: "Move Earlier" }).click();
     await expect(gallery.nth(0).getByRole("img", { name: "Second shot" })).toBeVisible();
     await assertLayout(page);
+    const photoDeletes: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "DELETE" && request.url().includes("/photos/")) photoDeletes.push(request.url());
+    });
+    const confirmation = page.getByRole("dialog");
+    // Without alt text the title counts the photo, and only the Hero Photo's body mentions it.
+    await gallery.nth(1).getByRole("button", { name: "Delete photo" }).click();
+    await expect(confirmation.getByRole("heading", { name: "Delete Photo 2?" })).toBeVisible();
+    await expect(confirmation).not.toContainText("Hero Photo");
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
     await gallery.nth(0).getByRole("button", { name: "Delete photo" }).click();
+    await expect(confirmation.getByRole("heading", { name: 'Delete "Second shot"?' })).toBeVisible();
+    await expect(confirmation).toContainText("another photo takes its place");
+    await assertLayout(page);
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirmation).toHaveCount(0);
+    await expect(gallery).toHaveCount(3);
+    expect(photoDeletes).toEqual([]);
+
+    // The longest alt text, with no break point.
+    await gallery.nth(0).getByLabel("Alt text for photo 1").fill("W".repeat(200));
+    await gallery.nth(0).getByRole("button", { name: "Save" }).click();
+    await expect(gallery.nth(0).getByRole("img", { name: "W".repeat(200) })).toBeVisible();
+    await gallery.nth(0).getByRole("button", { name: "Delete photo" }).click();
+    await assertLayout(page);
+    const title = confirmation.getByRole("heading");
+    expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await confirmation.getByRole("button", { name: "Delete permanently" }).click();
+    await expect(confirmation).toHaveCount(0);
     await expect(gallery).toHaveCount(2);
+    expect(photoDeletes).toHaveLength(1);
     await expect(page.getByText("Hero Photo")).toHaveCount(1);
     const [hero] = await query<{ id: string }>(
       "SELECT p.id FROM cocktail_photos p JOIN cocktails c ON c.id = p.cocktail_id WHERE c.name = $1 AND p.is_hero",
