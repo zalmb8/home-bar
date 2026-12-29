@@ -1574,13 +1574,14 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await page.getByRole("button", { name: `Edit ${name("Gin")}` }).click();
     const form = page.getByRole("form", { name: /^Edit ingredient/ });
     await form.getByLabel("Name").fill(name("Gin Sent"));
-    const release = await holdLost(page, "**/api/v1/ingredients/*", "PATCH");
+    const held = await holdLost(page, "**/api/v1/ingredients/*", "PATCH");
     await form.getByRole("button", { name: "Save", exact: true }).click();
     await form.getByLabel("Name").fill(name("Gin"));
     const box = page.getByLabel("Search ingredients");
     await search(page, box, "ingredients", name("Rum"));
     await expect(form).toHaveCount(0);
-    await release();
+    await held.committed;
+    await held.release();
     expect(await draftKeys(page)).toHaveLength(1);
     await box.fill("");
     await expect(form.getByLabel("Name")).toHaveValue(name("Gin"));
@@ -1892,21 +1893,25 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
 
   /** Lets the server commit a save, then drops the connection so that no response arrives. */
   async function holdLost(page: Page, url: string, method: string) {
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
+    let drop!: () => void;
+    let saved!: () => void;
+    const dropped = new Promise<void>((resolve) => (drop = resolve));
+    const committed = new Promise<void>((resolve) => (saved = resolve));
     await page.route(url, async (route) => {
       if (route.request().method() !== method) return route.fallback();
       await route.fetch();
-      await released;
+      saved();
+      await dropped;
       await route.abort("connectionreset");
     });
-    return async () => {
+    const release = async () => {
       const failed = page.waitForEvent("requestfailed", (request) => request.method() === method);
-      release();
+      drop();
       await failed;
       // Nothing on screen marks the end of the handler.
       await page.waitForTimeout(500);
     };
+    return { committed, release };
   }
 
   /** Opens the seeded `Old` Cocktail's editor, with its save set to fail once released. */
@@ -2043,11 +2048,13 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await page.goto("/admin/cocktails");
     await card(page, "Old").getByRole("button", { name: "Edit" }).click();
     await page.getByLabel("Name").fill(name("Sent"));
-    const release = await holdLost(page, `**/api/v1/cocktails/${id}`, "PUT");
+    const held = await holdLost(page, `**/api/v1/cocktails/${id}`, "PUT");
     await save(page);
     await page.getByLabel("Name").fill(name("Old"));
+    // The list read on leaving has to see the new name.
+    await held.committed;
     await backToList(page);
-    await release();
+    await held.release();
     expect(await storedName(page, key)).toBe(name("Old"));
     // The server had committed, so the revert is an unsaved change to the new record.
     await card(page, "Sent").getByRole("button", { name: "Edit" }).click();

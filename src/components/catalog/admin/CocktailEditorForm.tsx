@@ -342,8 +342,8 @@ export function CocktailEditorForm({
       : await call<CocktailDetail>("/api/v1/cocktails", "POST", body);
     setBusy(false);
     if (!result.ok) {
-      // With no response (status 0) the server may have saved, so the revert still has something to undo.
-      if (!mounted.current && result.status !== 0) draft.dropReverted(latest.current);
+      // With no readable response (status 0 or 2xx) the server may have saved, so only a rejection drops the revert.
+      if (!mounted.current && result.status >= 400) draft.dropReverted(latest.current);
       setIssues(result.details.fields ?? []);
       return setError(isSignedOut(result) ? "Not saved. Your draft is kept." : describe(result));
     }
