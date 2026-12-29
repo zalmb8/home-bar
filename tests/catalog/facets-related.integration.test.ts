@@ -282,12 +282,13 @@ describe("getRelatedMakeableCocktails", () => {
   });
 
   it("breaks score ties by average rating then review count", async () => {
-    await review("Tagged", 0, 4);
-    await review("Flavors", 0, 5);
+    await review("Tagged", 0, 5);
+    await review("Lime Fizz", 0, 4);
     await review("Base Only", 0, 5);
-    await review("Base Only", 1, 5);
+    await review("Flavors", 0, 5);
+    await review("Flavors", 1, 5);
     try {
-      expect(await related("Source", { limit: 20 })).toEqual(["Twin", "Base Only", "Flavors", "Tagged", "Lime Fizz"]);
+      expect(await related("Source", { limit: 20 })).toEqual(["Twin", "Flavors", "Base Only", "Tagged", "Lime Fizz"]);
     } finally {
       await getDb().delete(schema.reviews);
     }
