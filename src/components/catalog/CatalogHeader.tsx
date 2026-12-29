@@ -3,13 +3,14 @@ import Link from "next/link";
 import { signInHref } from "@/components/access/format";
 import type { AuthContext } from "@/modules/access/types";
 
+import { GuestSignOut, ReviewDraftOwnerSweep } from "./CatalogSession";
 import { textLink } from "./styles";
 
 /** Brand plus the one action or name that fits the caller. `returnTo` is the current path. */
 export function CatalogHeader({ auth, returnTo }: { auth: AuthContext; returnTo: string }) {
   return (
     <header className="border-b border-neutral-800 px-4 py-1">
-      <div className="mx-auto flex min-h-[44px] max-w-5xl items-center justify-between gap-2">
+      <div className="mx-auto flex min-h-[44px] max-w-5xl flex-wrap items-center justify-between gap-x-2">
         <Link href="/" prefetch={false} className="inline-flex min-h-[44px] shrink-0 items-center text-lg font-semibold">
           Home Bar
         </Link>
@@ -23,9 +24,11 @@ export function CatalogHeader({ auth, returnTo }: { auth: AuthContext; returnTo:
             Sign in with Google
           </a>
         ) : (
-          <span className="min-w-0 truncate text-sm text-neutral-300">{auth.displayName}</span>
+          <GuestSignOut displayName={auth.displayName} returnTo={returnTo} />
         )}
       </div>
+      {/* Not for a Guest Pass: a draft must survive until its author signs in again (#238). */}
+      {auth.userProfileId !== null && <ReviewDraftOwnerSweep userId={auth.userProfileId} />}
     </header>
   );
 }

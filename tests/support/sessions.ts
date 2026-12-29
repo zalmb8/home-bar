@@ -73,7 +73,8 @@ export async function seedProfile(displayName: string, email: string, avatarHash
   return id;
 }
 
-async function signIn(context: BrowserContext, userProfileId: string) {
+/** A new browser session for an existing profile. */
+export async function signIn(context: BrowserContext, userProfileId: string) {
   const raw = generateOpaqueToken();
   const id = uuidv7();
   await query(

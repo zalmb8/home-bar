@@ -88,12 +88,15 @@ function RatingPicker({
 
 export function ReviewForm({
   cocktailId,
+  viewerUserId,
   viewerReview,
   onSaved,
   onDeleted,
   onSignedOut,
 }: {
   cocktailId: string;
+  /** Drafts are read and written only as this account. */
+  viewerUserId: string;
   viewerReview: ViewerReview | null;
   onSaved: (review: ViewerReview, aggregate: AggregateRating) => void;
   /** `aggregate` is null when the Review was already gone. */
@@ -121,7 +124,7 @@ export function ReviewForm({
   // Read after mount, never during render: the server has no storage, so hydration would not match.
   // Only edits write a draft, so nothing here can put one back after sign-out has swept it.
   useEffect(() => {
-    const draft = readReviewDraft(draftKey);
+    const draft = readReviewDraft(draftKey, viewerUserId);
     if (!draft) return;
     if (draft.rating === saved.rating && normalizeText(draft.comment) === saved.comment) return clearDraft(draftKey);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- stored drafts can only be read after hydration
@@ -139,7 +142,7 @@ export function ReviewForm({
 
   function keep(next: ReviewDraft) {
     // Back to the saved Review: there is no draft left to announce.
-    if (!keepReviewDraft(draftKey, next, saved, viewerReview?.updatedAt)) setRestored(null);
+    if (!keepReviewDraft(draftKey, next, saved, viewerUserId, viewerReview?.updatedAt)) setRestored(null);
   }
 
   function discard() {

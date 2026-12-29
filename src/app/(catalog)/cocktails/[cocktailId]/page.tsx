@@ -150,6 +150,7 @@ export default async function CocktailDetailPage({
           key={cocktail.id}
           initialReviewsPage={reviewsPage}
           viewerMode={auth.principalType === "GUEST_PASS" ? "guest_pass" : "authenticated"}
+          viewerUserId={auth.userProfileId}
         />
       </main>
     </>
