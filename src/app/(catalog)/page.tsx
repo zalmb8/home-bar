@@ -51,7 +51,7 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
     tag: facet(raw, "tag"),
   };
 
-  // The list and the counts share one set of filters, so they cannot disagree.
+  // The list and the counts use the same filters; each reads its own snapshot.
   const filters = {
     makeableOnly,
     q: q || null,

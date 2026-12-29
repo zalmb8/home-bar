@@ -13,6 +13,8 @@ const SORTS: readonly { value: CocktailSort; label: string }[] = [
   { value: "-createdAt", label: "Newest" },
 ];
 
+const COUNTS_TIMEOUT_MS = 15_000;
+
 /** URL key, group title and the matching list of counts. */
 export const FACETS = [
   ["baseSpirit", "Base spirit", "baseSpirits"],
@@ -89,21 +91,31 @@ export function CatalogFilterSheet({
     // Aborting also guards the order: a superseded request can no longer set anything.
     const controller = new AbortController();
     const { signal } = controller;
+    // A request that never answers counts as failed.
+    const timer = setTimeout(() => {
+      setFetched({ query, facets: null });
+      controller.abort();
+    }, COUNTS_TIMEOUT_MS);
     void (async () => {
       try {
         const response = await fetch(`/api/v1/cocktails/facets?${query}`, { signal });
         const body = await response.json().catch(() => null);
         if (signal.aborted) return;
+        clearTimeout(timer);
         if (response.status === 401 || (response.status === 403 && body?.error?.code === "FORBIDDEN_SCOPE")) {
           router.replace("/gate");
           return;
         }
         setFetched({ query, facets: response.ok ? (body as CatalogFacets | null) : null });
       } catch {
+        clearTimeout(timer);
         if (!signal.aborted) setFetched({ query, facets: null });
       }
     })();
-    return () => controller.abort();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [query, fromServer, router]);
 
   const answer = fromServer ? initialFacets : fetched?.query === query ? fetched.facets : undefined;
@@ -120,8 +132,10 @@ export function CatalogFilterSheet({
   }
 
   const total = counts?.total;
+  // With no facet left to remove, an empty result can still be applied.
+  const deadEnd = total === 0 && FACETS.some(([key]) => selection[key].length > 0);
   const showLabel =
-    total === undefined ? "Show drinks" : total === 0 ? "No matching drinks" : `Show ${total} drink${total === 1 ? "" : "s"}`;
+    total === undefined ? "Show drinks" : deadEnd ? "No matching drinks" : `Show ${total} drink${total === 1 ? "" : "s"}`;
 
   return (
     <Sheet title="Filter & sort" onDismiss={onDismiss} returnFocusRef={returnFocusRef}>
@@ -179,7 +193,7 @@ export function CatalogFilterSheet({
           variant="primary"
           className="flex-1 tabular-nums"
           aria-busy={loading || undefined}
-          disabled={total === 0}
+          disabled={deadEnd}
           onClick={() => onApply(sort, selection)}
         >
           {showLabel}

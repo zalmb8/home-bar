@@ -554,6 +554,12 @@ test("T31 pages through 60 cocktails and filters from the second page", async ({
   await page.goto("/");
   await expect(cards(page)).toHaveCount(50);
   const first = await cards(page).allTextContents();
+  // The controls stay at the top of the viewport while the list scrolls under them.
+  const controls = page.getByRole("search").locator("xpath=../..");
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  expect(Math.round((await controls.boundingBox())!.y)).toBe(0);
+  await expect(filterButton(page)).toBeInViewport();
   await expect(page.getByRole("link", { name: "Previous" })).toHaveCount(0);
   await page.getByRole("link", { name: "Next" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/?offset=50`);
@@ -646,6 +652,10 @@ test("T31 pages through 60 cocktails and filters from the second page", async ({
   await chip(page, "Tags", "modern").click();
   await expect(page).toHaveURL(`${ORIGIN}/gate`);
   await addGuestPass(context);
+
+  await page.goto("/?q=Drink+00");
+  await openSheet(page);
+  await expect(showButton(page)).toHaveText("Show 1 drink");
 
   await page.goto("/?offset=500");
   await expect(page).toHaveURL(`${ORIGIN}/`);
