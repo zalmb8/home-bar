@@ -22,15 +22,15 @@ export function CatalogEmptyState({
     <section className={`${surfaceCardClass} space-y-4 text-center`}>
       <p>
         {filtered
-          ? "No cocktails match your filters."
+          ? "No drinks match your filters."
           : makeableOnly
-            ? "No cocktails are currently makeable with the on-hand inventory."
-            : "No cocktails have been added yet."}
+            ? "No drinks are ready to make with what's on hand."
+            : "No drinks have been added yet."}
       </p>
       <div className="flex flex-wrap justify-center gap-2">
-        {filtered && link(clearHref, "Clear Filters", "primary")}
+        {filtered && link(clearHref, "Clear filters", "primary")}
         {makeableOnly &&
-          link(showAllHref, filtered ? "Search All Cocktails" : "Show All Cocktails", filtered ? "secondary" : "primary")}
+          link(showAllHref, filtered ? "Search all drinks" : "All drinks", filtered ? "secondary" : "primary")}
       </div>
     </section>
   );
