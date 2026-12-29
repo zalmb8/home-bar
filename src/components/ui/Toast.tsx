@@ -90,7 +90,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => dismiss(id), ms);
     return () => {
       clearTimeout(timer);
-      remaining.current = { id, ms: Math.max(0, ms - (Date.now() - startedAt)) };
+      remaining.current = { id, ms: Math.min(ms, Math.max(0, ms - (Date.now() - startedAt))) };
     };
   }, [toast, paused, dismiss]);
 
@@ -149,6 +149,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           </div>
           {toast?.action && (
             <button
+              // A new node per toast, so focus on the old action cannot activate the new one.
+              key={toast.id}
               type="button"
               className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-lg px-3 font-medium text-accent hover:bg-surface-pressed disabled:opacity-50 ${focusRing}`}
               disabled={running}

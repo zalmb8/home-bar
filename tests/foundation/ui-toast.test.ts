@@ -269,6 +269,16 @@ describe("timing", () => {
     expect(messages()).toEqual(["", ""]);
   });
 
+  it("does not gain time when the clock jumps back before a pause", () => {
+    show({ message: "m" });
+    advance(3000);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    hover(card());
+    unhover(card());
+    advance(5000);
+    expect(messages()).toEqual(["", ""]);
+  });
+
   it("pauses while focus is inside, including between its buttons", () => {
     show({ message: "m", action: { label: "Undo", onAction: () => {} } });
     focus(button("Undo"));
@@ -350,6 +360,18 @@ describe("action", () => {
     expect(button("Retry").getAttribute("disabled")).toBeNull();
     await act(async () => finish());
     expect(messages()).toEqual(["second", ""]);
+  });
+
+  it("gives a replacement toast a new action button, so focus does not carry over", () => {
+    const action = { label: "Undo", onAction: () => {} };
+    show({ message: "first", action });
+    const first = button("Undo");
+    focus(first);
+    show({ message: "second", action });
+    expect(button("Undo")).not.toBe(first);
+    expect(card().contains(first)).toBe(false);
+    advance(8000);
+    expect(messages()).toEqual(["", ""]);
   });
 
   it.each([
