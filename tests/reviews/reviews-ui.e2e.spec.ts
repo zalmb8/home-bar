@@ -347,6 +347,9 @@ test("T23 sliding across the stars rates in half steps without a trailing tap", 
     touch.send("Input.dispatchTouchEvent", { type, touchPoints: at === undefined ? [] : [{ x: at, y }] });
   await send("touchStart", x(0.5));
   for (const stars of [1.5, 2.5, 3.5, 4.25]) await send("touchMove", x(stars));
+  // Rest before lifting. A finger still moving starts a fling, and Linux Chromium spends the next tap on
+  // stopping it, on any element, so that tap never becomes a click.
+  await page.waitForTimeout(200);
   await send("touchEnd");
   await expectRating(page, "4.5");
   await star(page, 2).tap();
