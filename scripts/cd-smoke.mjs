@@ -10,14 +10,15 @@ const DEFAULTS = { deadlineMs: 60_000, attempts: 12, intervalMs: 5_000, timeoutM
 /**
  * Returns the origin, or throws an error whose message never contains the value.
  * @param {string | undefined} value
- * @param {string} [name] the variable the value came from, for the message
+ * @param {string} [name] the environment variable the value came from, for the message
  */
 export function parseAppOrigin(value, name = "APP_ORIGIN") {
   if (!value) {
-    throw new Error(
-      `${name} is not configured. Add it as a repository variable under ` +
-        "Settings → Secrets and variables → Actions → Variables.",
-    );
+    const hint =
+      name === "PRODUCTION_APP_ORIGIN"
+        ? "Add it as a repository secret under Settings → Secrets and variables → Actions → Secrets."
+        : `Set ${name}=https://bar.example.com in the environment.`;
+    throw new Error(`${name} is not configured. ${hint}`);
   }
   const problem = `${name} must be a bare https:// origin, such as https://bar.example.com: `;
   if (!value.startsWith("https://")) throw new Error(`${problem}it must start with https://.`);

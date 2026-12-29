@@ -30,8 +30,8 @@ jobs:
         with:
           node-version: 26
       - name: Smoke check
-        # A repository variable, which private repositories on GitHub Free have (Environments they
-        # do not).
+        # A repository secret, so GitHub masks the live origin in Actions logs. Private repositories
+        # on GitHub Free have repository secrets (GitHub Environments they do not).
         env:
-          PRODUCTION_APP_ORIGIN: ${{ vars.PRODUCTION_APP_ORIGIN }}
+          PRODUCTION_APP_ORIGIN: ${{ secrets.PRODUCTION_APP_ORIGIN }}
         run: node scripts/cd-smoke.mjs

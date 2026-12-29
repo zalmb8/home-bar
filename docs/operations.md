@@ -25,7 +25,7 @@ It needs an authenticated GitHub CLI (`gh`) and exits `0` when a PR needs triage
 There is one Railway environment, `production`. Railway builds and deploys `main`; GitHub only gates and verifies. No `RAILWAY_TOKEN` or other deploy credential is stored in GitHub.
 
 1. **CI gate:** Railway's **Wait for CI** (step 3) holds each deployment until the six CI checks (`static`, `unit`, `integration`, `e2e`, `e2e-soak`, `docker`) are green, including on GitHub Free. This repository is public and the active `Protect main` ruleset also requires those six checks before a merge. A private fork on GitHub Free has no branch protection or rulesets, so there Railway's **Wait for CI** is the only gate unless the fork is on GitHub Pro or Team.
-2. **Repository variable:** under *Settings → Secrets and variables → Actions → Variables*, set `PRODUCTION_APP_ORIGIN` to the deployment's bare `https://` origin with no trailing slash, path or credentials. It is a repository variable, not a GitHub Environment variable, so it works on a private repository on GitHub Free.
+2. **Repository secret:** under *Settings → Secrets and variables → Actions → Secrets*, set `PRODUCTION_APP_ORIGIN` to the deployment's bare `https://` origin with no trailing slash, path or credentials. Storing it as a secret makes GitHub mask the origin in Actions logs. It is a repository secret, not a GitHub Environment secret, so it works on a private repository on GitHub Free.
 3. **Railway:** create a `production` environment:
 
    | Setting | `production` |
