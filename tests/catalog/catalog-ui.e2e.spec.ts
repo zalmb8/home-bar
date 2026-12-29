@@ -1496,6 +1496,59 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(banner).toHaveCount(0);
   });
 
+  coHostTest("#336: a late save keeps an ingredient reverted while it saved", async ({ page, context }) => {
+    await signInCoHost(context);
+    const { form, box, release } = await leaveMidSave(page, name("Gin"));
+    release();
+    await expect(savedToast(page)).toBeVisible();
+    const banner = page.getByRole("region", { name: "Unsaved inventory drafts" });
+    await expect(banner.getByText(`Ingredient edit: ${name("Gin")}`, { exact: true })).toBeVisible();
+    await box.fill("");
+    await expect(form.getByLabel("Name")).toHaveValue(name("Gin"));
+  });
+
+  coHostTest("#336: a late save keeps a bottle reverted while it saved", async ({ page, context }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin", [{ brand: "Old Brand" }]);
+    await seedIngredient("Rum");
+    await page.goto("/admin/inventory");
+    await page.getByRole("button", { name: "Edit Old Brand" }).click();
+    const form = page.getByRole("form", { name: /^Edit bottle/ });
+    await form.getByLabel("Brand name").fill("Sent Brand");
+    const release = await hold(page, "**/api/v1/bottles/*", "PATCH");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(form.getByRole("button", { name: "Saving…" })).toBeVisible();
+    await form.getByLabel("Brand name").fill("Old Brand");
+    const box = page.getByLabel("Search ingredients");
+    await search(page, box, "ingredients", name("Rum"));
+    await expect(form).toHaveCount(0);
+    release();
+    await expect(page.getByRole("status").getByText("Bottle saved.")).toBeVisible();
+    expect(await draftKeys(page)).toEqual([`hb_draft:inventory:bottle:${gin.bottleIds[0]}`]);
+    await box.fill("");
+    await expect(form.getByLabel("Brand name")).toHaveValue("Old Brand");
+  });
+
+  coHostTest("#336: a failed save leaves no draft for an ingredient reverted while it saved", async ({ page, context, provoke }) => {
+    provoke(500);
+    await signInCoHost(context);
+    await seedIngredient("Gin");
+    await seedIngredient("Rum");
+    await page.goto("/admin/inventory");
+    await page.getByRole("button", { name: `Edit ${name("Gin")}` }).click();
+    const form = page.getByRole("form", { name: /^Edit ingredient/ });
+    await form.getByLabel("Name").fill(name("Gin Sent"));
+    const release = await holdFailure(page, "**/api/v1/ingredients/*", "PATCH");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await form.getByLabel("Name").fill(name("Gin"));
+    const box = page.getByLabel("Search ingredients");
+    await search(page, box, "ingredients", name("Rum"));
+    await expect(form).toHaveCount(0);
+    await release();
+    await expect.poll(() => draftKeys(page)).toEqual([]);
+    await expect(page.getByRole("region", { name: "Unsaved inventory drafts" })).toHaveCount(0);
+  });
+
   coHostTest("#227: a resumed ingredient deleted from the list stays deleted", async ({ page, context }) => {
     await signInCoHost(context);
     await seedManyRows();
@@ -1781,6 +1834,125 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     release();
     await expect(page.getByRole("button", { name: "Save cocktail" })).toBeEnabled();
     await expect(page.getByText("Cocktail saved.", { exact: true })).toBeVisible();
+    expect(await draftKeys(page)).toEqual([]);
+  });
+
+  /** Holds matching requests, then answers them with a server error. */
+  async function holdFailure(page: Page, url: string, method: string) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(url, async (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      await released;
+      await route.fulfill({ status: 500, json: { error: { code: "INTERNAL_ERROR", message: "Synthetic failure" } } });
+    });
+    return async () => {
+      const answered = page.waitForResponse((response) => response.request().method() === method);
+      release();
+      await (await answered).finished();
+    };
+  }
+
+  /** Opens the seeded `Old` Cocktail's editor, with its save set to fail once released. */
+  async function editOld(page: Page) {
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Old", gin.id);
+    await page.goto("/admin/cocktails");
+    await card(page, "Old").getByRole("button", { name: "Edit" }).click();
+    const release = await holdFailure(page, `**/api/v1/cocktails/${id}`, "PUT");
+    return { key: `hb_draft:cocktail:${id}`, release };
+  }
+
+  const save = (page: Page) => page.getByRole("button", { name: "Save cocktail" }).click();
+
+  coHostTest("#336: a late PUT keeps a Cocktail reverted while it saved", async ({ page, context }) => {
+    await signInCoHost(context);
+    const { key, release } = await startHeldSave(page, "PUT");
+    await page.getByLabel("Name").fill(name("Old"));
+    await backToList(page);
+    await releaseLeft(page, release);
+    expect(await draftKeys(page)).toEqual([key]);
+    expect(await storedName(page, key)).toBe(name("Old"));
+    await card(page, "Sent").getByRole("button", { name: "Edit" }).click();
+    await expect(page.getByLabel("Name")).toHaveValue(name("Old"));
+  });
+
+  coHostTest("#336: a revert to the newly saved values is kept by the next save too", async ({ page, context }) => {
+    await signInCoHost(context);
+    const { id, key, release } = await startHeldSave(page, "PUT");
+    await page.getByLabel("Name").fill(name("Old"));
+    release();
+    await expect(page.getByText("Changes made while saving are not saved yet.")).toBeVisible();
+    await page.unroute(`**/api/v1/cocktails/${id}`);
+    const held = await holdResponse(page, `**/api/v1/cocktails/${id}`, "PUT");
+    await save(page);
+    await held.reached;
+    // `Sent` is now what the record held before this save.
+    await page.getByLabel("Name").fill(name("Sent"));
+    await backToList(page);
+    await releaseLeft(page, held.release);
+    expect(await storedName(page, key)).toBe(name("Sent"));
+  });
+
+  coHostTest("#336: a restored draft keeps its time when saved, and a revert is still kept", async ({ page, context }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Old", gin.id);
+    const key = `hb_draft:cocktail:${id}`;
+    const savedAt = "2020-01-01T00:00:00.000Z";
+    await page.goto("/admin/cocktails");
+    await page.evaluate(
+      ({ key, value }) => sessionStorage.setItem(key, JSON.stringify(value)),
+      { key, value: { name: name("Sent"), $meta: { savedAt } } },
+    );
+    await card(page, "Old").getByRole("button", { name: "Edit" }).click();
+    const held = await holdResponse(page, `**/api/v1/cocktails/${id}`, "PUT");
+    await save(page);
+    await held.reached;
+    expect(await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)!).$meta.savedAt, key)).toBe(savedAt);
+    await page.getByLabel("Name").fill(name("Old"));
+    await backToList(page);
+    await releaseLeft(page, held.release);
+    expect(await storedName(page, key)).toBe(name("Old"));
+  });
+
+  coHostTest("#336: a failed save clears a revert once the editor is idle", async ({ page, context, provoke }) => {
+    provoke(500);
+    await signInCoHost(context);
+    const { key, release } = await editOld(page);
+    await page.getByLabel("Name").fill(name("Sent"));
+    await save(page);
+    await page.getByLabel("Name").fill(name("Old"));
+    expect(await storedName(page, key)).toBe(name("Old"));
+    await release();
+    await expect(page.getByRole("button", { name: "Save cocktail" })).toBeEnabled();
+    await expect.poll(() => draftKeys(page)).toEqual([]);
+  });
+
+  coHostTest("#336: a failed save that was left leaves no draft of a revert", async ({ page, context, provoke }) => {
+    provoke(500);
+    await signInCoHost(context);
+    const { release } = await editOld(page);
+    await page.getByLabel("Name").fill(name("Sent"));
+    await save(page);
+    await page.getByLabel("Name").fill(name("Old"));
+    await backToList(page);
+    await release();
+    await expect.poll(() => draftKeys(page)).toEqual([]);
+    await card(page, "Old").getByRole("button", { name: "Edit" }).click();
+    await expect(page.getByLabel("Name")).toHaveValue(name("Old"));
+    await expect(page.getByText("Restored unsaved draft")).toHaveCount(0);
+  });
+
+  coHostTest("#336: saving an untouched Cocktail stores no draft, even when it fails", async ({ page, context, provoke }) => {
+    provoke(500);
+    await signInCoHost(context);
+    const { release } = await editOld(page);
+    await save(page);
+    await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+    expect(await draftKeys(page)).toEqual([]);
+    await backToList(page);
+    await release();
     expect(await draftKeys(page)).toEqual([]);
   });
 
