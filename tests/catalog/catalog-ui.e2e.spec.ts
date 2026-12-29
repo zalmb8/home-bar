@@ -826,10 +826,10 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
       if (request.method() === "DELETE" && request.url().includes("/photos/")) photoDeletes.push(request.url());
     });
     const confirmation = page.getByRole("dialog");
-    // Without alt text the title counts the photo, and only the Hero Photo's body mentions it.
+    // Without alt text the title counts the photo, and only the cover photo's body mentions it.
     await gallery.nth(1).getByRole("button", { name: "Delete photo" }).click();
-    await expect(confirmation.getByRole("heading", { name: "Delete Photo 2?" })).toBeVisible();
-    await expect(confirmation).not.toContainText("Hero Photo");
+    await expect(confirmation.getByRole("heading", { name: "Delete photo 2?" })).toBeVisible();
+    await expect(confirmation).not.toContainText("cover photo");
     await confirmation.getByRole("button", { name: "Cancel" }).click();
     await gallery.nth(0).getByRole("button", { name: "Delete photo" }).click();
     await expect(confirmation.getByRole("heading", { name: 'Delete "Second shot"?' })).toBeVisible();

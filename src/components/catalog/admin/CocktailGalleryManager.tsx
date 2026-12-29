@@ -319,7 +319,7 @@ export function CocktailGalleryManager({
       </ul>
       {deleting && (
         <ConfirmModal
-          title={deleting.altText ? `Delete "${deleting.altText}"?` : `Delete Photo ${deletingIndex + 1}?`}
+          title={deleting.altText ? `Delete "${deleting.altText}"?` : `Delete photo ${deletingIndex + 1}?`}
           confirmLabel="Delete permanently"
           busy={busy}
           onConfirm={async () => {
@@ -332,8 +332,8 @@ export function CocktailGalleryManager({
           {deleting.isHero && (
             <p>
               {photos.length > 1
-                ? "It is the Hero Photo, so another photo takes its place."
-                : "It is the Hero Photo, and the cocktail is left without one."}
+                ? "It is the cover photo, so another photo takes its place."
+                : "It is the cover photo, and the cocktail is left without one."}
             </p>
           )}
         </ConfirmModal>
