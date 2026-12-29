@@ -13,9 +13,11 @@ import {
   ConfirmDialog,
   errorTextClass,
   type FocusRef,
+  formatRatingValue,
   inputFieldClass,
   segmentedItemClasses,
   Sheet,
+  StarIcon,
   surfaceCardClass,
 } from "@/components/ui";
 import { describe, request, type Failure, type Result } from "@/components/catalog/admin/api";
@@ -211,7 +213,11 @@ function ReviewCard({
             <bdi>{review.author.displayName}</bdi>
           </p>
           <p className="text-sm text-ink-muted">
-            <span className="text-accent-2">{review.rating.toFixed(1)} ★</span> · <LocalTime iso={review.updatedAt} />
+            <span className="text-accent-2">
+              {formatRatingValue(review.rating)} <StarIcon className="inline align-[-0.125em]" />
+              <span className="sr-only"> stars</span>
+            </span>{" "}
+            · <LocalTime iso={review.updatedAt} />
           </p>
         </div>
       </div>
@@ -531,11 +537,14 @@ function GuestRemovalDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // A step swap removes the button that was pressed, so move focus to the new step.
-  const step = useRef<HTMLHeadingElement>(null);
+  // A step swap removes the button that was pressed, so move focus to the new step. Not on open.
+  const step = useRef<HTMLElement | null>(null);
+  const setStep = useCallback((node: HTMLElement | null) => {
+    step.current = node;
+  }, []);
   useEffect(() => {
-    if (removal) step.current?.focus();
-  }, [removal]);
+    if (removal || purge || resumed !== resume) step.current?.focus();
+  }, [removal, purge, resumed, resume]);
 
   const message = (result: Failure) =>
     result.status === 404 ? "This guest profile no longer exists." : describe(result);
@@ -600,7 +609,7 @@ function GuestRemovalDialog({
               {counts}
             </div>
           )}
-          <p className="text-sm">
+          <p ref={setStep} tabIndex={-1} className="text-sm">
             Step 1: permanently delete every Review by this person and clear every hide on them, across all Cocktails.
             This cannot be undone.
           </p>
@@ -621,20 +630,20 @@ function GuestRemovalDialog({
           )}
           {removal && !removal.profilePurgeEligible ? (
             <>
-              <h3 ref={step} tabIndex={-1} className="text-sm">
+              <h3 ref={setStep} tabIndex={-1} className="text-sm">
                 All reviews and hidden reviews removed. Active Household Co-Host profiles cannot be purged.
               </h3>
             </>
           ) : purge ? (
             <>
-              <p role="status" className="text-sm text-ready">
+              <p ref={setStep} tabIndex={-1} role="status" className="text-sm text-ready">
                 Guest profile purged. Sessions revoked: {purge.sessionsRevoked}.{" "}
                 {purge.avatarCleanupEnqueued ? "Stored avatar queued for deletion." : "There was no stored avatar."}
               </p>
             </>
           ) : (
             <section aria-label="Step 2" className="space-y-3 border-t border-danger-border pt-3">
-              <h3 ref={step} tabIndex={-1} className="font-semibold">
+              <h3 ref={setStep} tabIndex={-1} className="font-semibold">
                 Step 2: Permanently purge guest profile and avatar
               </h3>
               <p className="text-sm">

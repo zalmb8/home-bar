@@ -334,6 +334,7 @@ export function CocktailGalleryManager({
           confirmLabel="Delete permanently"
           busy={busy}
           onConfirm={async () => {
+            toast.dismiss();
             const failure = await remove(deleting.id);
             setDeletingId(null);
             if (failure) toast.show({ message: describeActionError("delete the photo", describe(failure)), tone: "error" });

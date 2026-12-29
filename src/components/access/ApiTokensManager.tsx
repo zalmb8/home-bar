@@ -113,6 +113,7 @@ export function ApiTokensManager() {
 
   async function revoke(path: string, action: string) {
     afterRevoke.current = null;
+    toast.dismiss();
     setBusy(true);
     setActionError(null);
     const result = await call(path, "DELETE");
@@ -310,7 +311,10 @@ export function ApiTokensManager() {
                     <Button
                       variant="danger"
                       disabled={busy}
-                      onClick={() => setRevoking(token)}
+                      onClick={() => {
+                        afterRevoke.current = null;
+                        setRevoking(token);
+                      }}
                     >
                       Revoke
                     </Button>
@@ -333,7 +337,14 @@ export function ApiTokensManager() {
             <p>Scripts and integrations using this token stop working immediately.</p>
           </ConfirmDialog>
         )}
-        <Button variant="danger" disabled={!hydrated} onClick={() => setConfirmingAll(true)}>
+        <Button
+          variant="danger"
+          disabled={!hydrated}
+          onClick={() => {
+            afterRevoke.current = null;
+            setConfirmingAll(true);
+          }}
+        >
           Revoke All API Tokens
         </Button>
         {confirmingAll && (

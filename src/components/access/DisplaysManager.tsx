@@ -92,6 +92,7 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
 
   async function mutate(path: string, method: string, action: string, done: string, body?: unknown) {
     afterRevoke.current = null;
+    toast.dismiss();
     setBusy(true);
     setActionError(null);
     setNotice(null);
@@ -217,7 +218,10 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
                     <Button
                       variant="danger"
                       disabled={busy}
-                      onClick={() => setRevoking(display)}
+                      onClick={() => {
+                        afterRevoke.current = null;
+                        setRevoking(display);
+                      }}
                     >
                       Revoke
                     </Button>
@@ -249,7 +253,14 @@ export function DisplaysManager({ initialCode, canUnpair }: { initialCode: strin
           Bulk actions
         </h2>
         <div className="flex flex-wrap gap-2">
-          <Button variant="danger" disabled={!hydrated} onClick={() => setConfirmingAll(true)}>
+          <Button
+            variant="danger"
+            disabled={!hydrated}
+            onClick={() => {
+              afterRevoke.current = null;
+              setConfirmingAll(true);
+            }}
+          >
             Revoke All Displays
           </Button>
           {paired && (

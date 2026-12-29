@@ -834,116 +834,116 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
 
   return (
     <Guarded expired={expired} forbidden={forbidden}>
-        {adding ? (
-          <DraftForm<IngredientForm>
-            standalone
-            label="New ingredient"
-            draftKey={draftKeys.newIngredient}
-            baseline={{ name: "", category: "spirit" }}
-            call={call}
-            url="/api/v1/ingredients"
-            method="POST"
-            body={(value) => value}
-            onSaveSettled={refreshDrafts}
-            onSaved={() => {
-              setAdding(false);
-              notify("Ingredient added.");
-              list.reload();
-            }}
-            onCancel={() => setAdding(false)}
-          >
-            {ingredientFields(categories)}
-          </DraftForm>
-        ) : (
-          <Button variant="primary" disabled={!hydrated} onClick={() => setAdding(true)}>
-            New ingredient
-          </Button>
-        )}
-        <DraftBanner
-          drafts={drafts.filter((draft) => !isShown(draft, [...list.page.items, ...extra]))}
+      {adding ? (
+        <DraftForm<IngredientForm>
+          standalone
+          label="New ingredient"
+          draftKey={draftKeys.newIngredient}
+          baseline={{ name: "", category: "spirit" }}
           call={call}
-          onResume={(ingredient) => setResumed((current) => [...current.filter((one) => one.id !== ingredient.id), ingredient])}
-          onDiscard={(draft) => {
-            clearDraft(draft.key);
-            setDrafts(storedInventoryDrafts());
+          url="/api/v1/ingredients"
+          method="POST"
+          body={(value) => value}
+          onSaveSettled={refreshDrafts}
+          onSaved={() => {
+            setAdding(false);
+            notify("Ingredient added.");
+            list.reload();
           }}
-        />
-        {extra.length > 0 && (
-          <ul aria-label="Resumed drafts" className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
-            {extra.map((ingredient) => (
-              <IngredientCard
-                key={ingredient.id}
-                ingredient={ingredient}
-                categories={categories}
-                call={call}
-                listRef={listRef}
-                toast={notify}
-                apply={(change) => apply(ingredient.id, change)}
-                onSaveSettled={refreshDrafts}
-                onDeleted={removed(ingredient.id)}
-              />
-            ))}
-          </ul>
-        )}
-        <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-          <input
-            type="search"
-            aria-label="Search ingredients"
-            placeholder="Search ingredients"
-            maxLength={100}
-            className={inputFieldClass}
-            disabled={!hydrated}
-            value={list.text}
-            onChange={(event) => list.setText(event.target.value)}
-          />
-          <select
-            aria-label="Category"
-            className={inputFieldClass}
-            disabled={!hydrated}
-            value={list.filters.category ?? ""}
-            onChange={(event) => list.setFilter("category", event.target.value)}
-          >
-            <option value="">All categories</option>
-            {categories.map((category) => (
-              <option key={category} value={category}>
-                {categoryLabel(category)}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Stock status"
-            className={inputFieldClass}
-            disabled={!hydrated}
-            value={list.filters.inStock ?? ""}
-            onChange={(event) => list.setFilter("inStock", event.target.value)}
-          >
-            <option value="">All</option>
-            <option value="true">In stock</option>
-            <option value="false">Out of stock</option>
-          </select>
-        </div>
-        {list.error && (
-          <p role="alert" className={errorTextClass}>
-            {list.error}
-          </p>
-        )}
-        {list.page.items.length === 0 && <p className="text-ink-muted">No ingredients found.</p>}
-        <ul ref={listRef} tabIndex={-1} aria-label="Ingredients" className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
-          {list.page.items.map((ingredient) => (
+          onCancel={() => setAdding(false)}
+        >
+          {ingredientFields(categories)}
+        </DraftForm>
+      ) : (
+        <Button variant="primary" disabled={!hydrated} onClick={() => setAdding(true)}>
+          New ingredient
+        </Button>
+      )}
+      <DraftBanner
+        drafts={drafts.filter((draft) => !isShown(draft, [...list.page.items, ...extra]))}
+        call={call}
+        onResume={(ingredient) => setResumed((current) => [...current.filter((one) => one.id !== ingredient.id), ingredient])}
+        onDiscard={(draft) => {
+          clearDraft(draft.key);
+          setDrafts(storedInventoryDrafts());
+        }}
+      />
+      {extra.length > 0 && (
+        <ul aria-label="Resumed drafts" className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+          {extra.map((ingredient) => (
             <IngredientCard
               key={ingredient.id}
               ingredient={ingredient}
               categories={categories}
               call={call}
               listRef={listRef}
-                toast={notify}
+              toast={notify}
               apply={(change) => apply(ingredient.id, change)}
-              onDeleted={removed(ingredient.id)}
               onSaveSettled={refreshDrafts}
+              onDeleted={removed(ingredient.id)}
             />
           ))}
         </ul>
-        <Pager page={list.page} move={list.move} />
+      )}
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+        <input
+          type="search"
+          aria-label="Search ingredients"
+          placeholder="Search ingredients"
+          maxLength={100}
+          className={inputFieldClass}
+          disabled={!hydrated}
+          value={list.text}
+          onChange={(event) => list.setText(event.target.value)}
+        />
+        <select
+          aria-label="Category"
+          className={inputFieldClass}
+          disabled={!hydrated}
+          value={list.filters.category ?? ""}
+          onChange={(event) => list.setFilter("category", event.target.value)}
+        >
+          <option value="">All categories</option>
+          {categories.map((category) => (
+            <option key={category} value={category}>
+              {categoryLabel(category)}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Stock status"
+          className={inputFieldClass}
+          disabled={!hydrated}
+          value={list.filters.inStock ?? ""}
+          onChange={(event) => list.setFilter("inStock", event.target.value)}
+        >
+          <option value="">All</option>
+          <option value="true">In stock</option>
+          <option value="false">Out of stock</option>
+        </select>
+      </div>
+      {list.error && (
+        <p role="alert" className={errorTextClass}>
+          {list.error}
+        </p>
+      )}
+      {list.page.items.length === 0 && <p className="text-ink-muted">No ingredients found.</p>}
+      <ul ref={listRef} tabIndex={-1} aria-label="Ingredients" className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+        {list.page.items.map((ingredient) => (
+          <IngredientCard
+            key={ingredient.id}
+            ingredient={ingredient}
+            categories={categories}
+            call={call}
+            listRef={listRef}
+            toast={notify}
+            apply={(change) => apply(ingredient.id, change)}
+            onDeleted={removed(ingredient.id)}
+            onSaveSettled={refreshDrafts}
+          />
+        ))}
+      </ul>
+      <Pager page={list.page} move={list.move} />
     </Guarded>
   );
 }

@@ -138,7 +138,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
         <p data-testid="house-code" className="break-all font-mono text-2xl">
           {code ?? "••••-••••"}
         </p>
-        {rotated && <p className="text-sm text-ready">This is the new code. Share it with your guests.</p>}
+        {rotated && code !== null && <p className="text-sm text-ready">This is the new code. Share it with your guests.</p>}
         <p className="text-sm text-ink-muted">
           Changed <LocalTime iso={meta.rotatedAt} />
         </p>
@@ -228,7 +228,10 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
         <Button
           variant="danger"
           disabled={!hydrated || customInvalid}
-          onClick={() => setConfirming(true)}
+          onClick={() => {
+            afterRotate.current = null;
+            setConfirming(true);
+          }}
         >
           Rotate House Code
         </Button>

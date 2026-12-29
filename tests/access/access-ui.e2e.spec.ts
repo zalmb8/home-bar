@@ -342,6 +342,12 @@ test.describe("T26: Co-Host administration", () => {
     await expect(page.getByTestId("house-code")).toHaveText(rotated);
     await expect(changedAt).not.toHaveAttribute("datetime", "2020-01-01T00:00:00Z");
     await expect(page.getByText("Access epoch")).toHaveCount(0);
+    // A dismissal after a successful rotation returns to the trigger, not to the new code.
+    await rotate.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(rotate).toBeFocused();
 
     await page.getByRole("button", { name: "Create Invite Link" }).click();
     await expect(page.getByTestId("invite-url")).toContainText("/enter/invite?t=");
@@ -476,6 +482,31 @@ test.describe("T26: Co-Host administration", () => {
     await expect(page.getByRole("alert").filter({ hasText: "Couldn’t revoke all displays." })).toBeVisible();
     await expect(trigger).toBeFocused();
     await assertLayout(page);
+  });
+
+  test("cancelling after a confirmed revocation returns focus to the trigger", async ({ page, context }) => {
+    await signInCoHost(context);
+    await seedDisplay("Kitchen Tablet");
+    await seedDisplay("Hallway TV");
+    await page.goto("/admin/displays");
+    const dialog = page.getByRole("dialog");
+    const revoke = page.getByRole("button", { name: "Revoke", exact: true });
+    await expect(revoke).toHaveCount(2);
+    await revoke.first().click();
+    await dialog.getByRole("button", { name: "Revoke display" }).click();
+    await expect(revoke).toHaveCount(1);
+
+    await revoke.click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(revoke).toBeFocused();
+
+    const all = page.getByRole("button", { name: "Revoke All Displays" });
+    await all.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(all).toBeFocused();
   });
 
   test("revoke-all needs confirmation, and a paired browser can unpair itself", async ({ page, context }) => {
