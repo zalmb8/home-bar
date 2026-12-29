@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
-import { expect, test, type BrowserContext, type Locator, type Page } from "../support/e2e-test";
+import { expect, test, type BrowserContext, type Locator, type Page, type Request } from "../support/e2e-test";
 import sharp from "sharp";
 import { v7 as uuidv7 } from "uuid";
 
@@ -1516,6 +1516,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
   async function startHeldSave(page: Page, method: "PUT" | "POST", sent = name("Sent")) {
     const gin = await seedIngredient("Gin");
     const id = method === "PUT" ? await seedCocktail("Old", gin.id) : null;
+    // Backdated, so the version the save writes cannot share a timestamp with the one it replaces.
+    if (id) await query("UPDATE cocktails SET updated_at = now() - interval '1 day' WHERE id = $1", [id]);
     await page.goto("/admin/cocktails");
     if (id) await card(page, "Old").getByRole("button", { name: "Edit" }).click();
     else {
@@ -1533,15 +1535,21 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     return { id, key, release: held.release };
   }
 
-  const backToList = (page: Page) => page.getByRole("button", { name: "Back to list" }).click();
+  const isListRead = (request: Request) =>
+    request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/cocktails";
 
-  /** Releases a save whose editor was left, and waits for the list it then reloads. */
-  async function releaseLeft(page: Page, release: () => void) {
-    const reloaded = page.waitForResponse(
-      (response) => response.request().method() === "GET" && new URL(response.url()).pathname === "/api/v1/cocktails",
-    );
-    release();
+  /** Leaving an editor reloads the list, so this settles that read before any later one is awaited. */
+  async function backToList(page: Page) {
+    const reloaded = page.waitForResponse((response) => isListRead(response.request()));
+    await page.getByRole("button", { name: "Back to list" }).click();
     await (await reloaded).finished();
+  }
+
+  /** Releases a save whose editor was left. The list reload it asks for follows its draft handling. */
+  async function releaseLeft(page: Page, release: () => void) {
+    const reloaded = page.waitForRequest(isListRead);
+    release();
+    await reloaded;
   }
 
   for (const method of ["PUT", "POST"] as const) {
@@ -1549,6 +1557,22 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
       method === "PUT"
         ? card(page, "Sent").or(card(page, "Old")).getByRole("button", { name: "Edit" }).click()
         : page.getByRole("button", { name: "New cocktail" }).click();
+
+    coHostTest(`#331: a late ${method} keeps what was typed in the editor that was left`, async ({ page, context }) => {
+      await signInCoHost(context);
+      const { release } = await startHeldSave(page, method);
+      await page.getByLabel("Name").fill(name("Typed"));
+      await backToList(page);
+      await releaseLeft(page, release);
+      const [saved] = await query<{ id: string }>("SELECT id FROM cocktails");
+      const key = `hb_draft:cocktail:${saved!.id}`;
+      expect(await draftKeys(page)).toEqual([key]);
+      expect(await storedName(page, key)).toBe(name("Typed"));
+      // Rebased onto what was saved, so reopening it does not warn that the record changed.
+      const base = await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)!).$meta.baseUpdatedAt, key);
+      const record = await page.request.get(`/api/v1/cocktails/${saved!.id}`);
+      expect(base).toBe(((await record.json()) as { updatedAt: string }).updatedAt);
+    });
 
     coHostTest(`#331: a late ${method} leaves a newer draft typed in a remounted editor`, async ({ page, context }) => {
       await signInCoHost(context);
