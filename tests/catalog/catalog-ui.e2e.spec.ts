@@ -1192,6 +1192,153 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     expect(await draftKeys(page)).toEqual([]);
   });
 
+  const resumedCards = (page: Page) => page.getByRole("list", { name: "Resumed drafts" });
+
+  coHostTest("#227: a resumed card takes the newer record seen on the list", async ({ page, context }) => {
+    await signInCoHost(context);
+    await seedManyRows();
+    const [last] = await query<{ id: string; updated_at: Date }>(
+      "SELECT id, updated_at FROM canonical_ingredients WHERE name = $1",
+      [name("Ingredient 110")],
+    );
+    await page.goto("/admin/inventory");
+    await page.evaluate(
+      ({ id, value }) => sessionStorage.setItem(`hb_draft:inventory:ingredient:${id}`, JSON.stringify(value)),
+      {
+        id: last!.id,
+        value: { name: "Half Typed", category: "spirit", $meta: { baseUpdatedAt: last!.updated_at.toISOString() } },
+      },
+    );
+    await page.reload();
+    await page.getByRole("button", { name: "Resume Ingredient edit: Half Typed" }).click();
+    const form = page.getByRole("form", { name: `Edit ingredient ${name("Ingredient 110")}` });
+    await expect(resumedCards(page)).toBeVisible();
+    await expect(form.getByText(/changed after this draft was started/)).toHaveCount(0);
+
+    await query(
+      "UPDATE canonical_ingredients SET category = 'liqueur', updated_at = now() + interval '1 minute' WHERE id = $1",
+      [last!.id],
+    );
+    const box = page.getByLabel("Search ingredients");
+    await search(page, box, "ingredients", name("Ingredient 110"));
+    await expect(resumedCards(page)).toHaveCount(0);
+    await expect(form.getByText(/changed after this draft was started/)).toBeVisible();
+    await box.fill("");
+    await expect(resumedCards(page)).toBeVisible();
+    await expect(form.getByText(/changed after this draft was started/)).toBeVisible();
+    await assertLayout(page);
+    await form.getByRole("button", { name: "Discard draft" }).click();
+    await expect(form.getByLabel("Category")).toHaveValue("liqueur");
+    await expect(form.getByLabel("Name")).toHaveValue(name("Ingredient 110"));
+  });
+
+  coHostTest("#227: text typed while an inventory edit saves is kept", async ({ page, context }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin", [{ brand: "Dry Brand" }]);
+    await page.goto("/admin/inventory");
+
+    const card = page.getByRole("list", { name: "Ingredients" }).locator(":scope > li");
+    await page.getByRole("button", { name: `Edit ${name("Gin")}` }).click();
+    const form = page.getByRole("form", { name: /^Edit ingredient/ });
+    await form.getByLabel("Name").fill(name("Gin Sent"));
+    let release = await hold(page, "**/api/v1/ingredients/*", "PATCH");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(form.getByRole("button", { name: "Saving…" })).toBeVisible();
+    await form.getByLabel("Name").fill(name("Gin Typed"));
+    release();
+    await expect(form.getByRole("status")).toHaveText("Ingredient saved. Changes made while saving are not saved yet.");
+    await expect(card.getByRole("heading", { name: name("Gin Sent"), exact: true })).toBeVisible();
+    await expect(form.getByLabel("Name")).toHaveValue(name("Gin Typed"));
+    await expect(page.getByText("Ingredient saved.", { exact: true })).toHaveCount(0);
+    expect(await draftKeys(page)).toEqual([`hb_draft:inventory:ingredient:${gin.id}`]);
+    await assertLayout(page);
+    await page.unroute("**/api/v1/ingredients/*");
+    await page.reload();
+    await expect(form.getByLabel("Name")).toHaveValue(name("Gin Typed"));
+    await expect(form.getByText(/changed after this draft was started/)).toHaveCount(0);
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(form).toHaveCount(0);
+    expect(await draftKeys(page)).toEqual([]);
+
+    await page.getByRole("button", { name: "Edit Dry Brand" }).click();
+    const bottle = page.getByRole("form", { name: /^Edit bottle/ });
+    await bottle.getByLabel("Brand name").fill("Sent Brand");
+    release = await hold(page, "**/api/v1/bottles/*", "PATCH");
+    await bottle.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(bottle.getByRole("button", { name: "Saving…" })).toBeVisible();
+    await bottle.getByLabel("Note (optional)").fill("typed while saving");
+    release();
+    await expect(bottle.getByRole("status")).toHaveText("Bottle saved. Changes made while saving are not saved yet.");
+    await expect(page.getByRole("button", { name: "Sent Brand: In stock" })).toBeVisible();
+    await expect(bottle.getByLabel("Note (optional)")).toHaveValue("typed while saving");
+    expect(await draftKeys(page)).toEqual([`hb_draft:inventory:bottle:${gin.bottleIds[0]}`]);
+    await assertLayout(page);
+    await page.unroute("**/api/v1/bottles/*");
+    await page.reload();
+    await expect(bottle.getByLabel("Note (optional)")).toHaveValue("typed while saving");
+    await bottle.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(bottle).toHaveCount(0);
+    expect(await draftKeys(page)).toEqual([]);
+  });
+
+  coHostTest("#227: a save that finishes off screen leaves the draft banner right", async ({ page, context }) => {
+    await signInCoHost(context);
+    await seedIngredient("Gin");
+    await seedIngredient("Rum");
+    await page.goto("/admin/inventory");
+    const banner = page.getByRole("region", { name: "Unsaved inventory drafts" });
+    const box = page.getByLabel("Search ingredients");
+    const form = page.getByRole("form", { name: /^Edit ingredient/ });
+
+    for (const typed of [null, name("Gin Typed")]) {
+      // A fresh page, so the toast waited for below is this save's.
+      await page.reload();
+      await page.getByRole("button", { name: new RegExp(`^Edit ${name("Gin")}`) }).click();
+      await form.getByLabel("Name").fill(name(typed ? "Gin Again" : "Gin Sent"));
+      const release = await hold(page, "**/api/v1/ingredients/*", "PATCH");
+      await form.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(form.getByRole("button", { name: "Saving…" })).toBeVisible();
+      if (typed) await form.getByLabel("Name").fill(typed);
+      await search(page, box, "ingredients", name("Rum"));
+      await expect(banner).toBeVisible();
+      release();
+      await expect(page.getByRole("status").getByText("Ingredient saved.")).toBeVisible();
+      if (typed) await expect(banner.getByText(`Ingredient edit: ${typed}`)).toBeVisible();
+      else await expect(banner).toHaveCount(0);
+      await page.unroute("**/api/v1/ingredients/*");
+    }
+  });
+
+  coHostTest("#227: a new ingredient or bottle cannot be edited while it saves", async ({ page, context }) => {
+    await signInCoHost(context);
+    await seedIngredient("Gin");
+    await page.goto("/admin/inventory");
+
+    await page.getByRole("button", { name: "New ingredient" }).click();
+    const form = page.getByRole("form", { name: "New ingredient" });
+    await form.getByLabel("Name").fill(name("Rum"));
+    let release = await hold(page, "**/api/v1/ingredients", "POST");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(form.getByLabel("Name")).toBeDisabled();
+    await expect(form.getByLabel("Category")).toBeDisabled();
+    await assertLayout(page);
+    release();
+    await expect(form).toHaveCount(0);
+
+    await page.getByRole("listitem", { name: name("Gin"), exact: true }).getByRole("button", { name: "Add bottle" }).click();
+    const bottle = page.getByRole("form", { name: /^New bottle under/ });
+    await bottle.getByLabel("Brand name").fill("Fresh Brand");
+    release = await hold(page, "**/api/v1/ingredients/*/bottles", "POST");
+    await bottle.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(bottle.getByLabel("Brand name")).toBeDisabled();
+    await expect(bottle.getByLabel("Note (optional)")).toBeDisabled();
+    await expect(bottle.getByRole("button", { name: "Starts in stock" })).toBeDisabled();
+    await assertLayout(page);
+    release();
+    await expect(bottle).toHaveCount(0);
+    expect(await draftKeys(page)).toEqual([]);
+  });
+
   coHostTest("STR-024: a restored draft shows its age and warns when the record is newer", async ({ page, context }) => {
     await signInCoHost(context);
     const rum = await seedIngredient("Rum", [{ brand: "Dark Brand" }]);
