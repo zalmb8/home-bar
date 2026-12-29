@@ -11,6 +11,7 @@ next-env.d.ts
 !.env.example
 
 .local-media/
+.local-import/
 backups/
 playwright-report/
 test-results/
