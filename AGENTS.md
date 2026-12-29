@@ -11,7 +11,7 @@ This repository, its git history, and all GitHub issues, PRs, comments, and uplo
 - **No local machine paths or hostnames:** use repo-relative paths in committed files, PR bodies, and issue comments (never absolute home-directory paths or `.local` hostnames).
 - **No real data in screenshots or fixtures:** never upload screenshots of a live or locally populated personal bar, real guest names/avatars, or real bottle/photo libraries to GitHub issues or PRs.
 - **Redact live verification evidence:** when checking production (for example Railway headers, health checks, or logs), scrub real domains, IPs, cookies, and tokens before posting results in an issue or PR comment.
-- **Keep local artifacts out of Git:** never stage `.env.local`, `.local-media/`, backup archives, or scratch dumps.
+- **Keep local artifacts out of Git:** never stage `.env.local`, `.local-media/`, `.local-import/`, backup archives, or scratch dumps.
 
 ## Documentation & Rules Index
 
