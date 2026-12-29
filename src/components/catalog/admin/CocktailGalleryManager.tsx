@@ -57,7 +57,7 @@ export function CocktailGalleryManager({
   call,
   onUploading,
 }: {
-  cocktailId: string | null;
+  cocktailId: string;
   initialPhotos: Photo[];
   call: Call;
   onUploading: (uploading: boolean) => void;
@@ -88,14 +88,6 @@ export function CocktailGalleryManager({
     shown.current = photos;
   });
 
-  if (!cocktailId) {
-    return (
-      <section aria-label="Photos" className={card}>
-        <h2 className="text-lg font-semibold">Photos</h2>
-        <p className="text-ink-muted">Save cocktail first to add photos</p>
-      </section>
-    );
-  }
   const base = `/api/v1/cocktails/${cocktailId}/photos`;
   const full = photos.length >= MAX_PHOTOS;
   // Looked up on every render, so a photo that leaves the list takes its dialog with it.
