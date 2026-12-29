@@ -19,6 +19,26 @@ export const MAX_REASON = 250;
 
 export const RATINGS = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5] as const;
 
+/** A tap on star `star` picks that many; a second tap on the same star takes half back, down to 1. */
+export const tapRating = (current: number | null, star: number) => (star > 1 && current === star ? star - 0.5 : star);
+
+/** The half step under a slide `offset` px into a star row `width` px wide, held to 1 to 5. */
+export function ratingAtPosition(offset: number, width: number): number {
+  return Math.min(5, Math.max(1, Math.ceil((offset / width) * 10) / 2));
+}
+
+const RATING_LABELS = ["Poor", "Fair", "Good", "Great", "Superb"] as const;
+
+/** A half step keeps the word of the whole star below it. */
+export const ratingLabel = (rating: number) => RATING_LABELS[Math.floor(rating) - 1]!;
+
+export const ratingValueText = (rating: number | null) =>
+  rating === null ? "No rating selected" : `${rating.toFixed(1)} out of 5 stars`;
+
+/** Whether what is on screen could reach the Promotion Mode TV, so the notice has to show. */
+export const isTvEligible = (rating: number | null, comment: string) =>
+  rating !== null && rating >= 4 && normalizeText(comment).length > 0;
+
 /**
  * The `reason` member of a hide request: absent keeps the stored reason, `null` clears it.
  * `stored` is null for a Review that is not hidden yet.
