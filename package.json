@@ -22,7 +22,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "cli:signout-all-cohosts": "tsx scripts/homebar-cli.ts auth signout-all-cohosts",
-    "cli:revoke-all-api-tokens": "tsx scripts/homebar-cli.ts auth revoke-all-api-tokens"
+    "cli:revoke-all-api-tokens": "tsx scripts/homebar-cli.ts auth revoke-all-api-tokens",
+    "cli:import-catalog": "tsx scripts/import-catalog.ts"
   },
   "allowScripts": {
     "esbuild": true,
