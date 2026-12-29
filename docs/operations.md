@@ -1,6 +1,6 @@
 # Operations
 
-Running, deploying, revoking, backing up and soak-testing Home Bar. Local setup and tests are in the [README](../README.md); access rules are in [security.md](security.md).
+Running, deploying, revoking, backing up, [importing a catalog](#catalog-importer-cli) and soak-testing Home Bar. Local setup and tests are in the [README](../README.md); access rules are in [security.md](security.md).
 
 ## Continuous Integration
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on every pull request, every push to `main` and on manual dispatch. It runs the `static` (typecheck, lint and docs:check), `unit`, `integration`, `e2e`, `e2e:soak` and `docker` (production image build and container checks) suites in parallel jobs, and publishes each run's per-suite timing table in the GitHub Actions job summary.
@@ -201,6 +201,130 @@ Immediately after such a restore you **MUST**:
 3. Revoke all displays at `/admin/displays`, then re-pair the ones you still use.
 4. Rotate the House Code at `/admin/access`. Until then the old code still unlocks the gate, and after a new secret the stored code cannot be displayed (`503`).
 5. Create new API Tokens for your scripts.
+
+## Catalog Importer CLI
+
+[`scripts/import-catalog.ts`](../scripts/import-catalog.ts) loads ingredients, bottles, cocktails and cocktail photos from a local JSON manifest and photo folder into a running app through `/api/v1`. It can be re-run: it creates what is missing, updates what differs and skips the rest. It never deletes ingredients, bottles, cocktails or photos, but updating a cocktail replaces its whole recipe, steps and tags with the manifest's. It matches by name, so renaming an ingredient, bottle or cocktail in the manifest creates a new one.
+
+### Private files and content rules
+
+Keep the real manifest, photos and `.import-state.json` under `.local-import/`. It is ignored by Git and kept out of the Docker build context, and [`repo-hygiene.test.ts`](../tests/foundation/repo-hygiene.test.ts) fails if a file there is tracked. Never commit real recipes, inventory, photos, tokens or origins.
+
+The content follows [Domain Rule 10](architecture.md): household specs with original wording for the steps, optional attribution, and household photos of the drinks with no people in them.
+
+### Running an import
+
+1. At `/admin/tokens`, create a `write`-scoped API Token with a short lifetime (a custom lifetime of a few hours is enough).
+2. In the shell, set the origin and the token. They are read from the environment only: never pass them as arguments or save them in a committed file. After the `read` line, paste the token and press Enter; nothing is echoed.
+
+   ```bash
+   export HOME_BAR_ORIGIN=https://bar.example.com
+   read -rs HOME_BAR_API_TOKEN && export HOME_BAR_API_TOKEN
+   ```
+
+3. Do a dry run and read the plan. `--silent` stops npm from echoing your local file paths.
+
+   ```bash
+   npm run --silent cli:import-catalog -- --file .local-import/catalog.json --dry-run
+   ```
+
+4. Run it again without `--dry-run`.
+5. In the app, check the catalog, the Makeable state, the Hero Photos and the Deck Preview at `/admin/promotion`.
+6. Revoke the token at `/admin/tokens`, `unset HOME_BAR_API_TOKEN`, and take a fresh [raw backup](#offline-raw-database-and-media-backup) (`./scripts/backup-raw.sh`).
+
+| Variable | Value |
+| :--- | :--- |
+| `HOME_BAR_ORIGIN` | The app's bare origin: `https://`, or `http://` for loopback (`localhost`, `127.0.0.1`, `[::1]`) only. No path, query or credentials. Falls back to `APP_ORIGIN` when unset or blank. |
+| `HOME_BAR_API_TOKEN` | A `write`-scoped API Token (`hb_tok_…`). |
+
+| Flag | Effect |
+| :--- | :--- |
+| `--file <path>` | The manifest. Required. |
+| `--dry-run` | Print the planned changes. Writes nothing to the server or the state file, but still reads the server, so it needs both variables. |
+| `--create-only` | Create missing items and upload new photos, but never update existing items, or move a Hero Photo or reorder a gallery that already exists. |
+| `--state-file <path>` | Photo state file. Default: `.import-state.json` beside the manifest. |
+| `--photos-dir <path>` | Directory that photo paths are relative to. Default: the manifest's directory. |
+| `-h`, `--help` | Show usage. |
+
+The whole manifest and every photo file are checked offline first. All problems are listed together and nothing is sent until they are fixed.
+
+### Manifest format
+
+The manifest is UTF-8 JSON. Unknown keys are refused. Lengths count characters (code points) after trimming.
+
+| Field | Rule |
+| :--- | :--- |
+| `version` | `1` |
+| `ingredients[]` | `name` (1–100, unique ignoring case); `category`: `spirit`, `liqueur`, `fortified_wine`, `mixer`, `juice`, `syrup`, `bitters`, `garnish` or `other`; optional `inStock`; optional `bottles[]`. |
+| `ingredients[].inStock` | **Omit it when `bottles` is not empty**: stock is derived from the bottles (Domain Rule 2). For an ingredient without bottles, omitting it leaves existing stock unchanged; a new ingredient starts out of stock. |
+| `bottles[]` | `brandName` (1–120, unique within the ingredient); `inStock` (default `true`); optional `note` (up to 200). |
+| `cocktails[]` | `name` (1–120, unique ignoring case); `preparationSteps` (1–30 strings, each 1–500); `recipeItems` (1–50); optional `description` (500), `preparationNotes` (1000), `attribution` (200), `baseSpirit` (50), `flavorProfiles` (up to 10), `tags` (up to 15), `photos` (0–20). Each flavor profile and tag is 1–40. |
+| `recipeItems[]` | `ingredient` (a name from `ingredients`); optional `pinnedBottle` (a `brandName` of that ingredient); `quantity` (0.001–9999.999, or `null`); `unit` (1–32); optional `preparationNote` (150); `isRequired` (default `true`); `displayOrder` (default: position). `quantity` may be `null` or omitted only for the units `top`, `rinse`, `to taste` and `garnish`. |
+| `photos[]` | `file` (relative path that stays inside the photo directory); `isHero` (at most one per cocktail); `displayOrder` (default: position, unique within the cocktail); optional `altText` (200). One cocktail cannot list two files with identical contents (`duplicate_photo_file`). |
+
+Photos must be JPEG, still PNG, still WebP, HEIC or HEIF, at most 10 MB (10,485,760 bytes). The server also refuses, at upload time, an image over 10,000 px on either edge or over 40 megapixels, a multi-image or animated file, and a corrupt one.
+
+A synthetic example, saved as `.local-import/catalog.json` with a `photos/` folder beside it:
+
+```json
+{
+  "version": 1,
+  "ingredients": [
+    {
+      "name": "Example Gin",
+      "category": "spirit",
+      "bottles": [{ "brandName": "Placeholder Brand", "note": "Synthetic bottle" }]
+    },
+    { "name": "Example Syrup", "category": "syrup", "inStock": true },
+    { "name": "Example Mint", "category": "garnish", "inStock": true }
+  ],
+  "cocktails": [
+    {
+      "name": "Example Highball",
+      "description": "A placeholder drink.",
+      "preparationSteps": ["Fill a glass with ice.", "Add the liquids and stir."],
+      "baseSpirit": "gin",
+      "tags": ["example"],
+      "recipeItems": [
+        { "ingredient": "Example Gin", "pinnedBottle": "Placeholder Brand", "quantity": 2, "unit": "oz" },
+        { "ingredient": "Example Syrup", "quantity": 0.5, "unit": "oz", "isRequired": false },
+        { "ingredient": "Example Mint", "unit": "garnish" }
+      ],
+      "photos": [{ "file": "photos/example-highball.jpg", "isHero": true, "altText": "A highball on a plain table" }]
+    }
+  ]
+}
+```
+
+### What a re-run changes
+
+**The manifest is authoritative**, so dry-run first. Unless you pass `--create-only`:
+
+- Omitted optional cocktail fields, bottle notes and photo `altText` **clear** the values set in the app.
+- An omitted bottle `inStock` means `true`. An omitted ingredient `inStock` leaves direct stock alone.
+- When no photo sets `isHero`, the first photo by `displayOrder` becomes the Hero Photo.
+- Photos that are not in the manifest stay, after the manifest's photos.
+
+A manifest photo is recognized as already uploaded by the state file (keyed by a hash of the origin, the cocktail and the photo's SHA-256), then by an `altText` that is unique in both the manifest and the gallery. Uploads also carry an `Idempotency-Key`. If a cocktail's gallery holds a photo that neither the state file nor a unique `altText` identifies, and the state file tracks none of its photos, unmatched manifest photos are **not** uploaded and a warning says so, to avoid duplicates.
+
+To replace an image, remove the old photo in the app and run the import again. A new file with the same `altText` is treated as the existing photo and is not uploaded, and changing the `altText` after such a run only relabels the old photo.
+
+### Errors and recovery
+
+The CLI prints created, updated, skipped and failed counts. Output never includes the token or the origin.
+
+| Exit code | Meaning |
+| :--- | :--- |
+| `0` | No failures. Read any `Warning:` lines: skipped photos do not change the exit code. |
+| `1` | Invalid manifest or configuration, refused token, outage, or at least one failed item. |
+| `2` | Usage error. |
+
+The CLI paces itself under the server's [rate limits](security.md), so a large first import takes a while (30 writes and 10 photo uploads per minute after a burst of 10). It retries `429`, `503`, `504` and network errors a limited number of times, honoring `Retry-After`.
+
+- **Stops the run:** `401` or `403`, a network failure, and `429`, `503` or `504` once retries run out. Any error while first reading the server also stops it.
+- **Fails one item and continues:** Any other error response, such as `404`, `422`, `409`, `413`, `415`, `500` or a proxy `502`, and a `503` with `image_processing_timeout` for one photo. Items that depend on a failed one are skipped.
+
+Fix the cause and run the same command again. After an interrupted or failed photo upload, check that cocktail's gallery. If the gallery's very first upload was interrupted and left a photo that neither the state file nor a unique `altText` identifies, later runs will not upload to it: remove that photo in the app and re-run.
 
 ## Real-time Soak Against a 512 MB Container
 

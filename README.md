@@ -201,6 +201,9 @@ The access UI tests also need `E2E_SERVER_LOG`: a file that the server's output 
 
 The opt-in real-time soak against a 512 MB container is in [docs/operations.md](docs/operations.md#real-time-soak-against-a-512-mb-container).
 
+### Catalog Import
+`npm run --silent cli:import-catalog -- --file .local-import/catalog.json --dry-run` previews loading a private catalog through `/api/v1`. See [Catalog Importer CLI](docs/operations.md#catalog-importer-cli).
+
 ### Database Schema Migrations
 After modifying any Drizzle schema under `src/db/schema/`:
 ```bash
@@ -222,5 +225,5 @@ GET /api/v1/openapi.json
 
 - [docs/architecture.md](docs/architecture.md): purpose, domain rules, glossary, module map, budgets and supported display sizes.
 - [docs/security.md](docs/security.md): credentials, API Token limits, rate limits, revocation and lockdown.
-- [docs/operations.md](docs/operations.md): CI, Dependabot, deployment, emergency CLI, backup, restore and the real-time soak.
+- [docs/operations.md](docs/operations.md): CI, Dependabot, deployment, emergency CLI, catalog importer, backup, restore and the real-time soak.
 - [docs/decisions/README.md](docs/decisions/README.md): architecture decision records.
