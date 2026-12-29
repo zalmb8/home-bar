@@ -6,7 +6,7 @@ import type { AuthContext } from "@/modules/access/types";
 import { GuestSignOut, ReviewDraftOwnerSweep } from "./CatalogSession";
 import { textLink } from "./styles";
 
-/** Brand plus the one action or name that fits the caller. `returnTo` is the current path. */
+/** Brand plus what fits the caller: one link, or a Guest's name and Sign out. `returnTo` is the current path. */
 export function CatalogHeader({ auth, returnTo }: { auth: AuthContext; returnTo: string }) {
   return (
     <header className="border-b border-neutral-800 px-4 py-1">
