@@ -21,7 +21,7 @@ It is one Next.js server with PostgreSQL and private media storage. See [securit
 3. **One active Review per user per Cocktail**, whether or not the Cocktail is Makeable. Submitting again updates it. A Co-Host hide belongs to the (author, Cocktail) pair and is retained: an edit stays hidden, and so does a resubmission after the author deletes the hidden Review.
 4. **Publish immediately, moderate after.** A new Review is visible at once unless a retained hide applies. **Hide** excludes it from guest views, ratings and Promotion Mode until un-hidden. **Delete** removes it and clears the hide.
 5. **High-Rater Comment.** Only a visible Review rated `>= 4.0` with a non-empty comment can appear in Promotion Mode.
-6. **Hero Photo.** A Cocktail with photos has exactly one Hero Photo. A Cocktail with none stays browsable with a placeholder but is left out of Promotion Mode.
+6. **Hero Photo.** A Cocktail with photos has exactly one Hero Photo. A Cocktail with none stays browsable (a tinted typographic card in the catalog, and no empty photo box on its drink page) but is left out of Promotion Mode.
 7. **One bar.** All data and settings belong to a single household managed jointly by its Co-Hosts.
 8. **Promotion Deck.** Only Makeable Cocktails with a Hero Photo. Co-Hosts can exclude one, or pin it to show first in each cycle. A pin is kept while the Cocktail is ineligible and takes effect again when it becomes eligible.
 9. **Private, guest-gated.** Catalog pages, API data, Reviews and photos need a Guest Pass, a Co-Host session, an API Token in scope, or (Promotion Mode reads only) a paired display. Rotating the House Code ends every Guest Pass, Invite Link and Rolling QR Token.

@@ -715,21 +715,6 @@ export async function getCocktailDetail(
   });
 }
 
-/** The distinct facet values across all cocktails, for the viewer's filter chips. */
-export async function getCatalogFilterFacets(
-  txOrDb: DbExecutor = db,
-): Promise<{ baseSpirits: string[]; flavorProfiles: string[]; tags: string[] }> {
-  // One statement, so the three lists come from the same snapshot.
-  const { rows } = await txOrDb.execute<{ baseSpirits: string[]; flavorProfiles: string[]; tags: string[] }>(sql`
-    SELECT
-      ARRAY(SELECT DISTINCT base_spirit FROM cocktails WHERE base_spirit IS NOT NULL ORDER BY 1) AS "baseSpirits",
-      ARRAY(SELECT DISTINCT v FROM cocktails, unnest(flavor_profiles) v WHERE v IS NOT NULL ORDER BY 1)
-        AS "flavorProfiles",
-      ARRAY(SELECT DISTINCT v FROM cocktails, unnest(tags) v WHERE v IS NOT NULL ORDER BY 1) AS "tags"
-  `);
-  return rows[0]!;
-}
-
 // ---------------------------------------------------------------------------
 // Ingredients and bottles
 // ---------------------------------------------------------------------------

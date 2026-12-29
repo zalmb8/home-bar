@@ -32,7 +32,6 @@ import {
   BOTTLE_SORTS,
   COCKTAIL_SORTS,
   INGREDIENT_SORTS,
-  getCatalogFilterFacets,
   getCocktailDetail,
   listBottles,
   listCocktails,
@@ -642,14 +641,6 @@ describe("T13 cocktail detail", () => {
     ).rejects.toBe(rollback);
     expect(await getCocktailDetail(id, {})).toBeNull();
     expect(await getCocktailDetail("junk", {})).toBeNull();
-  });
-
-  it("derives filter facets", async () => {
-    expect(await getCatalogFilterFacets()).toEqual({
-      baseSpirits: ["bourbon", "gin"],
-      flavorProfiles: ["bitter", "citrus"],
-      tags: ["classic", "sortset"],
-    });
   });
 });
 

@@ -27,8 +27,8 @@ export function RatingSummary({ rating: { averageRating, reviewCount } }: { rati
 export const missingNames = (items: MissingRequiredItem[]) =>
   [...new Set(items.map((item) => item.pinnedBottleName ?? item.ingredientName))].join(", ");
 
-/** The panel for a drink with no photo (#295). Decorative: the name is also in the card or page heading. */
-export function GlassPlaceholder({ name, baseSpirit }: { name?: string; baseSpirit?: string | null }) {
+/** The panel for a drink with no photo (#295). Decorative: the name is also in the card heading. */
+function GlassPlaceholder({ name, baseSpirit }: { name: string; baseSpirit?: string | null }) {
   return (
     <div
       aria-hidden="true"
@@ -36,7 +36,7 @@ export function GlassPlaceholder({ name, baseSpirit }: { name?: string; baseSpir
       className="flex aspect-[4/3] w-full flex-col justify-end gap-1 overflow-hidden bg-linear-to-br from-accent/30 via-surface-raised to-surface p-2.5 sm:p-3"
     >
       {baseSpirit && <span className="mb-auto truncate text-xs font-medium text-accent-2 capitalize">{baseSpirit}</span>}
-      {name && <span className="line-clamp-3 shrink-0 text-base leading-tight font-bold wrap-anywhere sm:text-lg">{name}</span>}
+      <span className="line-clamp-3 shrink-0 text-base leading-tight font-bold wrap-anywhere sm:text-lg">{name}</span>
     </div>
   );
 }
