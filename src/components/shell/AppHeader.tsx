@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { apiFetch, describeFailure, isAlreadySignedOut } from "@/components/access/api";
 import { buttonSecondary, errorClass, useHydrated } from "@/components/access/ui";
+import { PAGE_CONTAINER } from "@/components/ui/frame";
 
 const cleanups = new Set<() => unknown>();
 
@@ -69,27 +70,30 @@ export function AppHeader() {
   }
 
   return (
-    <header className="border-b border-neutral-800 px-4 py-2">
-      <nav aria-label="Co-Host" className="mx-auto flex max-w-3xl md:max-w-5xl flex-wrap items-center gap-1">
-        {LINKS.map(([href, label]) => (
-          <Link
-            key={href}
-            href={href}
-            prefetch={false}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-2 text-sm underline-offset-4 hover:underline"
-          >
-            {label}
-          </Link>
-        ))}
-        <button type="button" className={`${buttonSecondary} ml-auto`} disabled={!hydrated || busy} onClick={signOut}>
-          Sign out
-        </button>
-      </nav>
-      {error && (
-        <p role="alert" className={errorClass}>
-          {error}
-        </p>
-      )}
+    <header className="border-b border-border-subtle py-2">
+      <div className={PAGE_CONTAINER}>
+        {/* The negative margin cancels the links' padding, so their text starts on the page's left edge. */}
+        <nav aria-label="Co-Host" className="-mx-2 flex flex-wrap items-center gap-1">
+          {LINKS.map(([href, label]) => (
+            <Link
+              key={href}
+              href={href}
+              prefetch={false}
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-2 text-sm underline-offset-4 hover:underline"
+            >
+              {label}
+            </Link>
+          ))}
+          <button type="button" className={`${buttonSecondary} mr-2 ml-auto`} disabled={!hydrated || busy} onClick={signOut}>
+            Sign out
+          </button>
+        </nav>
+        {error && (
+          <p role="alert" className={errorClass}>
+            {error}
+          </p>
+        )}
+      </div>
     </header>
   );
 }

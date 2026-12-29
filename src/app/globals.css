@@ -1,1 +1,67 @@
 @import "tailwindcss";
+
+/*
+ * Apricot design tokens. Components use these names, never raw palette utilities.
+ * `static` keeps every variable defined, even before a utility refers to it.
+ */
+@theme static {
+  --color-bg: #1a1210;
+  --color-surface: #30221c;
+  --color-surface-raised: #3d2c24;
+  --color-surface-pressed: #46332a;
+
+  --color-ink: #f7e6d8;
+  --color-ink-muted: #c2a898;
+
+  --color-border-subtle: #4a362d;
+  --color-border-control: #856758;
+
+  --color-accent: #ff9a5c;
+  --color-accent-hover: #ffa870;
+  --color-accent-active: #eb8547;
+  --color-accent-ink: #1a1210;
+  --color-accent-2: #ffd27a;
+
+  --color-ready: #5ee38e;
+  --color-ready-border: #388757;
+  --color-ready-tint: rgba(94, 227, 142, 0.12);
+
+  --color-warn-border: #a8823b;
+  --color-warn-tint: rgba(255, 210, 122, 0.12);
+
+  --color-danger: #ff7b7b;
+  --color-danger-border: #c44545;
+  --color-danger-solid: #d93838;
+  --color-danger-ink: #fff5f5;
+
+  /* Concentric corners: a 14px card holds 10px controls. */
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root {
+  --duration-press: 120ms;
+  --duration-overlay: 160ms;
+  color-scheme: dark;
+  scrollbar-color: var(--color-border-control) transparent;
+}
+
+/* Thin scrollbars on inner scroll containers; the page keeps the platform width. */
+@layer base {
+  :where(body *) {
+    scrollbar-width: thin;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after,
+  ::backdrop {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
