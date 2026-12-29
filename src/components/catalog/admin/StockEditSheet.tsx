@@ -3,12 +3,12 @@
 // Every Stock form and confirmation, as steps of one Sheet: dialogs are never nested.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, CheckIcon, Sheet, type FocusRef } from "@/components/ui";
+import { Button, CheckIcon, describeActionError, Sheet, type FocusRef } from "@/components/ui";
 import type { IngredientResource, StockedBottleSummary } from "@/modules/catalog/read-service";
 
-import type { Failure } from "./api";
+import { describe, type Failure } from "./api";
 import { clearDraft, draftKeys } from "./draft-storage";
-import type { Call } from "./shared";
+import { isSignedOut, type Call } from "./shared";
 import { changeBottle, withBottles } from "./stock-helpers";
 import { bottleFields, DraftForm, ingredientFields, Problem, type BottleForm, type IngredientForm } from "./StockDraftForm";
 
@@ -70,6 +70,7 @@ export interface StockEditSheetProps {
   /** Swaps the step, or closes the Sheet with `null`. */
   onStep: (step: SheetStep | null) => void;
   toast: (message: string) => void;
+  toastError: (message: string) => void;
   onSaveSettled: () => void;
   onCreated: () => void;
   onDeleted: (id: string) => void;
@@ -91,6 +92,8 @@ export function StockEditSheet(props: StockEditSheetProps) {
     setFailure(null);
     onStep(next);
   };
+  const failedOffScreen = (action: string) => (result: Failure) =>
+    props.toastError(describeActionError(action, isSignedOut(result) ? "Sign in again." : describe(result)));
   const bottle =
     step.name === "bottle" || step.name === "delete-bottle"
       ? ingredient?.bottles?.find((one) => one.id === step.bottleId)
@@ -147,6 +150,7 @@ export function StockEditSheet(props: StockEditSheetProps) {
         method="POST"
         body={(value) => value}
         onBusy={setBusy}
+        onFailedOffScreen={failedOffScreen("add the ingredient")}
         onSaveSettled={onSaveSettled}
         onSaved={(_, __, onScreen) => {
           if (onScreen) go(null);
@@ -181,6 +185,7 @@ export function StockEditSheet(props: StockEditSheetProps) {
             savedForm={({ name, category }) => ({ name, category })}
             savedUpdatedAt={(data) => data.updatedAt}
             keptMessage="Ingredient saved. Changes made while saving are not saved yet."
+            onFailedOffScreen={failedOffScreen(`save ${ingredient.name}`)}
             onSaveSettled={onSaveSettled}
             onSaved={({ name, category, updatedAt }, keepForm, onScreen) => {
               apply(id, (current) => ({ ...current, name, category, updatedAt }));
@@ -237,6 +242,7 @@ export function StockEditSheet(props: StockEditSheetProps) {
           method="POST"
           body={(value) => value}
           onBusy={setBusy}
+          onFailedOffScreen={failedOffScreen("add the bottle")}
           onSaveSettled={onSaveSettled}
           onSaved={(data, _, onScreen) => {
             const added = data.bottle;
@@ -306,6 +312,7 @@ export function StockEditSheet(props: StockEditSheetProps) {
               })}
               savedUpdatedAt={(data) => data.bottle.updatedAt}
               keptMessage="Bottle saved. Changes made while saving are not saved yet."
+              onFailedOffScreen={failedOffScreen(`save ${bottle.brandName}`)}
               onSaveSettled={onSaveSettled}
               onSaved={(data, keepForm, onScreen) => {
                 const { brandName, note, updatedAt } = data.bottle;

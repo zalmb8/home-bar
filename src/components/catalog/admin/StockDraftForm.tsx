@@ -69,6 +69,7 @@ export function DraftForm<T extends object, R = unknown>({
   onSaved,
   onSaveSettled,
   onBusy,
+  onFailedOffScreen,
   onCancel,
   updatedAt,
   savedForm,
@@ -89,6 +90,8 @@ export function DraftForm<T extends object, R = unknown>({
   onSaveSettled: () => void;
   /** A new record is being created, so the form must not be left. */
   onBusy?: (busy: boolean) => void;
+  /** A save was refused after the form had left the screen, where its own error cannot show. */
+  onFailedOffScreen: (failure: Failure) => void;
   onCancel: () => void;
   /** Of the record being edited. */
   updatedAt?: string;
@@ -98,8 +101,8 @@ export function DraftForm<T extends object, R = unknown>({
   keptMessage?: string;
   children: (value: T, set: (patch: Partial<T>) => void) => ReactNode;
 }) {
-  const draft = useDraft<T>(draftKey, baseline, updatedAt);
   const [busy, setBusy] = useState(false);
+  const draft = useDraft<T>(draftKey, baseline, updatedAt, busy);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [keptEdits, setKeptEdits] = useState(false);
   const latest = useRef(draft.value);
@@ -125,6 +128,9 @@ export function DraftForm<T extends object, R = unknown>({
     setBusy(false);
     onBusy?.(false);
     if (!result.ok) {
+      // With no readable response (status 0 or 2xx) the server may have saved, so only a rejection drops the revert.
+      if (!mounted.current && result.status >= 400) draft.dropReverted(latest.current);
+      if (!mounted.current) onFailedOffScreen(result);
       onSaveSettled();
       return setFailure(result);
     }

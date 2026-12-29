@@ -805,13 +805,14 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     const report = await page.evaluate(() => {
       const visible = (element: Element) => element.checkVisibility() && element.getBoundingClientRect().width > 0;
       const describe = (element: Element) => `${element.tagName} ${element.textContent?.trim().slice(0, 30)}`;
-      const all = [...document.querySelectorAll("body *")]
-        .filter(visible)
-        // Chips scroll inside their strip; the strip itself is measured.
-        .filter((element) => !element.parentElement?.closest("[data-scroll-strip]"));
+      const all = [...document.querySelectorAll("body *")].filter(visible);
       return {
         scrollWidth: document.documentElement.scrollWidth,
-        overflowing: all.filter((element) => element.getBoundingClientRect().right > 360.5).map(describe),
+        overflowing: all
+          // Chips scroll inside their strip; the strip itself is measured.
+          .filter((element) => !element.parentElement?.closest("[data-scroll-strip]"))
+          .filter((element) => element.getBoundingClientRect().right > 360.5)
+          .map(describe),
         small: all
           .filter((element) => element.matches("a[href], button, select, textarea, input"))
           .filter((element) => {
@@ -1168,8 +1169,30 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     provoke(500);
     await page.route("**/api/v1/ingredients/*/stock", (route) => route.fulfill({ status: 500, json: {} }));
     await page.getByRole("button", { name: "Undo" }).click();
-    await expect(page.getByRole("alert").filter({ hasText: "Could not undo" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Couldn’t undo" })).toBeVisible();
     await expect(inStockSwitch(page, name("Gin"))).toHaveAttribute("aria-checked", "true");
+  });
+
+  coHostTest("the ready count follows the server when a stock response is lost and retried", async ({ page, context, provoke }) => {
+    provoke("net::ERR_CONNECTION_RESET");
+    await signInCoHost(context);
+    const syrup = await seedIngredient("Syrup");
+    await seedCocktail("Sweet One", syrup.id);
+    await page.goto("/admin/inventory");
+    await expect(page.getByText("0 drinks ready")).toBeVisible();
+
+    const held = await holdLost(page, "**/api/v1/ingredients/*/stock", "PUT");
+    await inStockSwitch(page, name("Syrup")).click();
+    await held.committed;
+    await held.release();
+    await expect(page.getByRole("alert").filter({ hasText: "Couldn’t update" })).toBeVisible();
+    await expect(page.getByText("1 drink ready", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Out (0)" })).toBeVisible();
+
+    await page.unroute("**/api/v1/ingredients/*/stock");
+    await inStockSwitch(page, name("Syrup")).click();
+    await expect(page.getByRole("status").getByText("No drinks affected.", { exact: false })).toBeVisible();
+    await expect(page.getByText("1 drink ready", { exact: true })).toBeVisible();
   });
 
   coHostTest("T30: a draft survives a 401 and is wiped by a 403 and by sign-out", async ({ page, context, provoke }) => {
@@ -1575,6 +1598,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     const banner = page.getByRole("region", { name: "Unsaved inventory drafts" });
     await expect(banner.getByText(`Ingredient edit: ${name("Gin")}`, { exact: true })).toBeVisible();
     await box.fill("");
+    await editRow(page, "Gin Sent").click();
     await expect(form.getByLabel("Name")).toHaveValue(name("Gin"));
   });
 
@@ -1583,13 +1607,15 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     const gin = await seedIngredient("Gin", [{ brand: "Old Brand" }]);
     await seedIngredient("Rum");
     await page.goto("/admin/inventory");
-    await page.getByRole("button", { name: "Edit Old Brand" }).click();
+    await editRow(page, "Gin").click();
+    await page.getByRole("dialog").getByRole("button", { name: "Edit Old Brand" }).click();
     const form = page.getByRole("form", { name: /^Edit bottle/ });
     await form.getByLabel("Brand name").fill("Sent Brand");
     const release = await hold(page, "**/api/v1/bottles/*", "PATCH");
     await form.getByRole("button", { name: "Save", exact: true }).click();
     await expect(form.getByRole("button", { name: "Saving…" })).toBeVisible();
     await form.getByLabel("Brand name").fill("Old Brand");
+    await closeSheet(page);
     const box = page.getByLabel("Search ingredients");
     await search(page, box, "ingredients", name("Rum"));
     await expect(form).toHaveCount(0);
@@ -1597,6 +1623,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(page.getByRole("status").getByText("Bottle saved.")).toBeVisible();
     expect(await draftKeys(page)).toEqual([`hb_draft:inventory:bottle:${gin.bottleIds[0]}`]);
     await box.fill("");
+    await editRow(page, "Gin").click();
+    await page.getByRole("dialog").getByRole("button", { name: "Edit Sent Brand" }).click();
     await expect(form.getByLabel("Brand name")).toHaveValue("Old Brand");
   });
 
@@ -1606,18 +1634,21 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await seedIngredient("Gin");
     await seedIngredient("Rum");
     await page.goto("/admin/inventory");
-    await page.getByRole("button", { name: `Edit ${name("Gin")}` }).click();
+    await editRow(page, "Gin").click();
     const form = page.getByRole("form", { name: /^Edit ingredient/ });
     await form.getByLabel("Name").fill(name("Gin Sent"));
     const release = await holdFailure(page, "**/api/v1/ingredients/*", "PATCH");
     await form.getByRole("button", { name: "Save", exact: true }).click();
     await form.getByLabel("Name").fill(name("Gin"));
+    await closeSheet(page);
     const box = page.getByLabel("Search ingredients");
     await search(page, box, "ingredients", name("Rum"));
     await expect(form).toHaveCount(0);
     await release();
     await expect.poll(() => draftKeys(page)).toEqual([]);
     await expect(page.getByRole("region", { name: "Unsaved inventory drafts" })).toHaveCount(0);
+    // The form is gone, so the refusal is reported in a toast.
+    await expect(page.getByRole("alert").filter({ hasText: `Couldn’t save ${name("Gin")}.` })).toBeVisible();
   });
 
   coHostTest("#336: a card reopened before the save answers keeps the revert", async ({ page, context }) => {
@@ -1625,14 +1656,17 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     const { form, box, release } = await leaveMidSave(page, name("Gin"));
     const stored = await draftKeys(page);
     await box.fill("");
+    await editRow(page, "Gin").click();
     await expect(form.getByText("Restored unsaved draft")).toBeVisible();
     expect(await draftKeys(page)).toEqual(stored);
     release();
     await expect(savedToast(page)).toBeVisible();
+    await closeSheet(page);
     await search(page, box, "ingredients", name("Rum"));
     await expect(form).toHaveCount(0);
     expect(await draftKeys(page)).toEqual(stored);
     await box.fill("");
+    await editRow(page, "Gin Sent").click();
     await expect(form.getByLabel("Name")).toHaveValue(name("Gin"));
   });
 
@@ -1642,12 +1676,13 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await seedIngredient("Gin");
     await seedIngredient("Rum");
     await page.goto("/admin/inventory");
-    await page.getByRole("button", { name: `Edit ${name("Gin")}` }).click();
+    await editRow(page, "Gin").click();
     const form = page.getByRole("form", { name: /^Edit ingredient/ });
     await form.getByLabel("Name").fill(name("Gin Sent"));
     const held = await holdLost(page, "**/api/v1/ingredients/*", "PATCH");
     await form.getByRole("button", { name: "Save", exact: true }).click();
     await form.getByLabel("Name").fill(name("Gin"));
+    await closeSheet(page);
     const box = page.getByLabel("Search ingredients");
     await search(page, box, "ingredients", name("Rum"));
     await expect(form).toHaveCount(0);
@@ -1655,6 +1690,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await held.release();
     expect(await draftKeys(page)).toHaveLength(1);
     await box.fill("");
+    // The server committed the rename, though no response said so.
+    await editRow(page, "Gin Sent").click();
     await expect(form.getByLabel("Name")).toHaveValue(name("Gin"));
   });
 

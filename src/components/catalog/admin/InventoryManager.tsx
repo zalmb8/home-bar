@@ -3,7 +3,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Pager, useHydrated } from "@/components/access/ui";
-import { Button, Chip, errorTextClass, inputFieldClass, surfaceCardClass, textClass, useToast } from "@/components/ui";
+import {
+  Button,
+  Chip,
+  describeActionError,
+  errorTextClass,
+  inputFieldClass,
+  surfaceCardClass,
+  textClass,
+  useToast,
+} from "@/components/ui";
 import type { IngredientResource, StockedBottleSummary } from "@/modules/catalog/read-service";
 
 import { describe } from "./api";
@@ -68,17 +77,15 @@ export function InventoryManager({
     for (const item of [...opened, ...list.page.items]) records.current.set(item.id, item);
   }, [opened, list.page.items]);
 
-  // Only the newest count read is used, and a stock change during one starts another.
-  const countRead = useRef({ latest: 0, inFlight: false });
+  // Only the newest count read is used.
+  const countRead = useRef(0);
   const reconcileCounts = useCallback(async () => {
-    const read = ++countRead.current.latest;
-    countRead.current.inFlight = true;
+    const read = ++countRead.current;
     const [ready, out] = await Promise.all([
       call<Total>("/api/v1/cocktails?limit=1"),
       call<Total>("/api/v1/ingredients?inStock=false&limit=1"),
     ]);
-    if (read !== countRead.current.latest) return;
-    countRead.current.inFlight = false;
+    if (read !== countRead.current) return;
     if (ready.ok && out.ok) {
       setCounts({
         makeableCocktailCount: ready.data.pagination.total,
@@ -129,7 +136,9 @@ export function InventoryManager({
 
     if (!result.ok) {
       const detail = isSignedOut(result) ? "Sign in again." : describe(result);
-      toaster.show({ message: `Could not ${undo ? "undo" : "update"} ${name}. ${detail}`, tone: "error" });
+      toaster.show({ message: describeActionError(`${undo ? "undo" : "update"} ${name}`, detail), tone: "error" });
+      // A lost response may still have saved.
+      void reconcileCounts();
       return;
     }
     const { affectedMakeableCocktailCount: affected } = result.data;
@@ -144,7 +153,8 @@ export function InventoryManager({
       ...current,
       makeableCocktailCount: current.makeableCocktailCount + (next ? affected : -affected),
     }));
-    if (countRead.current.inFlight) void reconcileCounts();
+    // The server's totals win: a retried save reports no drinks affected.
+    void reconcileCounts();
     if (undo) return;
     toaster.show({
       message: stockMessage(name, next, affected),
@@ -292,6 +302,7 @@ export function InventoryManager({
           apply={apply}
           onStep={setStep}
           toast={notify}
+          toastError={(message) => void toaster.show({ message, tone: "error" })}
           onSaveSettled={refreshDrafts}
           onCreated={() => {
             list.reload();
@@ -302,6 +313,7 @@ export function InventoryManager({
             setStep(null);
             setOpened((current) => current.filter((one) => one.id !== id));
             records.current.delete(id);
+            setPage((page) => ({ ...page, items: page.items.filter((one) => one.id !== id) }));
             list.reload();
             void reconcileCounts();
           }}
