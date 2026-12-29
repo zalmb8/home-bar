@@ -10,6 +10,7 @@ import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type Sear
 import { noticeClass, secondaryLink, stockLabel, stockPill, tagPill, textLink } from "@/components/catalog/styles";
 import type { CocktailDetail } from "@/components/catalog/types";
 import { CocktailReviewsSection } from "@/components/reviews/CocktailReviewsSection";
+import { PAGE_CONTAINER } from "@/components/ui/frame";
 import { getCocktailDetail } from "@/modules/catalog/read-service";
 import { listVisibleReviews } from "@/modules/reviews/projections";
 
@@ -94,10 +95,10 @@ export default async function CocktailDetailPage({
   return (
     <>
       <CatalogHeader auth={auth} returnTo={returnTo} />
-      <main className="mx-auto w-full max-w-5xl space-y-3 px-4 py-3 break-words">
+      <main className={`${PAGE_CONTAINER} space-y-3 py-3 break-words`}>
         <AuthErrorNotice code={query.authError} returnTo={returnTo} canRetry={auth.principalType === "GUEST_PASS"} />
         {cocktail.isMakeable ? (
-          <CatalogBackLink className={textLink}>
+          <CatalogBackLink className={`${textLink} -ml-2`}>
             ← Makeable Cocktails
           </CatalogBackLink>
         ) : (

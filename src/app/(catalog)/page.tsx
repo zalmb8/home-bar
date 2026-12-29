@@ -10,6 +10,7 @@ import { CocktailCard } from "@/components/catalog/CocktailCard";
 import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
 import { secondaryLink } from "@/components/catalog/styles";
 import { UnavailableNoticeBanner } from "@/components/catalog/UnavailableNoticeBanner";
+import { PAGE_CONTAINER } from "@/components/ui/frame";
 import { getCatalogFilterFacets, listCocktails, type CocktailSort } from "@/modules/catalog/read-service";
 
 export const dynamic = "force-dynamic";
@@ -102,7 +103,7 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
   return (
     <>
       <CatalogHeader auth={auth} returnTo={returnTo} />
-      <main className="mx-auto w-full max-w-5xl space-y-3 px-4 py-3">
+      <main className={`${PAGE_CONTAINER} space-y-3 py-3`}>
         <h1 className="sr-only">Cocktails</h1>
         <AuthErrorNotice
           code={params.authError}

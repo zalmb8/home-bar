@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { signInHref } from "@/components/access/format";
+import { PAGE_CONTAINER } from "@/components/ui/frame";
 import type { AuthContext } from "@/modules/access/types";
 
 import { GuestSignOut, ReviewDraftOwnerSweep } from "./CatalogSession";
@@ -9,8 +10,8 @@ import { textLink } from "./styles";
 /** Brand plus what fits the caller: one link, or a Guest's name and Sign out. `returnTo` is the current path. */
 export function CatalogHeader({ auth, returnTo }: { auth: AuthContext; returnTo: string }) {
   return (
-    <header className="border-b border-neutral-800 px-4 py-1">
-      <div className="mx-auto flex min-h-[44px] max-w-5xl flex-wrap items-center justify-between gap-x-2">
+    <header className="border-b border-border-subtle py-1">
+      <div className={`${PAGE_CONTAINER} flex min-h-[44px] flex-wrap items-center justify-between gap-x-2`}>
         <Link href="/" prefetch={false} className="inline-flex min-h-[44px] shrink-0 items-center text-lg font-semibold">
           Home Bar
         </Link>
