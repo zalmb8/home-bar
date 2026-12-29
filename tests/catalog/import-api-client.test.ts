@@ -269,6 +269,7 @@ describe("ImportApiClient requests", () => {
     await client.uploadCocktailPhoto("c1", { ...photo, isHero: false, displayOrder: 0, altText: "A sour" });
     await client.uploadCocktailPhoto("c1", { ...photo, fileBytes: new Uint8Array([9]), altText: null });
 
+    expect([calls[0]!.init.method, calls[0]!.url]).toEqual(["POST", `${ORIGIN}/api/v1/cocktails/c1/photos`]);
     const form = calls[0]!.init.body as FormData;
     expect(form.get("isHero")).toBe("false");
     expect(form.get("displayOrder")).toBe("0");
@@ -280,6 +281,28 @@ describe("ImportApiClient requests", () => {
     const keys = calls.map((call) => call.headers["Idempotency-Key"]);
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("gives uploads the server treats as identical the same key", async () => {
+    const { client, calls } = setup(() => json(201, {}));
+    const photo = { fileBytes: new Uint8Array([1]), filename: "a.jpg", mimeType: "image/jpeg" };
+    await client.uploadCocktailPhoto("c1", photo);
+    await client.uploadCocktailPhoto("c1", { ...photo, isHero: false, altText: "  " });
+    await client.uploadCocktailPhoto("c1", { ...photo, altText: "A sour" });
+    await client.uploadCocktailPhoto("c1", { ...photo, altText: " A sour " });
+
+    const keys = calls.map((call) => call.headers["Idempotency-Key"]);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[3]).toBe(keys[2]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("slows the next write when the server reports none remaining", async () => {
+    const { client, clock } = setup([json(200, {}, { "X-RateLimit-Remaining": "0" }), json(200, {})]);
+    await client.setBottleStock("b1", true);
+    expect(clock.sleeps).toEqual([]);
+    await client.setBottleStock("b1", false);
+    expect(clock.sleeps).toEqual([2_000]);
   });
 
   it("paces uploads with the photo bucket and photo edits with the write bucket", async () => {
@@ -376,6 +399,15 @@ describe("retries and errors", () => {
     expectNoSecrets(error);
   });
 
+  it("names the cause's code in a network error, without the cause", async () => {
+    const cause = Object.assign(new Error("getaddrinfo ENOTFOUND bar.example.com"), { code: "ENOTFOUND" });
+    const { client } = setup(() => new TypeError("fetch failed", { cause }), { maxRetries: 0 });
+    const error = await caught(client.getCocktailDetail("c1"));
+    expect(error.message).toContain("fetch failed (ENOTFOUND)");
+    expect(error.cause).toBeUndefined();
+    expectNoSecrets(error);
+  });
+
   it("aborts a hung request after the timeout", async () => {
     const hang = vi.fn(
       (_url: unknown, init?: RequestInit) =>
@@ -416,6 +448,18 @@ describe("retries and errors", () => {
     const error = await caught(client.getCocktailDetail("c1"));
     expect(error.details).toEqual({ fields: ["[REDACTED] [REDACTED]"] });
     expectNoSecrets(error);
+  });
+
+  it("redacts nested details when the host matches a JSON escape letter", async () => {
+    // Serialized, the newline before "as" reads as the host "nas".
+    const details = { "nas key": ["line\nas", { at: "https://nas/api", count: 2, none: null }] };
+    const reply = json(422, { error: { code: "VALIDATION_ERROR", message: "bad", details } });
+    const client = new ImportApiClient({ origin: "https://nas", token: TOKEN }, { fetch: async () => reply });
+    const error = await caught(client.getCocktailDetail("c1"));
+    expect(error).toMatchObject({ status: 422, code: "VALIDATION_ERROR" });
+    expect(error.details).toEqual({
+      "[REDACTED] key": ["line\nas", { at: "[REDACTED]/api", count: 2, none: null }],
+    });
   });
 
   it("keeps the token and origin out of a serialized client", () => {

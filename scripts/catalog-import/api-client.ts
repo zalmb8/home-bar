@@ -25,6 +25,8 @@ export class ImportConfigError extends Error {
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const TOKEN_FORMAT = /^hb_tok_[\x21-\x7e]+$/;
 const REDACTED = "[REDACTED]";
+// The value may have come from either variable.
+const ORIGIN_VARS = "HOME_BAR_ORIGIN (or APP_ORIGIN)";
 
 function normalizeOrigin(raw: string): string {
   let url: URL;
@@ -32,13 +34,13 @@ function normalizeOrigin(raw: string): string {
     url = new URL(raw);
   } catch {
     // The URL parser's own error quotes its input, so it is not rethrown.
-    throw new ImportConfigError("HOME_BAR_ORIGIN is not a valid URL.");
+    throw new ImportConfigError(`${ORIGIN_VARS} is not a valid URL.`);
   }
-  if (url.username || url.password) throw new ImportConfigError("HOME_BAR_ORIGIN must not contain credentials.");
-  if (/[?#]/.test(raw)) throw new ImportConfigError("HOME_BAR_ORIGIN must not contain a query or fragment.");
-  if (url.pathname !== "" && url.pathname !== "/") throw new ImportConfigError("HOME_BAR_ORIGIN must not have a path.");
+  if (url.username || url.password) throw new ImportConfigError(`${ORIGIN_VARS} must not contain credentials.`);
+  if (/[?#]/.test(raw)) throw new ImportConfigError(`${ORIGIN_VARS} must not contain a query or fragment.`);
+  if (url.pathname !== "" && url.pathname !== "/") throw new ImportConfigError(`${ORIGIN_VARS} must not have a path.`);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))) {
-    throw new ImportConfigError("HOME_BAR_ORIGIN must use https (http is allowed for loopback hosts only).");
+    throw new ImportConfigError(`${ORIGIN_VARS} must use https (http is allowed for loopback hosts only).`);
   }
   return url.origin;
 }
@@ -545,10 +547,11 @@ export class ImportApiClient {
     if (displayOrder !== undefined) form.set("displayOrder", String(displayOrder));
     if (altText != null) form.set("altText", altText);
     // The multipart boundary differs on every send, so the key hashes what the server compares.
+    // Defaults and trimming match the server, so requests it treats as identical share a key.
     const payload = canonicalJson({
-      isHero: isHero ?? null,
+      isHero: isHero ?? false,
       displayOrder: displayOrder ?? null,
-      altText: altText ?? null,
+      altText: altText?.trim() || null,
       sha256: createHash("sha256").update(fileBytes).digest("hex"),
     });
     return this.request({
@@ -604,6 +607,16 @@ export class ImportApiClient {
     return redactImportSecrets(text, { token: this.#token, origin: this.#origin });
   }
 
+  /** Walks the value, because redacting serialized JSON can break its escapes. */
+  private redactDeep(value: unknown): unknown {
+    if (typeof value === "string") return this.redact(value);
+    if (Array.isArray(value)) return value.map((entry) => this.redactDeep(entry));
+    if (!value || typeof value !== "object") return value;
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [this.redact(key), this.redactDeep(entry)]),
+    );
+  }
+
   private failure(status: number, code: string, message: string, retryable = false): ImportApiError {
     return new ImportApiError({ status, code, message: this.redact(message), retryable });
   }
@@ -627,7 +640,10 @@ export class ImportApiClient {
           continue;
         }
         // The original error is not attached: it and its cause can name the host.
-        const reason = error instanceof Error ? error.message : String(error);
+        let reason = error instanceof Error ? error.message : String(error);
+        // fetch reports only "fetch failed"; the cause's code says why.
+        const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+        if (typeof code === "string") reason += ` (${code})`;
         throw this.failure(0, "NETWORK_ERROR", `${label} failed: ${reason}`, true);
       }
 
@@ -699,7 +715,7 @@ export class ImportApiClient {
       requestId: typeof envelope.requestId === "string" ? this.redact(envelope.requestId) : null,
       details:
         envelope.details && typeof envelope.details === "object"
-          ? (JSON.parse(this.redact(JSON.stringify(envelope.details))) as Record<string, unknown>)
+          ? (this.redactDeep(envelope.details) as Record<string, unknown>)
           : null,
     };
     return status === 401 || status === 403 ? new ImportAuthError(init) : new ImportApiError(init);
