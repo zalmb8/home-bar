@@ -1,6 +1,6 @@
 // CTR-003 Catalog Viewer reads (STR-020), shared by the GET routes and by server components.
 // Callers authenticate first. Each read runs on one snapshot, so filters and hydrated fields agree.
-import { and, asc, count, desc, eq, inArray, is, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, is, ne, or, sql, type SQL } from "drizzle-orm";
 import { PgTransaction } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
@@ -40,6 +40,7 @@ import {
   INGREDIENT_SORTS,
   type bottleListItem,
   type bottleSummary as bottleSummarySchema,
+  type catalogFacets,
   type cocktailCard,
   type cocktailDetail,
   type ingredientListItem,
@@ -61,7 +62,7 @@ interface Page {
   offset: number;
 }
 
-export interface CocktailListQuery extends Page {
+export interface CocktailFacetsQuery {
   makeableOnly: boolean;
   q: string | null;
   brand: string | null;
@@ -70,6 +71,9 @@ export interface CocktailListQuery extends Page {
   baseSpirits: string[];
   flavorProfiles: string[];
   tags: string[];
+}
+
+export interface CocktailListQuery extends CocktailFacetsQuery, Page {
   sort: CocktailSort;
 }
 
@@ -92,6 +96,7 @@ export interface BottleListQuery extends Page {
 export type PhotoVariant = z.infer<typeof variant>;
 export type PhotoVariants = z.infer<typeof variants>;
 export type CocktailCard = z.infer<typeof cocktailCard>;
+export type CatalogFacets = z.infer<typeof catalogFacets>;
 export type RecipeBottle = z.infer<typeof recipeBottleSchema>;
 export type CocktailDetail = z.infer<typeof cocktailDetail>;
 export type CocktailDetailRecipeItem = CocktailDetail["recipeItems"][number];
@@ -236,9 +241,8 @@ function parseAll<T extends object>(parsers: { [K in keyof T]: () => T[K] }): T 
   return result as T;
 }
 
-export function parseCocktailListQuery(searchParams: URLSearchParams): CocktailListQuery {
-  const { page, ...query } = parseAll<Omit<CocktailListQuery, keyof Page> & { page: Page }>({
-    page: () => parsePaginationParams(searchParams),
+function cocktailFilterParsers(searchParams: URLSearchParams) {
+  return {
     makeableOnly: () => parseStrictBooleanParam(searchParams, "makeableOnly", true),
     q: () => parseSearchParam(searchParams),
     brand: () => parseBrandParam(searchParams),
@@ -247,9 +251,21 @@ export function parseCocktailListQuery(searchParams: URLSearchParams): CocktailL
     baseSpirits: () => parseFacet(searchParams, "baseSpirit"),
     flavorProfiles: () => parseFacet(searchParams, "flavorProfile"),
     tags: () => parseFacet(searchParams, "tag"),
+  };
+}
+
+export function parseCocktailListQuery(searchParams: URLSearchParams): CocktailListQuery {
+  const { page, ...query } = parseAll<Omit<CocktailListQuery, keyof Page> & { page: Page }>({
+    page: () => parsePaginationParams(searchParams),
+    ...cocktailFilterParsers(searchParams),
     sort: () => parseSortParam(searchParams, COCKTAIL_SORTS, "name"),
   });
   return { ...page, ...query };
+}
+
+/** The filters of `parseCocktailListQuery`; pagination and sort are ignored. */
+export function parseCocktailFacetsQuery(searchParams: URLSearchParams): CocktailFacetsQuery {
+  return parseAll<CocktailFacetsQuery>(cocktailFilterParsers(searchParams));
 }
 
 export function parseIngredientListQuery(searchParams: URLSearchParams): IngredientListQuery {
@@ -407,7 +423,7 @@ function variantsOf(photo: typeof cocktailPhotos.$inferSelect): PhotoVariants {
 // Spelled out: Drizzle drops the table name in some join-free positions, rebinding "id" in a subquery.
 const cocktailId = sql`cocktails.id`;
 
-function cocktailFilters(query: CocktailListQuery): SQL | undefined {
+function cocktailFilters(query: CocktailFacetsQuery): SQL | undefined {
   const { makeableOnly, q, brand, bottleId, ingredientIds, baseSpirits, flavorProfiles, tags } = query;
   return and(
     makeableOnly ? cocktailIsMakeableSql(cocktails.id) : undefined,
@@ -473,35 +489,161 @@ async function pageOfCocktails(query: CocktailListQuery, tx: DbExecutor, request
   return { rows: ids.map((id) => byId.get(id)!), ratingOf, total: matching.length };
 }
 
+/** Cards in the order of `rows`. Without a `search`, `matchedBottles` is empty. */
+async function hydrateCards(
+  rows: Array<typeof cocktails.$inferSelect>,
+  ratingOf: (id: string) => AggregateRating,
+  search: CocktailListQuery | null,
+  tx: DbExecutor,
+): Promise<CocktailCard[]> {
+  const ids = rows.map((row) => row.id);
+  const recipes = await loadRecipes(ids, tx);
+  const photos = await photosByCocktail(ids, tx);
+  const usedIngredients = [...recipes.values()].flat().map((item) => item.ingredientId);
+  const candidates = search ? await bottleCandidates([...new Set(usedIngredients)], search, tx) : [];
+
+  return rows.map((row): CocktailCard => {
+    const recipe = recipes.get(row.id) ?? [];
+    const gallery = photos.get(row.id) ?? [];
+    const hero = gallery.find((photo) => photo.isHero);
+    return {
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      baseSpirit: row.baseSpirit,
+      flavorProfiles: row.flavorProfiles,
+      tags: row.tags,
+      ...computeCocktailMakeableState(recipe),
+      photoCount: gallery.length,
+      heroPhoto: hero ? { id: hero.id, altText: hero.altText, variants: variantsOf(hero) } : null,
+      aggregateRating: ratingOf(row.id),
+      matchedBottles: search ? computeMatchedBottles(recipe, candidates, search) : [],
+      ...timestamps(row),
+    };
+  });
+}
+
 export async function listCocktails(query: CocktailListQuery, txOrDb: DbExecutor = db, requestId?: string) {
   return onSnapshot(txOrDb, async (tx) => {
     const { rows, ratingOf, total } = await pageOfCocktails(query, tx, requestId);
-    const ids = rows.map((row) => row.id);
-    const recipes = await loadRecipes(ids, tx);
-    const photos = await photosByCocktail(ids, tx);
-    const usedIngredients = [...recipes.values()].flat().map((item) => item.ingredientId);
-    const candidates = await bottleCandidates([...new Set(usedIngredients)], query, tx);
+    return buildPaginatedResponse(await hydrateCards(rows, ratingOf, query, tx), total, query);
+  });
+}
 
-    const items = rows.map((row): CocktailCard => {
-      const recipe = recipes.get(row.id) ?? [];
-      const gallery = photos.get(row.id) ?? [];
-      const hero = gallery.find((photo) => photo.isHero);
-      return {
-        id: row.id,
-        name: row.name,
-        description: row.description,
-        baseSpirit: row.baseSpirit,
-        flavorProfiles: row.flavorProfiles,
-        tags: row.tags,
-        ...computeCocktailMakeableState(recipe),
-        photoCount: gallery.length,
-        heroPhoto: hero ? { id: hero.id, altText: hero.altText, variants: variantsOf(hero) } : null,
-        aggregateRating: ratingOf(row.id),
-        matchedBottles: computeMatchedBottles(recipe, candidates, query),
-        ...timestamps(row),
-      };
+// ---------------------------------------------------------------------------
+// Facet counts
+// ---------------------------------------------------------------------------
+
+async function countCocktails(query: CocktailFacetsQuery, tx: DbExecutor): Promise<number> {
+  const [counted] = await tx.select({ total: count() }).from(cocktails).where(cocktailFilters(query));
+  return counted!.total;
+}
+
+/**
+ * Every value of one facet group in the catalog, plus the selected ones, each with the number of
+ * cocktails matching the query once this group's own selection is cleared.
+ */
+async function facetCounts(
+  group: "baseSpirits" | "flavorProfiles" | "tags",
+  values: SQL,
+  query: CocktailFacetsQuery,
+  tx: DbExecutor,
+) {
+  const matches = cocktailFilters({ ...query, [group]: [] }) ?? sql`true`;
+  const { rows } = await tx.execute<{ value: string; count: number }>(sql`
+    SELECT f.value, COUNT(DISTINCT f.id) FILTER (WHERE f.matches)::int AS "count"
+    FROM (
+      SELECT ${cocktails.id} AS id, ${values} AS value, (${matches}) AS matches FROM ${cocktails}
+      UNION ALL
+      SELECT NULL::uuid, unnest(${textArray(query[group])}), false
+    ) f
+    WHERE f.value IS NOT NULL
+    GROUP BY f.value
+    ORDER BY ${byName(sql`f.value`)}
+  `);
+  return rows;
+}
+
+/** Live match totals and disjunctive facet counts, filtered exactly as `listCocktails` filters. */
+export async function getCatalogFacetCounts(
+  query: CocktailFacetsQuery,
+  txOrDb: DbExecutor = db,
+): Promise<CatalogFacets> {
+  return onSnapshot(txOrDb, async (tx) => {
+    const makeableTotal = await countCocktails({ ...query, makeableOnly: true }, tx);
+    const allTotal = await countCocktails({ ...query, makeableOnly: false }, tx);
+    return {
+      total: query.makeableOnly ? makeableTotal : allTotal,
+      makeableTotal,
+      allTotal,
+      baseSpirits: await facetCounts("baseSpirits", sql`${cocktails.baseSpirit}`, query, tx),
+      flavorProfiles: await facetCounts("flavorProfiles", sql`unnest(${cocktails.flavorProfiles})`, query, tx),
+      tags: await facetCounts("tags", sql`unnest(${cocktails.tags})`, query, tx),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Related drinks
+// ---------------------------------------------------------------------------
+
+const sharedCount = (mine: ReadonlySet<string>, theirs: string[]) =>
+  [...new Set(theirs)].filter((value) => mine.has(value)).length;
+
+/**
+ * Other Makeable cocktails, most similar first: same base spirit +4, each shared flavor +2, tag +1
+ * and canonical ingredient +1. `fallbackToAnyMakeable` also admits unrelated ones, after the related.
+ */
+export async function getRelatedMakeableCocktails(
+  id: string,
+  opts: { limit?: number; fallbackToAnyMakeable?: boolean; requestId?: string } = {},
+  txOrDb: DbExecutor = db,
+): Promise<CocktailCard[]> {
+  const { limit = 4, fallbackToAnyMakeable = false, requestId } = opts;
+  if (!isUuid(id)) return [];
+  return onSnapshot(txOrDb, async (tx) => {
+    const [source] = await tx.select().from(cocktails).where(eq(cocktails.id, id));
+    if (!source) return [];
+    // Name order, which the stable sort below keeps among equal scores and ratings.
+    const candidates = await tx
+      .select()
+      .from(cocktails)
+      .where(and(ne(cocktails.id, source.id), cocktailIsMakeableSql(cocktails.id)))
+      .orderBy(COCKTAIL_ORDER.name, asc(cocktails.id));
+    if (candidates.length === 0) return [];
+
+    const items = await tx
+      .select({ cocktailId: recipeItems.cocktailId, ingredientId: recipeItems.ingredientId })
+      .from(recipeItems)
+      .where(inArray(recipeItems.cocktailId, [source.id, ...candidates.map((row) => row.id)]));
+    const ingredientsOf = groupBy(items, (item) => item.cocktailId);
+    const ingredientIds = (cocktail: string) => (ingredientsOf.get(cocktail) ?? []).map((item) => item.ingredientId);
+
+    const ingredients = new Set(ingredientIds(source.id));
+    const flavors = new Set(source.flavorProfiles);
+    const tags = new Set(source.tags);
+    const scored = candidates.map((row) => ({
+      row,
+      score:
+        (source.baseSpirit !== null && row.baseSpirit === source.baseSpirit ? 4 : 0) +
+        2 * sharedCount(flavors, row.flavorProfiles) +
+        sharedCount(tags, row.tags) +
+        sharedCount(ingredients, ingredientIds(row.id)),
+    }));
+    const eligible = fallbackToAnyMakeable ? scored : scored.filter(({ score }) => score > 0);
+
+    const ratingOf = await ratingsFor(eligible.map(({ row }) => row.id), tx, requestId);
+    eligible.sort((a, b) => {
+      const left = ratingOf(a.row.id);
+      const right = ratingOf(b.row.id);
+      return (
+        b.score - a.score ||
+        Number(left.averageRating === null) - Number(right.averageRating === null) ||
+        (right.averageRating ?? 0) - (left.averageRating ?? 0) ||
+        right.reviewCount - left.reviewCount
+      );
     });
-    return buildPaginatedResponse(items, total, query);
+    return hydrateCards(eligible.slice(0, limit).map(({ row }) => row), ratingOf, null, tx);
   });
 }
 
