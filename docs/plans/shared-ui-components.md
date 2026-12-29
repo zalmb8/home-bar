@@ -27,12 +27,12 @@ Defined via Tailwind v4 `@theme` + `:root` CSS custom properties so every compon
 | Primary text | `--color-ink` | `#F7E6D8` | 15.2:1 on `bg`, 12.6:1 on `surface` |
 | Muted text | `--color-ink-muted` | `#C2A898` | 7.5:1 on `bg`, 6.2:1 on `surface` |
 | Subtle border / divider | `--color-border-subtle` | `#4A362D` | Card hairlines & row dividers |
-| Control border (inputs, outline buttons, chips) | `--color-border-control` | `#856758` | >= 3.1:1 against both `bg` and `surface` (WCAG 1.4.11) |
+| Control border (inputs, outline buttons, chips) | `--color-border-control` | `#8A6B5C` | 3.16:1 on `surface`, 3.81:1 on `bg` (WCAG 1.4.11) |
 | Primary accent (1 main action per view/sheet) | `--color-accent` | `#FF9A5C` | Dark ink `#1A1210` = 8.8:1; hover `#FFA870`, active `#EB8547` |
 | Accent 2 (stars, warning/missing) | `--color-accent-2` | `#FFD27A` | Distinct from `#FF9A5C` accent and crimson danger |
 | Ready / in-stock semantic | `--color-ready` | `#5EE38E` | Border `#388757`, tint `rgba(94, 227, 142, 0.12)` |
 | Warning / missing tint & border | `--color-warn-border` | `#A8823B` | Tint `rgba(255, 210, 122, 0.12)` |
-| Destructive / error semantic | `--color-danger` | `#FF7B7B` | Clearly red/cool vs. Apricot; border `#C44545`, solid `#D93838` w/ `#FFF5F5` ink |
+| Destructive / error semantic | `--color-danger` | `#FF7B7B` | Clearly red/cool vs. Apricot; border `#C44545`, solid `#C93030` w/ `#FFF5F5` ink (4.97:1 rest / 4.52:1 pressed) |
 
 - **Typography scale (`#283`, outside TV):** 4 roles — `title` (`24px` semibold), `heading` (`18px` semibold), `body` (`15px` regular / `14px` medium controls), `small` (`12px` medium muted). No uppercase eyebrow labels.
 - **Borders & concentric corners (`#284`):** One level of card (`rounded-xl` / `14px`) with `1px` `border-subtle` dividers inside — never bordered boxes nested inside cards. Inner controls use `rounded-lg` (`10px`) with `border-control` (`>= 3:1`); pills/chips/switches use `rounded-full`.
@@ -100,7 +100,7 @@ All primitives live under `src/components/ui/` with a clean barrel export `src/c
 
 ## Decision Log
 
-- `2026-12-29`: **Palette (#241)** — Approved **Apricot** (`#1A1210` bg, `#30221C` surface, `#F7E6D8` text, `#FF9A5C` accent, `#FFD27A` accent-2) with semantic companions: muted `#C2A898`, control border `#856758` (`>= 3.1:1`), green ready `#5EE38E`, gold accent-2 missing/warning `#FFD27A`, crimson danger `#FF7B7B`/`#D93838`.
+- `2026-12-29`: **Palette (#241)** — Approved **Apricot** (`#1A1210` bg, `#30221C` surface, `#F7E6D8` text, `#FF9A5C` accent, `#FFD27A` accent-2) with semantic companions: muted `#C2A898`, control border `#8A6B5C` (`3.16:1` on surface, `3.81:1` on bg), green ready `#5EE38E`, gold accent-2 missing/warning `#FFD27A`, crimson danger `#FF7B7B`/`#C93030` (`>= 4.5:1` across rest/hover/pressed).
 - `2026-12-29`: **Prototype gate (#241)** — Reviewed side-by-side HTML mockups directly; execute Waves 1–3 with automated E2E + visual passes (no separate prototype route).
 - `2026-12-29`: **Toasts (#281, COR-N2, COR-N3)** — Always-in-view fixed `Toast` with live regions; show only when it adds info (Undo, off-screen/cross-list effect, or modal-close error).
 - `2026-12-29`: **Color roles & badges (#282, #291)** — Solid Apricot strictly for at most 1 primary button per view/sheet; selected controls use `surface-raised` + subtle ring. Badges mark exceptions only in mostly-normal lists, both states in mixed lists; no fake live dots. Button labels name the object unless immediately adjacent to it.
@@ -117,7 +117,31 @@ All primitives live under `src/components/ui/` with a clean barrel export `src/c
 
 ## Next-Wave Notes
 
-*(Populated by the coordinator between waves from `pr-lens-review` `Active Plan` notes; workers treat this file as read-only during parallel waves.)*
+### From Wave 1 (`#340` `ui-tokens-foundations`)
+- **`COR-N1` (Hydration-safe dates):** `formatHostDateTime`, and `formatGuestDate` with `now`, use the viewer's local time zone. Wave 3 client callers MUST gate behind `useHydrated()` and render `formatUtcDateTime` (or `formatGuestDate` without `now`) until hydrated.
+- **`COR-N2` (`Button` `className`):** `Button` appends `className` without Tailwind class merging. Wave 3 callers MUST pass layout classes only (width, margin, self-alignment), never overriding padding, text size, or color.
+- **`DI-N1` (Retire local date formatters):** Move `LocalTime` (`src/components/access/ui.tsx`), `ReviewDraftBanner.tsx`, and `RestoredBanner` (`src/components/catalog/admin/shared.tsx`) to the shared `src/components/ui/format.ts` helpers in Wave 3.
+- **`SEC-N1` (`describeActionError` detail):** Pass only safe text (`describeFailure(...)` output or fixed strings) as `detail`, never raw errors or stack messages; keep auth and House Code failures intentionally vague per `docs/security.md`.
+
+### From Wave 2 (`#341` `ui-controls`, `#343` `ui-sheet-dialog`, `#344` `ui-toast`)
+- **`ui-controls` (`COR-N1`, `COR-N2`, `COR-N3`, `RES-N1`, `RES-N2`):**
+  - `Skeleton` defaults to `rounded-lg`; use `rounded-full!` if a circular skeleton is ever needed.
+  - Every `Switch` adoption site MUST supply an accessible name (`label` or `aria-label`).
+  - Avoid placing `Badge tone="danger"` directly on `bg-surface-raised` (including hovered rows), where text contrast is `4.35:1`; render it on `bg-surface` or `bg-bg`.
+  - `Switch` uses native `disabled` while `pending`; verify keyboard focus behavior when adopting.
+  - `Skeleton` is `aria-hidden="true"` — pair with `aria-busy` or status text and an error state.
+- **`ui-sheet-dialog` (`COR-N1`, `COR-N2`, `COR-N3`, `COR-N5`, `RES-N1`, `RES-N2`):**
+  - On step swaps (`onBack` / next step) inside `Sheet`, focus the new step's heading or first input so screen readers know the step changed.
+  - When a view closes a `ConfirmDialog` and *then* reloads its list (deleting the triggering row asynchronously, e.g., `DisplaysManager`), pass a stable `returnFocusRef` or `fallbackFocusRef` (e.g., list heading or section action).
+  - React `autoFocus` on children inside `Sheet` is superseded by native `<dialog>` initial focus (Close button); check `IngredientPicker` if moved into a `Sheet`.
+  - `onDismiss` MUST always close the `Sheet`; `busy` removes dismissal paths, so adopters MUST reset `busy` on failure and bound requests.
+  - Wave 3 E2E specs SHOULD verify `Sheet` open, Escape close, and delete-row focus restoration (`COR-N1`).
+- **`ui-toast` (`DI-N1`, `DI-N2`, `SEC-N1`, `COR-N1`, `COR-N2`, `COR-N3`, `RES-N1`):**
+  - Toast `action.onAction` rejections are swallowed by `ToastProvider`; callers MUST catch failures inside `onAction` and call `toast.show({ tone: "error", ... })`, and bound Undo requests.
+  - Toasts survive client-side navigation — **NEVER** put House Codes, Invite Links, API Tokens (`hb_tok_*`), or personal emails in toast messages!
+  - Always show toasts *after* closing any native `<dialog>` `Sheet`/`ConfirmDialog` (native top-layer dialogs sit above fixed `z-50` toasts).
+  - In `adopt-ui-admin`, replace `InventoryManager`'s existing inline/local toast rather than running two toast systems side by side.
+  - Note: one active toast replaces any prior toast (including an unused Undo or unread error).
 
 ## Closeout Distillation Checklist
 
