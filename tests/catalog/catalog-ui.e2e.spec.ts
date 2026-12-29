@@ -829,11 +829,34 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
   const draftKeys = (page: Page) =>
     page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.startsWith("hb_draft:")));
 
-  async function pickIngredient(row: Locator, label: string) {
-    await row.getByRole("button", { name: /(Choose|Change) ingredient/ }).click();
-    await row.getByLabel("Search ingredients").fill(name(label));
-    await row.getByRole("button", { name: name(label), exact: true }).click();
+  /** The recipe item Sheet. */
+  const recipeSheet = (page: Page) => page.getByRole("dialog");
+  const unitField = (sheet: Locator) => sheet.getByRole("textbox", { name: "Unit" });
+  const ingredientRow = (page: Page, position: number) =>
+    page.getByRole("group", { name: `Ingredient ${position}`, exact: true });
+
+  /** Searches in an open picker and takes the result, which leaves the Sheet at its amount step. */
+  async function pickIngredient(sheet: Locator, label: string) {
+    await sheet.getByLabel("Search ingredients").fill(name(label));
+    await sheet.getByRole("button", { name: name(label), exact: true }).click();
   }
+
+  async function addIngredient(page: Page, label: string, unit?: string) {
+    await page.getByRole("button", { name: "+ Add ingredient" }).click();
+    const sheet = recipeSheet(page);
+    await pickIngredient(sheet, label);
+    if (unit) await unitField(sheet).fill(unit);
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await expect(sheet).toHaveCount(0);
+  }
+
+  async function changeIngredient(sheet: Locator, label: string) {
+    await sheet.getByRole("button", { name: "Change ingredient" }).click();
+    await pickIngredient(sheet, label);
+  }
+
+  const openDetails = (page: Page) => page.getByRole("button", { name: /^Details & tags/ }).click();
+  const managePhotos = (page: Page) => page.getByRole("button", { name: "Manage photos" }).click();
 
   /**
    * Types a search and waits for its filtered response. Where every seeded row matches the term, the
@@ -877,35 +900,64 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
 
     await page.goto("/admin/cocktails");
     await page.getByRole("button", { name: "New cocktail" }).click();
-    await expect(page.getByText("Save cocktail first to add photos")).toBeVisible();
+    await expect(page.getByText("Save drink first to add photos")).toBeVisible();
     await page.getByRole("button", { name: "Save cocktail" }).click();
     await expect(page.getByText("Enter a name", { exact: true })).toBeVisible();
     await expect(page.getByText("Add at least one step", { exact: true })).toBeVisible();
+    await expect(page.getByText("Add at least one ingredient", { exact: true })).toBeVisible();
+    // The first bad field takes focus, and each has a jump of its own.
+    await expect(page.getByLabel("Name")).toBeFocused();
+    await expect(page.getByLabel("Name")).toHaveAttribute("aria-invalid", "true");
+    await expect(page.getByLabel("Name")).toHaveClass(/border-danger-border/);
+    const jumps = page.getByRole("navigation", { name: "Fields to fix" });
+    await expect(jumps.getByRole("button")).toHaveText(["Name", "Ingredients", "Steps"]);
+    await jumps.getByRole("button", { name: "Steps" }).click();
+    await expect(page.getByRole("textbox", { name: "Step 1" })).toBeFocused();
+    await assertLayout(page);
     await page.getByLabel("Name").fill(name("Martini"));
     await page.getByRole("textbox", { name: "Step 1" }).fill("Stir with ice.");
+    await expect(jumps.getByRole("button")).toHaveText(["Ingredients"]);
 
-    const row = page.getByRole("group", { name: "Ingredient 1" });
-    const bottle = row.getByLabel("Specific bottle");
-    await pickIngredient(row, "Vodka");
+    const sheet = recipeSheet(page);
+    const bottle = sheet.getByLabel("Specific bottle");
+    await page.getByRole("button", { name: "+ Add ingredient" }).click();
+    await expect(sheet.getByLabel("Search ingredients")).toBeFocused();
+    await assertLayout(page);
+    await pickIngredient(sheet, "Vodka");
     await expect(bottle.locator("option")).toHaveText(["Any in-stock bottle (generic)", "Grey Goose", "Titos"]);
     await bottle.selectOption({ label: "Titos" });
-    await pickIngredient(row, "Gin");
+    await changeIngredient(sheet, "Gin");
     await expect(bottle.locator("option")).toHaveText(["Any in-stock bottle (generic)", "Beefeater"]);
     await expect(bottle).toHaveValue("");
-    await pickIngredient(row, "Syrup");
-    await expect(bottle).toBeDisabled();
+    await changeIngredient(sheet, "Syrup");
+    await expect(bottle).toHaveCount(0);
     await assertLayout(page);
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await expect(page.getByRole("button", { name: "+ Add ingredient" })).toBeFocused();
 
     // Blank quantity is refused for a measured unit and accepted for an unmeasured one.
+    const row = ingredientRow(page, 1);
     await page.getByRole("button", { name: "Save cocktail" }).click();
-    await expect(page.getByText(/Enter a quantity above 0/)).toBeVisible();
-    await row.getByLabel("Unit").fill(" ");
+    await expect(row.getByText(/Enter a quantity above 0/)).toBeVisible();
+    await expect(row.getByRole("button")).toBeFocused();
+    await row.getByRole("button").click();
+    await expect(sheet.getByLabel("Quantity")).toHaveAttribute("aria-invalid", "true");
+    await unitField(sheet).fill(" ");
+    await sheet.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: "Save cocktail" }).click();
-    await expect(page.getByText("Enter a unit", { exact: true })).toBeVisible();
-    await row.getByLabel("Unit").fill("top");
+    await expect(row.getByText(/Enter a unit/)).toBeVisible();
+    await row.getByRole("button").click();
+    await sheet.getByLabel("Quantity").fill("2");
+    await sheet.getByRole("button", { name: "top", exact: true }).click();
+    await expect(sheet.getByLabel("Quantity")).toHaveCount(0);
+    await assertLayout(page);
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await expect(row).toContainText("Top");
     await page.getByRole("button", { name: "Save cocktail" }).click();
     await expect(page.getByText("Cocktail saved.")).toBeVisible();
+    await expect(jumps).toHaveCount(0);
     expect(await draftKeys(page)).toEqual([]);
+    await managePhotos(page);
 
     // A 12 MB file never leaves the browser, and the unsaved edit survives.
     const uploads: string[] = [];
@@ -958,6 +1010,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     ]);
     await expect(gallery).toHaveCount(3);
     await expect(page.getByText("3 / 20")).toBeVisible();
+    await expect(page.getByText("3 photos", { exact: true })).toBeVisible();
     await expect(gallery.nth(0).getByText("Cover", { exact: true })).toBeVisible();
 
     await gallery.nth(1).getByLabel("Alt text for photo 2").fill("Second shot");
@@ -1221,11 +1274,13 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
       await page.getByLabel("Name").fill(name("Draft"));
       await page.getByRole("textbox", { name: "Step 1" }).fill("Shake.");
       const gin = await seedIngredient("Draft Gin", [{ brand: "Draft Brand" }]);
-      const row = page.getByRole("group", { name: "Ingredient 1" });
-      await pickIngredient(row, "Draft Gin");
-      await row.getByLabel("Specific bottle").selectOption({ label: "Draft Brand" });
-      await row.getByLabel("Quantity").fill("2.5");
-      await row.getByLabel("Unit").fill("cl");
+      await page.getByRole("button", { name: "+ Add ingredient" }).click();
+      const sheet = recipeSheet(page);
+      await pickIngredient(sheet, "Draft Gin");
+      await sheet.getByLabel("Specific bottle").selectOption({ label: "Draft Brand" });
+      await sheet.getByLabel("Quantity").fill("2.5");
+      await unitField(sheet).fill("cl");
+      await sheet.getByRole("button", { name: "Done" }).click();
       return gin;
     };
 
@@ -1243,16 +1298,19 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(page.getByText("Restored unsaved draft")).toBeVisible();
     await expect(page.getByLabel("Name")).toHaveValue(name("Draft"));
     await expect(page.getByRole("textbox", { name: "Step 1" })).toHaveValue("Shake.");
-    const restored = page.getByRole("group", { name: "Ingredient 1" });
-    await expect(restored).toContainText(name("Draft Gin"));
+    await expect(ingredientRow(page, 1)).toContainText(name("Draft Gin"));
+    await expect(ingredientRow(page, 1)).toContainText("2.5 cl");
+    await ingredientRow(page, 1).getByRole("button").click();
+    const restored = recipeSheet(page);
     await expect(restored.getByLabel("Quantity")).toHaveValue("2.5");
-    await expect(restored.getByLabel("Unit")).toHaveValue("cl");
+    await expect(unitField(restored)).toHaveValue("cl");
     const pinned = restored.getByLabel("Specific bottle");
     await expect(pinned).toHaveValue(gin.bottleIds[0]!);
     await expect(pinned.locator("option:checked")).toHaveText("Draft Brand");
     const stored = await page.evaluate(() => sessionStorage.getItem("hb_draft:cocktail:new"));
     expect(JSON.parse(stored!).recipeItems[0]).toMatchObject({ ingredientId: gin.id, pinnedBottleId: gin.bottleIds[0] });
     await assertLayout(page);
+    await restored.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: "Discard draft" }).click();
     await expect(page.getByLabel("Name")).toHaveValue("");
     expect(await draftKeys(page)).toEqual([]);
@@ -1347,8 +1405,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
 
     // The picker: by search, and by "Load more".
     await page.getByRole("button", { name: "New cocktail" }).click();
-    const row = page.getByRole("group", { name: "Ingredient 1" });
-    await row.getByRole("button", { name: "Choose ingredient" }).click();
+    await page.getByRole("button", { name: "+ Add ingredient" }).click();
+    const row = recipeSheet(page);
     await search(page, row.getByLabel("Search ingredients"), "ingredients", PREFIX);
     const results = row.getByRole("list", { name: "Ingredient results" }).getByRole("listitem");
     await expect(results).toHaveCount(50);
@@ -1364,15 +1422,18 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await assertLayout(page);
 
     // An existing recipe reads its ingredient by id, though no list page holds it.
+    await unitField(row).fill("top");
+    await row.getByLabel("Specific bottle").selectOption({ label: "Last Brand" });
+    await row.getByRole("button", { name: "Done" }).click();
     await page.getByLabel("Name", { exact: true }).fill(name("Picked"));
     await page.getByRole("textbox", { name: "Step 1" }).fill("Stir.");
-    await row.getByLabel("Unit").fill("top");
-    await row.getByLabel("Specific bottle").selectOption({ label: "Last Brand" });
     await page.getByRole("button", { name: "Save cocktail" }).click();
     await expect(page.getByText("Cocktail saved.")).toBeVisible();
     await page.getByRole("button", { name: "Back to list" }).click();
     await page.getByLabel("Search cocktails").fill(name("Picked"));
     await card(page, "Picked").getByRole("button", { name: "Edit" }).click();
+    await expect(ingredientRow(page, 1)).toContainText("Last Brand");
+    await ingredientRow(page, 1).getByRole("button").click();
     await expect(row.getByLabel("Specific bottle").locator("option:checked")).toHaveText("Last Brand");
   });
 
@@ -1784,9 +1845,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await page.getByRole("button", { name: "New cocktail" }).click();
     await page.getByLabel("Name").fill(name("Slow Save"));
     await page.getByRole("textbox", { name: "Step 1" }).fill("Stir.");
-    const row = page.getByRole("group", { name: "Ingredient 1" });
-    await pickIngredient(row, "Gin");
-    await row.getByLabel("Unit").fill("top");
+    await addIngredient(page, "Gin", "top");
+    await openDetails(page);
     await page.getByLabel("Flavor profiles (up to 10)").fill("smoky");
     await page.getByLabel("Tags (up to 15)").fill("winter");
     await page.reload();
@@ -1821,6 +1881,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await query("UPDATE cocktails SET flavor_profiles = ARRAY['bitter'], tags = ARRAY['classic'] WHERE id = $1", [id]);
     await page.goto("/admin/cocktails");
     await card(page, "Chips").getByRole("button", { name: "Edit" }).click();
+    await openDetails(page);
     await page.getByLabel("Flavor profiles (up to 10)").fill("Smoky");
     await page.getByLabel("Tags (up to 15)").fill("winter");
 
@@ -1870,9 +1931,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     else {
       await page.getByRole("button", { name: "New cocktail" }).click();
       await page.getByRole("textbox", { name: "Step 1" }).fill("Stir.");
-      const row = page.getByRole("group", { name: "Ingredient 1" });
-      await pickIngredient(row, "Gin");
-      await row.getByLabel("Unit").fill("top");
+      await addIngredient(page, "Gin", "top");
     }
     await page.getByLabel("Name").fill(sent);
     const held = await holdResponse(page, id ? `**/api/v1/cocktails/${id}` : "**/api/v1/cocktails", method);
@@ -2184,6 +2243,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     const second = await photo(id, body, 1);
     await page.goto("/admin/cocktails");
     await card(page, "Alt").getByRole("button", { name: "Edit" }).click();
+    await managePhotos(page);
     const gallery = page.getByRole("list", { name: "Gallery" }).getByRole("listitem");
     const first = page.getByLabel("Alt text for photo 1");
     await first.fill("Typed, not saved");
@@ -2213,14 +2273,148 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     );
     await page.goto("/admin/cocktails");
     await card(page, "Pinned").getByRole("button", { name: "Edit" }).click();
-    const row = page.getByRole("group", { name: "Ingredient 1" });
-    await expect(row.getByRole("alert")).toContainText("Could not load bottles.");
-    await expect(row.getByText("Loading bottle…")).toHaveCount(0);
+    const row = ingredientRow(page, 1);
+    await expect(row).toContainText("Specific bottle (not loaded)");
+    await expect(row).not.toContainText("Loading bottle…");
+    await row.getByRole("button").click();
+    const sheet = recipeSheet(page);
+    await expect(sheet.getByRole("alert")).toContainText("Could not load bottles.");
     await assertLayout(page);
     await page.unroute(`**/api/v1/ingredients/${gin.id}`);
-    await row.getByRole("button", { name: "Retry" }).click();
-    await expect(row.getByLabel("Specific bottle").locator("option:checked")).toHaveText("Beefeater");
-    await expect(row.getByRole("alert")).toHaveCount(0);
+    await sheet.getByRole("button", { name: "Retry" }).click();
+    await expect(sheet.getByLabel("Specific bottle").locator("option:checked")).toHaveText("Beefeater");
+    await expect(sheet.getByRole("alert")).toHaveCount(0);
+  });
+
+  coHostTest("#243: a missing ingredient is created from the picker without losing the recipe", async ({
+    page,
+    context,
+    provoke,
+  }) => {
+    await signInCoHost(context);
+    await seedIngredient("Gin");
+    await page.goto("/admin/cocktails");
+    await page.getByRole("button", { name: "New cocktail" }).click();
+    await page.getByLabel("Name").fill(name("Kept"));
+    await page.getByRole("button", { name: "+ Add ingredient" }).click();
+    const sheet = recipeSheet(page);
+    const create = sheet.getByRole("button", { name: /to stock$/ });
+    // An exact match, whatever its case, offers nothing to create.
+    await sheet.getByLabel("Search ingredients").fill(name("Gin").toUpperCase());
+    await expect(sheet.getByRole("button", { name: name("Gin"), exact: true })).toBeVisible();
+    await expect(create).toHaveCount(0);
+    await sheet.getByLabel("Search ingredients").fill(name("Elderflower"));
+    await create.click();
+    await expect(sheet.getByLabel("Name")).toHaveValue(name("Elderflower"));
+    await expect(sheet.getByRole("switch", { name: "In stock now" })).toBeChecked();
+    await expect(sheet.getByRole("group", { name: "Category" }).getByRole("button")).toHaveCount(9);
+    await assertLayout(page);
+
+    // Back returns to the search, which is kept.
+    await sheet.getByRole("button", { name: "Back to search" }).click();
+    await expect(sheet.getByLabel("Search ingredients")).toHaveValue(name("Elderflower"));
+    await create.click();
+
+    provoke(409);
+    await sheet.getByLabel("Name").fill(name("Gin"));
+    await sheet.getByRole("button", { name: "Create & add" }).click();
+    await expect(sheet.getByRole("alert")).toContainText("already exists");
+    await sheet.getByLabel("Name").fill(name("Elderflower"));
+    await sheet.getByRole("button", { name: "liqueur" }).click();
+    await sheet.getByRole("button", { name: "Create & add" }).click();
+
+    await expect(sheet.getByRole("heading", { name: name("Elderflower") })).toBeFocused();
+    await sheet.getByLabel("Quantity").fill("0.75");
+    await sheet.getByRole("switch", { name: "Required" }).click();
+    await assertLayout(page);
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await expect(ingredientRow(page, 1)).toContainText("0.75 oz");
+    await expect(ingredientRow(page, 1)).toContainText("Optional");
+    await expect(page.getByLabel("Name")).toHaveValue(name("Kept"));
+    const [made] = await query("SELECT category, direct_in_stock FROM canonical_ingredients WHERE name = $1", [
+      name("Elderflower"),
+    ]);
+    expect(made).toEqual({ category: "liqueur", direct_in_stock: true });
+
+    // Reorder and remove from the row's Sheet; the last row cannot be removed.
+    await ingredientRow(page, 1).getByRole("button").click();
+    await expect(sheet.getByRole("button", { name: "Remove" })).toBeDisabled();
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await addIngredient(page, "Gin", "dash");
+    await ingredientRow(page, 2).getByRole("button").click();
+    await sheet.getByRole("button", { name: "Move up" }).click();
+    await assertLayout(page);
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await expect(ingredientRow(page, 1)).toContainText(name("Gin"));
+    await ingredientRow(page, 1).getByRole("button").click();
+    await sheet.getByRole("button", { name: "Remove" }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(ingredientRow(page, 1)).toContainText(name("Elderflower"));
+  });
+
+  coHostTest("#243: only a change to an unmeasured unit drops the quantity", async ({ page, context }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Garnished", gin.id);
+    await query("UPDATE recipe_items SET quantity = 2, unit = 'garnish' WHERE cocktail_id = $1", [id]);
+    await page.goto("/admin/cocktails");
+    await card(page, "Garnished").getByRole("button", { name: "Edit" }).click();
+    await ingredientRow(page, 1).getByRole("button").click();
+    const sheet = recipeSheet(page);
+    // Passing through the field.
+    await unitField(sheet).focus();
+    await unitField(sheet).blur();
+    await expect(sheet.getByLabel("Quantity")).toHaveValue("2");
+    await unitField(sheet).press("Enter");
+    await expect(sheet).toHaveCount(0);
+    const saved = page.waitForResponse((response) => response.request().method() === "PUT");
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    expect((await saved).status()).toBe(200);
+    const stored = () => query("SELECT quantity::float AS quantity, unit FROM recipe_items WHERE cocktail_id = $1", [id]);
+    expect(await stored()).toEqual([{ quantity: 2, unit: "garnish" }]);
+
+    // Enter submits without a blur, on an added row too.
+    await page.getByRole("button", { name: "+ Add ingredient" }).click();
+    await pickIngredient(sheet, "Gin");
+    await sheet.getByLabel("Quantity").fill("3");
+    await unitField(sheet).fill("top");
+    await unitField(sheet).press("Enter");
+    await expect(ingredientRow(page, 2)).toContainText("Top");
+    await expect(ingredientRow(page, 2)).not.toContainText("3");
+  });
+
+  coHostTest("#243: a refused save opens Details & tags and jumps to the field", async ({ page, context, provoke }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Refused", gin.id);
+    await page.goto("/admin/cocktails");
+    await card(page, "Refused").getByRole("button", { name: "Edit" }).click();
+    await expect(page.getByLabel("Attribution")).toHaveCount(0);
+    provoke(422);
+    await page.route(`**/api/v1/cocktails/${id}`, (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({
+            status: 422,
+            json: {
+              error: {
+                code: "VALIDATION_ERROR",
+                details: { fields: [{ field: "attribution", message: "Too long" }] },
+              },
+            },
+          })
+        : route.fallback(),
+    );
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    const attribution = page.getByLabel("Attribution");
+    await expect(attribution).toBeFocused();
+    await expect(attribution).toHaveAttribute("aria-invalid", "true");
+    await expect(attribution).toHaveAccessibleDescription("Too long");
+    await expect(page.getByText("1 field needs attention")).toBeInViewport();
+    await openDetails(page);
+    await expect(attribution).toHaveCount(0);
+    await page.getByRole("navigation", { name: "Fields to fix" }).getByRole("button", { name: "Attribution" }).click();
+    await expect(attribution).toBeFocused();
+    await assertLayout(page);
   });
 
   coHostTest("STR-024: the gallery re-reads after a refusal and guards a running upload", async ({ page, context, provoke }) => {
@@ -2232,6 +2426,7 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     const second = await photo(id, body, 1);
     await page.goto("/admin/cocktails");
     await card(page, "Gallery").getByRole("button", { name: "Edit" }).click();
+    await managePhotos(page);
     const gallery = page.getByRole("list", { name: "Gallery" }).getByRole("listitem");
     await expect(gallery).toHaveCount(2);
 

@@ -4,14 +4,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Pager, useHydrated } from "@/components/access/ui";
-import { Badge, Button, ConfirmDialog, errorTextClass, inputFieldClass, surfaceCardClass } from "@/components/ui";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  errorTextClass,
+  inputFieldClass,
+  surfaceCardClass,
+  textClass,
+} from "@/components/ui";
 import type { CocktailCard, CocktailDetail } from "@/modules/catalog/read-service";
 
 import { describe } from "./api";
 import { CocktailEditorForm } from "./CocktailEditorForm";
-import { CocktailGalleryManager } from "./CocktailGalleryManager";
 import { DeleteCocktailDialog } from "./DeleteCocktailDialog";
 import { clearDraft, DRAFT_PREFIX, draftKeys, listDraftKeys } from "./draft-storage";
+import { RecipePhotos } from "./RecipePhotos";
 import { Guarded, useCatalogApi, useCatalogList } from "./shared";
 
 const card = `space-y-3 ${surfaceCardClass}`;
@@ -80,10 +88,24 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
         </p>
       )}
       {editing ? (
-        <div className="space-y-4">
-          <Button onClick={() => (uploading ? setLeaving(true) : close())}>
+        <div className="flex flex-col gap-4">
+          <Button className="self-start" onClick={() => (uploading ? setLeaving(true) : close())}>
             Back to list
           </Button>
+          <h2 className={`break-words ${textClass.heading}`}>
+            {editing.detail ? `Edit ${editing.detail.name}` : "New cocktail"}
+          </h2>
+          {/* Outside the keyed editor: a save remounts that, which must not cancel an upload. */}
+          <RecipePhotos
+            key={editing.detail?.id ?? "new"}
+            cocktailId={editing.detail?.id ?? null}
+            initialPhotos={editing.detail?.photos ?? []}
+            call={call}
+            onUploading={(on) => {
+              setUploading(on);
+              if (!on) setLeaving(false);
+            }}
+          />
           <CocktailEditorForm
             key={`${editing.session}:${editing.revision}`}
             detail={editing.detail}
@@ -94,16 +116,6 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
               if (editing.session !== session.current) return list.reload();
               const revision = keepForm ? editing.revision : editing.revision + 1;
               setEditing({ detail, revision, saved: true, session: editing.session });
-            }}
-          />
-          <CocktailGalleryManager
-            key={editing.detail?.id ?? "new"}
-            cocktailId={editing.detail?.id ?? null}
-            initialPhotos={editing.detail?.photos ?? []}
-            call={call}
-            onUploading={(on) => {
-              setUploading(on);
-              if (!on) setLeaving(false);
             }}
           />
           {leaving && uploading && (
@@ -121,6 +133,7 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
           {editing.detail && (
             <Button
               variant="danger"
+              className="self-start"
               onClick={() => {
                 afterDelete.current = null;
                 setDeleting({ id: editing.detail!.id, name: editing.detail!.name });

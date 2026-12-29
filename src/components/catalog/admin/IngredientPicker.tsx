@@ -6,6 +6,7 @@ import { Button, errorTextClass, inputFieldClass } from "@/components/ui";
 import type { IngredientResource } from "@/modules/catalog/read-service";
 
 import { describe } from "./api";
+import { useStepFocus } from "./RecipeField";
 import type { Call } from "./shared";
 
 const PAGE_SIZE = 50;
@@ -15,12 +16,26 @@ interface Page {
   pagination: { offset: number; hasMore: boolean };
 }
 
-/** Server-side search over every ingredient, one page at a time. */
-export function IngredientPicker({ call, onPick }: { call: Call; onPick: (ingredient: IngredientResource) => void }) {
-  const [text, setText] = useState("");
-  const [query, setQuery] = useState({ q: "", offset: 0 });
+/** Server-side search over every ingredient, one page at a time, offering to create a missing one. */
+export function IngredientPicker({
+  call,
+  text,
+  onText,
+  onPick,
+  onCreate,
+}: {
+  call: Call;
+  /** Held by the Sheet, so going Back from the create step keeps the search. */
+  text: string;
+  onText: (text: string) => void;
+  onPick: (ingredient: IngredientResource) => void;
+  onCreate: (name: string) => void;
+}) {
+  const [query, setQuery] = useState(() => ({ q: text.trim(), offset: 0 }));
   const [found, setFound] = useState<{ q: string; items: IngredientResource[]; hasMore: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const search = useStepFocus<HTMLInputElement>();
+  const typed = text.trim();
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -53,35 +68,38 @@ export function IngredientPicker({ call, onPick }: { call: Call; onPick: (ingred
     };
   }, [call, query]);
 
+  // Nothing is offered until the results on screen are those of what is typed.
+  const settled = found !== null && found.q === query.q && found.q === typed;
+  const missing = settled && typed !== "" && !found.items.some((item) => item.name.toLowerCase() === typed.toLowerCase());
+
   return (
-    <div className="space-y-2 border-t border-border-subtle pt-3">
-      <input
-        type="search"
-        autoFocus
-        aria-label="Search ingredients"
-        placeholder="Search ingredients"
-        maxLength={100}
-        className={inputFieldClass}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        // Enter must not submit the surrounding cocktail form.
-        onKeyDown={(event) => event.key === "Enter" && event.preventDefault()}
-      />
+    <div className="min-h-[calc(90dvh-6rem)] space-y-2 sm:min-h-[60dvh]">
+      <div className="sticky top-0 z-10 -mx-4 bg-surface px-4 py-1">
+        <input
+          ref={search}
+          type="search"
+          aria-label="Search ingredients"
+          placeholder="Search ingredients"
+          maxLength={100}
+          className={inputFieldClass}
+          value={text}
+          onChange={(event) => onText(event.target.value)}
+        />
+      </div>
       {error && (
-        <p role="alert" className={errorTextClass}>
-          {error}
-        </p>
+        <div role="alert" className="flex flex-wrap items-center gap-2">
+          <p className={`${errorTextClass} min-w-0 break-words`}>{error}</p>
+          {/* A new object, so the same search is sent again. */}
+          <Button onClick={() => setQuery((current) => ({ ...current }))}>Retry</Button>
+        </div>
       )}
-      {found?.items.length === 0 && (
-        <p className="text-sm text-ink-muted">
-          No ingredients found. Add it on the{" "}
-          <a className="inline-flex min-h-[44px] items-center underline" href="/admin/inventory">
-            Inventory page
-          </a>
-          .
-        </p>
+      {missing && (
+        <Button variant="primary" className="w-full wrap-anywhere" onClick={() => onCreate(typed)}>
+          + Add “{typed}” to stock
+        </Button>
       )}
-      <ul aria-label="Ingredient results" className="max-h-64 divide-y divide-border-subtle overflow-y-auto">
+      {found?.items.length === 0 && <p className="text-sm text-ink-muted">No ingredients found.</p>}
+      <ul aria-label="Ingredient results" className="divide-y divide-border-subtle">
         {found?.items.map((ingredient) => (
           <li key={ingredient.id}>
             <Button variant="ghost" className="w-full" onClick={() => onPick(ingredient)}>
@@ -91,12 +109,8 @@ export function IngredientPicker({ call, onPick }: { call: Call; onPick: (ingred
         ))}
       </ul>
       {/* Hidden while a newer search is pending, so two result sets never mix. */}
-      {found?.hasMore && found.q === query.q && found.q === text.trim() && (
-        <Button
-          onClick={() => setQuery((current) => ({ ...current, offset: found.items.length }))}
-        >
-          Load more
-        </Button>
+      {settled && found.hasMore && (
+        <Button onClick={() => setQuery((current) => ({ ...current, offset: found.items.length }))}>Load more</Button>
       )}
     </div>
   );
