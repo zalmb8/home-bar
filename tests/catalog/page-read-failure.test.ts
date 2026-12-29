@@ -1,5 +1,6 @@
 // VER-004 SEC-N3: a failed page read reaches the log and the error boundary without SQL or searches.
 import { DrizzleQueryError } from "drizzle-orm/errors";
+import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import CocktailsPage from "@/app/(admin)/admin/cocktails/page";
@@ -7,12 +8,16 @@ import InventoryPage from "@/app/(admin)/admin/inventory/page";
 import CocktailDetailPage from "@/app/(catalog)/cocktails/[cocktailId]/page";
 import CatalogPage from "@/app/(catalog)/page";
 import { readCatalog } from "@/components/catalog/page-guard";
+import { RelatedDrinksSection } from "@/components/catalog/RelatedDrinksSection";
 import {
   getCatalogFacetCounts,
   getCocktailDetail,
+  getRelatedMakeableCocktails,
   listCocktails,
   listIngredients,
 } from "@/modules/catalog/read-service";
+import { AppError } from "@/lib/http/errors";
+import { listVisibleReviews } from "@/modules/reviews/projections";
 
 vi.mock("next/headers", () => ({ headers: async () => new Headers({ "x-request-id": "req_admin" }) }));
 vi.mock("@/components/access/cohost-page", () => ({ requireCoHostPage: async () => true }));
@@ -22,11 +27,13 @@ vi.mock("@/modules/access/page-auth", () => ({
 vi.mock("@/modules/catalog/read-service", () => ({
   getCatalogFacetCounts: vi.fn(),
   getCocktailDetail: vi.fn(),
+  getRelatedMakeableCocktails: vi.fn(),
   listCocktails: vi.fn(),
   listIngredients: vi.fn(),
   parseCocktailListQuery: () => ({}),
   parseIngredientListQuery: () => ({}),
 }));
+vi.mock("@/modules/reviews/projections", () => ({ listVisibleReviews: vi.fn() }));
 
 const SQL = 'select "id" from "cocktails" where "cocktails"."name" ILIKE $1';
 const SEARCH = "%guest-secret-search%";
@@ -53,6 +60,13 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 const logged = () => output.map((line) => JSON.parse(line) as Record<string, unknown>);
+
+/** The props of every element of `type` in an unrendered tree. */
+function propsOf(node: ReactNode, type: unknown): unknown[] {
+  if (Array.isArray(node)) return node.flatMap((child) => propsOf(child, type));
+  if (!isValidElement<{ children?: ReactNode }>(node)) return [];
+  return node.type === type ? [node.props] : propsOf(node.props.children, type);
+}
 
 describe("SEC-N3 page read failures", () => {
   it("starts from an error that really carries the SQL and the search", () => {
@@ -106,6 +120,51 @@ describe("SEC-N3 page read failures", () => {
     ).rejects.toThrow();
     expect(listCocktails).toHaveBeenCalledWith(expect.anything(), undefined, "req_1");
     expect(getCocktailDetail).toHaveBeenCalledWith(cocktailId, { includeTotalReviewCount: false, requestId: "req_1" });
+  });
+
+  it("the drink page still fails when its review read fails", async () => {
+    const id = "01941f2a-0000-7000-8000-000000000001";
+    vi.mocked(getCocktailDetail).mockResolvedValueOnce({ id } as Awaited<ReturnType<typeof getCocktailDetail>>);
+    vi.mocked(listVisibleReviews).mockRejectedValueOnce(databaseError());
+    await expect(
+      CocktailDetailPage({ params: Promise.resolve({ cocktailId: id }), searchParams: Promise.resolve({}) }),
+    ).rejects.toThrow(/^Catalog read failed$/);
+    expect(logged()).toEqual([
+      { level: "warn", event: "catalog_page_read_failed", requestId: "req_1", error: "Error", code: "57014" },
+    ]);
+    expect(output.join("\n")).not.toMatch(LEAKS);
+  });
+
+  it.each([
+    ["a database error", databaseError(), "57014"],
+    ["a 503", new AppError({ status: 503, code: "SERVICE_UNAVAILABLE", message: "canceling statement" }), "SERVICE_UNAVAILABLE"],
+  ])("the drink page leaves related drinks out when their read fails with %s", async (_, error, code) => {
+    const id = "01941f2a-0000-7000-8000-000000000001";
+    vi.mocked(getCocktailDetail).mockResolvedValueOnce({
+      id,
+      name: "Negroni",
+      isMakeable: true,
+      photos: [],
+      recipeItems: [],
+      preparationSteps: [],
+      baseSpirit: null,
+      flavorProfiles: [],
+      tags: [],
+      aggregateRating: { averageRating: null, reviewCount: 0 },
+    } as unknown as Awaited<ReturnType<typeof getCocktailDetail>>);
+    vi.mocked(listVisibleReviews).mockResolvedValueOnce({} as Awaited<ReturnType<typeof listVisibleReviews>>);
+    vi.mocked(getRelatedMakeableCocktails).mockRejectedValueOnce(error);
+
+    const element = await CocktailDetailPage({
+      params: Promise.resolve({ cocktailId: id }),
+      searchParams: Promise.resolve({}),
+    });
+
+    expect(propsOf(element, RelatedDrinksSection)).toEqual([{ title: "Related drinks", drinks: [] }]);
+    expect(logged()).toEqual([
+      expect.objectContaining({ level: "warn", event: "related_drinks_read_failed", requestId: "req_1", code }),
+    ]);
+    expect(output.join("\n")).not.toMatch(LEAKS);
   });
 
   it.each([

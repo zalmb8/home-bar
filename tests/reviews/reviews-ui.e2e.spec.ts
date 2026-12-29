@@ -217,7 +217,7 @@ test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", asyn
   const cocktailId = await seedCocktail("Empress Sour", false);
   const userId = await unlockedGuest(context);
   await page.goto(`/cocktails/${cocktailId}`);
-  await expect(page.getByText("Currently Unavailable")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Not tonight:" })).toBeVisible();
   // Stars only until a rating is picked.
   const notice = page.getByText(TV_NOTICE);
   const submit = page.getByRole("button", { name: "Submit Review" });

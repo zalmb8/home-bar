@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 import { isPlainClick, markCardTap } from "./catalog-origin";
 
-/** A card's link to its detail page, noting the tap for the page's back link. */
+/** A card's link to its detail page, noting a tap made in the catalog for the page's back link. */
 export function CatalogCardLink({ href, className, children }: { href: string; className: string; children: ReactNode }) {
   return (
     <Link
@@ -13,7 +13,8 @@ export function CatalogCardLink({ href, className, children }: { href: string; c
       prefetch={false}
       className={className}
       onClick={(event) => {
-        if (isPlainClick(event)) markCardTap(href);
+        // Cards on a detail page ("Related drinks") do not open from the catalog.
+        if (isPlainClick(event) && window.location.pathname === "/") markCardTap(href);
       }}
     >
       {children}
