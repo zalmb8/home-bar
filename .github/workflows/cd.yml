@@ -1,16 +1,10 @@
 name: CD Smoke Verification
 
-# Railway auto-deploys staging after CI passes (with "Wait for CI"); production is promoted
-# manually in Railway. GitHub only checks the result. No deploy-capable token is stored here.
+# Railway auto-deploys production from main after CI passes (with "Wait for CI"). GitHub only runs
+# the post-deploy smoke verification. No deploy-capable Railway token is stored here.
 on:
   deployment_status:
   workflow_dispatch:
-    inputs:
-      environment:
-        description: Environment to smoke-test
-        type: choice
-        required: true
-        options: [staging, production]
 
 permissions:
   contents: read
@@ -21,17 +15,12 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.deployment_status.state == 'success' &&
-      (github.event.deployment.environment == 'staging' ||
-      github.event.deployment.environment == 'production' ||
-      endsWith(github.event.deployment.environment, ' / staging') ||
+      (github.event.deployment.environment == 'production' ||
       endsWith(github.event.deployment.environment, ' / production')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      SMOKE_ENVIRONMENT: >-
-        ${{ github.event_name == 'workflow_dispatch' && inputs.environment ||
-        (github.event.deployment.environment == 'staging' || endsWith(github.event.deployment.environment, ' / staging'))
-        && 'staging' || 'production' }}
+      SMOKE_ENVIRONMENT: production
     steps:
       # deployment_status checks out the deployed commit; nothing from the event's URLs is fetched.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,9 +30,8 @@ jobs:
         with:
           node-version: 26
       - name: Smoke check
-        # Repository variables, which private repositories on GitHub Free have (Environments they
-        # do not). The script reads the one SMOKE_ENVIRONMENT names, never the other.
+        # A repository variable, which private repositories on GitHub Free have (Environments they
+        # do not).
         env:
-          STAGING_APP_ORIGIN: ${{ vars.STAGING_APP_ORIGIN }}
           PRODUCTION_APP_ORIGIN: ${{ vars.PRODUCTION_APP_ORIGIN }}
         run: node scripts/cd-smoke.mjs

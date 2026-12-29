@@ -128,13 +128,13 @@ describe("main", () => {
 
     try {
       const code = await main(
-        { STAGING_APP_ORIGIN: ORIGIN, SMOKE_ENVIRONMENT: "staging", GITHUB_STEP_SUMMARY: summary },
+        { PRODUCTION_APP_ORIGIN: ORIGIN, SMOKE_ENVIRONMENT: "production", GITHUB_STEP_SUMMARY: summary },
         { fetchImpl, ...FAST },
       );
 
       expect(code).toBe(1);
       const written = await readFile(summary, "utf8");
-      expect(written).toContain("## CD smoke verification: staging");
+      expect(written).toContain("## CD smoke verification: production");
       expect(written).toContain("| GET /api/v1/cocktails is private | **FAIL** | expected HTTP 401, got 200 |");
       expect(written + log.mock.calls.join("\n")).not.toContain("private-negroni");
     } finally {
@@ -168,22 +168,51 @@ describe("main", () => {
     expect(output).not.toContain("hunter2");
   });
 
-  it.each([
-    ["staging", "STAGING_APP_ORIGIN", "PRODUCTION_APP_ORIGIN"],
-    ["production", "PRODUCTION_APP_ORIGIN", "STAGING_APP_ORIGIN"],
-  ])("reads only the %s variable, with no fallback", async (environment, own, other) => {
+  it("reads only PRODUCTION_APP_ORIGIN for production, with no fallback", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const fetchImpl = deployment();
-    const env = { SMOKE_ENVIRONMENT: environment, APP_ORIGIN: ORIGIN, [other]: ORIGIN };
+    const env = { SMOKE_ENVIRONMENT: "production", APP_ORIGIN: ORIGIN };
 
-    await expect(main({ ...env, [own]: "" }, { fetchImpl })).resolves.toBe(1);
+    await expect(main(env, { fetchImpl })).resolves.toBe(1);
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(log.mock.calls.join("\n")).toContain(`${own} is not configured`);
+    const output = log.mock.calls.join("\n");
+    expect(output).toContain("## CD smoke verification: production");
+    expect(output).toContain("PRODUCTION_APP_ORIGIN is not configured");
 
     const target = "https://own.example.test";
-    await expect(main({ ...env, [own]: target }, { fetchImpl, ...FAST })).resolves.toBe(0);
+    await expect(main({ ...env, PRODUCTION_APP_ORIGIN: target }, { fetchImpl, ...FAST })).resolves.toBe(0);
     expect(fetchImpl.mock.calls.every(([url]) => String(url).startsWith(`${target}/`))).toBe(true);
   });
+
+  it.each([undefined, ""])("reads APP_ORIGIN when SMOKE_ENVIRONMENT is %j", async (environment) => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const fetchImpl = deployment();
+    const env = {
+      SMOKE_ENVIRONMENT: environment,
+      APP_ORIGIN: ORIGIN,
+      PRODUCTION_APP_ORIGIN: "https://other.example.test",
+    };
+
+    await expect(main(env, { fetchImpl, ...FAST })).resolves.toBe(0);
+    expect(fetchImpl.mock.calls.every(([url]) => String(url).startsWith(`${ORIGIN}/`))).toBe(true);
+  });
+
+  it.each(["staging", "Production", "production ", "hunter2"])(
+    "rejects SMOKE_ENVIRONMENT %j before sending any request",
+    async (environment) => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const fetchImpl = deployment();
+      const env = { SMOKE_ENVIRONMENT: environment, APP_ORIGIN: ORIGIN, PRODUCTION_APP_ORIGIN: ORIGIN };
+
+      await expect(main(env, { fetchImpl })).resolves.toBe(1);
+
+      expect(fetchImpl).not.toHaveBeenCalled();
+      const output = log.mock.calls.join("\n");
+      expect(output).toContain('| Configuration | **FAIL** | SMOKE_ENVIRONMENT must be "production"');
+      expect(output).not.toContain("hunter2");
+      expect(output).not.toContain(ORIGIN);
+    },
+  );
 
   it("runs the checks when started through a symlink", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "homebar-cd-smoke-"));

@@ -43,7 +43,7 @@ jobs:
         run: |
           echo "Auto-merge skipped: major bump or unrecognized update type (${UPDATE_TYPE:-none}), held for review." >> "$GITHUB_STEP_SUMMARY"
 
-      # There is no GITHUB_TOKEN fallback: a merge made with it would not trigger CI or the staging deploy on main.
+      # There is no GITHUB_TOKEN fallback: a merge made with it would not trigger CI or the production deploy on main.
       - name: Require the GitHub App configuration
         if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
         env:

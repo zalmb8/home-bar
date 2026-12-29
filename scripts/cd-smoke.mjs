@@ -1,7 +1,7 @@
-// Post-deploy smoke check for a live staging or production deployment (.github/workflows/cd.yml).
-// Reads STAGING_APP_ORIGIN or PRODUCTION_APP_ORIGIN, as SMOKE_ENVIRONMENT selects, else APP_ORIGIN.
-// It never prints response bodies or credentials: the
-// workflow log of this repository is not a safe place for anything a deployment returns.
+// Post-deploy smoke check for the live production deployment (.github/workflows/cd.yml).
+// Reads PRODUCTION_APP_ORIGIN when SMOKE_ENVIRONMENT is "production", and APP_ORIGIN when it is unset
+// or empty. Any other value fails. It never prints response bodies or credentials: the workflow log of
+// this repository is not a safe place for anything a deployment returns.
 import { appendFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -141,12 +141,15 @@ export async function runSmoke(appOrigin, { fetchImpl = fetch, ...overrides } = 
  * @param {Parameters<typeof runSmoke>[1]} [options]
  */
 export async function main(env = process.env, options = {}) {
-  const environment = /^(staging|production)$/.test(env.SMOKE_ENVIRONMENT ?? "") ? env.SMOKE_ENVIRONMENT : null;
-  // No fallback between variables: a missing one must never test the other environment.
-  const variable = environment ? `${environment.toUpperCase()}_APP_ORIGIN` : "APP_ORIGIN";
+  const requested = env.SMOKE_ENVIRONMENT ?? "";
+  const environment = requested === "production" ? requested : null;
+  // No fallback between variables: a missing one must never test a different origin.
+  const variable = environment ? "PRODUCTION_APP_ORIGIN" : "APP_ORIGIN";
 
   let result;
   try {
+    // The message never includes the value, which is untrusted.
+    if (requested && !environment) throw new Error('SMOKE_ENVIRONMENT must be "production", empty or unset.');
     result = await runSmoke(parseAppOrigin(env[variable], variable), options);
   } catch (error) {
     result = { ok: false, checks: [{ name: "Configuration", ok: false, detail: error.message }] };
