@@ -88,19 +88,21 @@ export function useDraft<T extends object>(key: string, baseline: T, updatedAt?:
   });
 
   useEffect(() => {
+    // Restoring is not an edit, so it leaves the stored draft and its timestamp alone. That draft may match
+    // the record: a revert whose save, sent by an earlier form, has not answered.
+    if (stored && value === mounted) return;
     if (JSON.stringify(value) === JSON.stringify(initial)) {
       // With no draft stored, nothing was changed, so there is no revert to keep.
       if (savingRef.current && readDraft(key) !== null) writeDraft(key, value, base);
       else clearDraft(key);
-    }
-    // Restoring is not an edit, so it leaves the stored timestamp alone.
-    else if (!(stored && value === mounted)) writeDraft(key, value, base);
+    } else writeDraft(key, value, base);
   }, [key, value, initial, base, stored, mounted]);
 
   // A save that ended without replacing the record leaves such a draft with nothing to say.
   useEffect(() => {
+    if (stored && value === mounted) return;
     if (!saving && JSON.stringify(value) === JSON.stringify(initial)) clearDraft(key);
-  }, [key, value, initial, saving]);
+  }, [key, value, initial, saving, stored, mounted]);
 
   return {
     value,

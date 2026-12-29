@@ -718,17 +718,17 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
   const name = (suffix: string) => `${PREFIX} ${suffix}`;
 
   // Every Co-Host test fails on a page error or a console error it did not provoke.
-  const coHostTest = test.extend<{ provoke: (status: number) => void; errors: void }>({
+  const coHostTest = test.extend<{ provoke: (failure: number | `net::${string}`) => void; errors: void }>({
     provoke: [
       async ({ page }, use) => {
         const seen: string[] = [];
-        const expected: number[] = [];
+        const expected: string[] = [];
         page.on("pageerror", (error) => seen.push(error.message));
         page.on("console", (message) => {
           if (message.type() !== "error") return;
-          if (!expected.some((status) => message.text().includes(`status of ${status}`))) seen.push(message.text());
+          if (!expected.some((text) => message.text().includes(text))) seen.push(message.text());
         });
-        await use((status) => expected.push(status));
+        await use((failure) => expected.push(typeof failure === "number" ? `status of ${failure}` : failure));
         expect(seen).toEqual([]);
       },
       { auto: true },
@@ -1549,6 +1549,43 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await expect(page.getByRole("region", { name: "Unsaved inventory drafts" })).toHaveCount(0);
   });
 
+  coHostTest("#336: a card reopened before the save answers keeps the revert", async ({ page, context }) => {
+    await signInCoHost(context);
+    const { form, box, release } = await leaveMidSave(page, name("Gin"));
+    const stored = await draftKeys(page);
+    await box.fill("");
+    await expect(form.getByText("Restored unsaved draft")).toBeVisible();
+    expect(await draftKeys(page)).toEqual(stored);
+    release();
+    await expect(savedToast(page)).toBeVisible();
+    await search(page, box, "ingredients", name("Rum"));
+    await expect(form).toHaveCount(0);
+    expect(await draftKeys(page)).toEqual(stored);
+    await box.fill("");
+    await expect(form.getByLabel("Name")).toHaveValue(name("Gin"));
+  });
+
+  coHostTest("#336: a lost response keeps an ingredient reverted while it saved", async ({ page, context, provoke }) => {
+    provoke("net::ERR_CONNECTION_RESET");
+    await signInCoHost(context);
+    await seedIngredient("Gin");
+    await seedIngredient("Rum");
+    await page.goto("/admin/inventory");
+    await page.getByRole("button", { name: `Edit ${name("Gin")}` }).click();
+    const form = page.getByRole("form", { name: /^Edit ingredient/ });
+    await form.getByLabel("Name").fill(name("Gin Sent"));
+    const release = await holdLost(page, "**/api/v1/ingredients/*", "PATCH");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await form.getByLabel("Name").fill(name("Gin"));
+    const box = page.getByLabel("Search ingredients");
+    await search(page, box, "ingredients", name("Rum"));
+    await expect(form).toHaveCount(0);
+    await release();
+    expect(await draftKeys(page)).toHaveLength(1);
+    await box.fill("");
+    await expect(form.getByLabel("Name")).toHaveValue(name("Gin"));
+  });
+
   coHostTest("#227: a resumed ingredient deleted from the list stays deleted", async ({ page, context }) => {
     await signInCoHost(context);
     await seedManyRows();
@@ -1853,6 +1890,25 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     };
   }
 
+  /** Lets the server commit a save, then drops the connection so that no response arrives. */
+  async function holdLost(page: Page, url: string, method: string) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(url, async (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      await route.fetch();
+      await released;
+      await route.abort("connectionreset");
+    });
+    return async () => {
+      const failed = page.waitForEvent("requestfailed", (request) => request.method() === method);
+      release();
+      await failed;
+      // Nothing on screen marks the end of the handler.
+      await page.waitForTimeout(500);
+    };
+  }
+
   /** Opens the seeded `Old` Cocktail's editor, with its save set to fail once released. */
   async function editOld(page: Page) {
     const gin = await seedIngredient("Gin");
@@ -1954,6 +2010,48 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await backToList(page);
     await release();
     expect(await draftKeys(page)).toEqual([]);
+  });
+
+  coHostTest("#336: an editor reopened before the save commits keeps the revert", async ({ page, context }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Old", gin.id);
+    const key = `hb_draft:cocktail:${id}`;
+    await page.goto("/admin/cocktails");
+    await card(page, "Old").getByRole("button", { name: "Edit" }).click();
+    await page.getByLabel("Name").fill(name("Sent"));
+    const release = await hold(page, `**/api/v1/cocktails/${id}`, "PUT");
+    await save(page);
+    await page.getByLabel("Name").fill(name("Old"));
+    await backToList(page);
+    await card(page, "Old").getByRole("button", { name: "Edit" }).click();
+    await expect(page.getByText("Restored unsaved draft")).toBeVisible();
+    expect(await storedName(page, key)).toBe(name("Old"));
+    await releaseLeft(page, release);
+    await backToList(page);
+    expect(await storedName(page, key)).toBe(name("Old"));
+    await card(page, "Sent").getByRole("button", { name: "Edit" }).click();
+    await expect(page.getByLabel("Name")).toHaveValue(name("Old"));
+  });
+
+  coHostTest("#336: a lost response keeps a Cocktail reverted while it saved", async ({ page, context, provoke }) => {
+    provoke("net::ERR_CONNECTION_RESET");
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    const id = await seedCocktail("Old", gin.id);
+    const key = `hb_draft:cocktail:${id}`;
+    await page.goto("/admin/cocktails");
+    await card(page, "Old").getByRole("button", { name: "Edit" }).click();
+    await page.getByLabel("Name").fill(name("Sent"));
+    const release = await holdLost(page, `**/api/v1/cocktails/${id}`, "PUT");
+    await save(page);
+    await page.getByLabel("Name").fill(name("Old"));
+    await backToList(page);
+    await release();
+    expect(await storedName(page, key)).toBe(name("Old"));
+    // The server had committed, so the revert is an unsaved change to the new record.
+    await card(page, "Sent").getByRole("button", { name: "Edit" }).click();
+    await expect(page.getByLabel("Name")).toHaveValue(name("Old"));
   });
 
   coHostTest("STR-024: a re-read keeps typed alt text unless the server's changed", async ({ page, context, provoke }) => {

@@ -231,7 +231,8 @@ function DraftForm<T extends object, R = unknown>({
     const result = await call<R>(url, method, body(submitted));
     setBusy(false);
     if (!result.ok) {
-      if (!mounted.current) draft.dropReverted(latest.current);
+      // With no response (status 0) the server may have saved, so the revert still has something to undo.
+      if (!mounted.current && result.status !== 0) draft.dropReverted(latest.current);
       onSaveSettled();
       return setFailure(result);
     }
