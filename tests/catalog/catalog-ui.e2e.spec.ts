@@ -319,6 +319,8 @@ test.describe("T27 viewer and detail", () => {
     const gimlet = await cocktail("Gimlet", [{ ingredientId: gin!.id }], { baseSpirit: "gin" });
     try {
       await guest(context);
+      // Without the API the back link trusts the card tap's mark, so this covers CatalogCardLink's guard.
+      await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
       await page.goto(`/cocktails/${ids.negroni}`);
       const related = page.getByRole("region", { name: "Related drinks" });
       await expect(related.getByRole("heading", { level: 2 })).toHaveText(["Related drinks", "Gimlet"]);

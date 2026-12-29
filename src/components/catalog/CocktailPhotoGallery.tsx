@@ -38,6 +38,8 @@ export function CocktailPhotoGallery({ name, photos }: { name: string; photos: C
         <div
           ref={strip}
           data-testid="photo-strip"
+          role="group"
+          aria-label={`${name} photos`}
           onScroll={(event) => {
             const { scrollLeft, clientWidth } = event.currentTarget;
             if (clientWidth === 0) return;

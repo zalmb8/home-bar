@@ -56,7 +56,8 @@ function RecipeLine({ item }: { item: RecipeItem }) {
               <span className="text-ink-muted">Requires bottle:</span> {pinnedBottle.brandName}
               {pinnedBottle.note && <span className="text-ink-muted"> ({pinnedBottle.note})</span>}
             </p>
-            <Badge tone={stockTone(pinnedBottle.inStock)}>{stockLabel(pinnedBottle.inStock)}</Badge>
+            {/* An unsatisfied row already says "Out of stock" above. */}
+            {item.isSatisfied && <Badge tone={stockTone(pinnedBottle.inStock)}>{stockLabel(pinnedBottle.inStock)}</Badge>}
           </div>
         ) : (
           availableBottles.length > 0 && (

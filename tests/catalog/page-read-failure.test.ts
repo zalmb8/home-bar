@@ -122,6 +122,19 @@ describe("SEC-N3 page read failures", () => {
     expect(getCocktailDetail).toHaveBeenCalledWith(cocktailId, { includeTotalReviewCount: false, requestId: "req_1" });
   });
 
+  it("the drink page still fails when its review read fails", async () => {
+    const id = "01941f2a-0000-7000-8000-000000000001";
+    vi.mocked(getCocktailDetail).mockResolvedValueOnce({ id } as Awaited<ReturnType<typeof getCocktailDetail>>);
+    vi.mocked(listVisibleReviews).mockRejectedValueOnce(databaseError());
+    await expect(
+      CocktailDetailPage({ params: Promise.resolve({ cocktailId: id }), searchParams: Promise.resolve({}) }),
+    ).rejects.toThrow(/^Catalog read failed$/);
+    expect(logged()).toEqual([
+      { level: "warn", event: "catalog_page_read_failed", requestId: "req_1", error: "Error", code: "57014" },
+    ]);
+    expect(output.join("\n")).not.toMatch(LEAKS);
+  });
+
   it.each([
     ["a database error", databaseError(), "57014"],
     ["a 503", new AppError({ status: 503, code: "SERVICE_UNAVAILABLE", message: "canceling statement" }), "SERVICE_UNAVAILABLE"],
