@@ -148,8 +148,8 @@ describe("main", () => {
   });
 
   it.each([
-    [undefined, "APP_ORIGIN is not configured"],
-    ["", "APP_ORIGIN is not configured"],
+    [undefined, "APP_ORIGIN is not configured. Set APP_ORIGIN=https://bar.example.com in the environment."],
+    ["", "APP_ORIGIN is not configured. Set APP_ORIGIN=https://bar.example.com in the environment."],
     ["http://bar.example.test", "must start with https://"],
     ["https://bar.example.test/", "trailing slash"],
     ["https://user:hunter2@bar.example.test", "must not contain credentials"],
@@ -177,7 +177,10 @@ describe("main", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
     const output = log.mock.calls.join("\n");
     expect(output).toContain("## CD smoke verification: production");
-    expect(output).toContain("PRODUCTION_APP_ORIGIN is not configured");
+    expect(output).toContain(
+      "PRODUCTION_APP_ORIGIN is not configured. Add it as a repository secret under " +
+        "Settings → Secrets and variables → Actions → Secrets.",
+    );
 
     const target = "https://own.example.test";
     await expect(main({ ...env, PRODUCTION_APP_ORIGIN: target }, { fetchImpl, ...FAST })).resolves.toBe(0);
