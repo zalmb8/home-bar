@@ -541,7 +541,9 @@ describe("missing settings singleton (#234)", () => {
     await getDb().delete(schema.promotionModeSettings);
     // The row stays missing however hard the read tries to create it.
     vi.mocked(ensurePromotionModeSettings).mockResolvedValueOnce(undefined as never);
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // The spy `beforeAll` installed, which must stay in place for the tests after this one.
+    const warn = vi.mocked(console.warn);
+    warn.mockClear();
 
     const response = await send(route, headers);
     expect(response.status).toBe(503);
@@ -553,7 +555,6 @@ describe("missing settings singleton (#234)", () => {
       error: "FailClosed",
       code: "PROMOTION_SETTINGS_MISSING",
     });
-    warn.mockRestore();
   });
 });
 
