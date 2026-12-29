@@ -236,7 +236,8 @@ export function CocktailEditorForm({
   onSaved: (detail: CocktailDetail, keepForm: boolean) => void;
 }) {
   const draftKey = detail ? draftKeys.cocktail(detail.id) : draftKeys.newCocktail;
-  const draft = useDraft<Form>(draftKey, formOf(detail), detail?.updatedAt);
+  const [busy, setBusy] = useState(false);
+  const draft = useDraft<Form>(draftKey, formOf(detail), detail?.updatedAt, busy);
   const form = draft.value;
   const { pendingFlavor, pendingTag } = form;
   const latest = useRef(form);
@@ -254,7 +255,6 @@ export function CocktailEditorForm({
   const [unloaded, setUnloaded] = useState<Record<string, string>>({});
   const [ingredients, setIngredients] = useState<Record<string, IngredientResource>>({});
   const [picking, setPicking] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<FieldIssue[]>([]);
   const requested = useRef(new Set<string>());
@@ -342,6 +342,8 @@ export function CocktailEditorForm({
       : await call<CocktailDetail>("/api/v1/cocktails", "POST", body);
     setBusy(false);
     if (!result.ok) {
+      // With no readable response (status 0 or 2xx) the server may have saved, so only a rejection drops the revert.
+      if (!mounted.current && result.status >= 400) draft.dropReverted(latest.current);
       setIssues(result.details.fields ?? []);
       return setError(isSignedOut(result) ? "Not saved. Your draft is kept." : describe(result));
     }

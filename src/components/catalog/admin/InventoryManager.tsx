@@ -206,8 +206,8 @@ function DraftForm<T extends object, R = unknown>({
   standalone?: boolean;
   children: (value: T, set: (patch: Partial<T>) => void) => ReactNode;
 }) {
-  const draft = useDraft<T>(draftKey, baseline, updatedAt);
   const [busy, setBusy] = useState(false);
+  const draft = useDraft<T>(draftKey, baseline, updatedAt, busy);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [keptEdits, setKeptEdits] = useState(false);
   const latest = useRef(draft.value);
@@ -231,6 +231,8 @@ function DraftForm<T extends object, R = unknown>({
     const result = await call<R>(url, method, body(submitted));
     setBusy(false);
     if (!result.ok) {
+      // With no readable response (status 0 or 2xx) the server may have saved, so only a rejection drops the revert.
+      if (!mounted.current && result.status >= 400) draft.dropReverted(latest.current);
       onSaveSettled();
       return setFailure(result);
     }

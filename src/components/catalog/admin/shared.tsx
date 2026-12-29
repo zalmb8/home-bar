@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { signInHref } from "@/components/access/format";
 import { useHydrated } from "@/components/access/ui";
@@ -68,8 +68,10 @@ export function Guarded({ expired, forbidden, children }: { expired: boolean; fo
  * Form state mirrored to `sessionStorage` while it differs from `baseline`. The initial state reads
  * storage, so only mount the form on the client (never in server HTML). `updatedAt` is that of the
  * server record behind `baseline`.
+ *
+ * While `saving`, a value back at `baseline` stays in an existing draft: the save may replace the record.
  */
-export function useDraft<T extends object>(key: string, baseline: T, updatedAt?: string) {
+export function useDraft<T extends object>(key: string, baseline: T, updatedAt?: string, saving = false) {
   const [stored] = useState(() => readDraft<T>(key));
   const [meta] = useState(() => readDraftMeta(key));
   const [initial, setInitial] = useState(() => baseline);
@@ -79,11 +81,28 @@ export function useDraft<T extends object>(key: string, baseline: T, updatedAt?:
   const [mounted] = useState(() => value);
   const [restored, setRestored] = useState(stored !== null);
 
+  // Read through a ref, so that a save starting or ending does not rewrite the draft and its `savedAt`.
+  const savingRef = useRef(saving);
+  useLayoutEffect(() => {
+    savingRef.current = saving;
+  });
+
   useEffect(() => {
-    if (JSON.stringify(value) === JSON.stringify(initial)) clearDraft(key);
-    // Restoring is not an edit, so it leaves the stored timestamp alone.
-    else if (!(stored && value === mounted)) writeDraft(key, value, base);
+    // Restoring is not an edit, so it leaves the stored draft and its timestamp alone. That draft may match
+    // the record: a revert whose save, sent by an earlier form, has not answered.
+    if (stored && value === mounted) return;
+    if (JSON.stringify(value) === JSON.stringify(initial)) {
+      // With no draft stored, nothing was changed, so there is no revert to keep.
+      if (savingRef.current && readDraft(key) !== null) writeDraft(key, value, base);
+      else clearDraft(key);
+    } else writeDraft(key, value, base);
   }, [key, value, initial, base, stored, mounted]);
+
+  // A save that ended without replacing the record leaves such a draft with nothing to say.
+  useEffect(() => {
+    if (stored && value === mounted) return;
+    if (!saving && JSON.stringify(value) === JSON.stringify(initial)) clearDraft(key);
+  }, [key, value, initial, saving, stored, mounted]);
 
   return {
     value,
@@ -92,6 +111,14 @@ export function useDraft<T extends object>(key: string, baseline: T, updatedAt?:
     restored,
     savedAt: meta.savedAt,
     stale: !!updatedAt && !!base && Date.parse(updatedAt) > Date.parse(base),
+    /**
+     * For a save that failed after the form left the screen, where no effect runs: drops the draft if it
+     * still holds `latest`, this form's last value, and that matches the record.
+     */
+    dropReverted: (latest: T) => {
+      const last = JSON.stringify(latest);
+      if (last === JSON.stringify(initial) && last === JSON.stringify(readDraft(key))) clearDraft(key);
+    },
     /** Moves the draft onto a newer server record, without remounting the form. */
     rebase: (next: T, nextUpdatedAt: string) => {
       setInitial(() => next);
