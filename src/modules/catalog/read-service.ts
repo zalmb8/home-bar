@@ -801,10 +801,25 @@ export async function listIngredients(query: IngredientListQuery, txOrDb: DbExec
       .select()
       .from(canonicalIngredients)
       .where(where)
-      .orderBy(INGREDIENT_ORDER[sort], asc(canonicalIngredients.id))
+      .orderBy(
+        INGREDIENT_ORDER[sort],
+        // Within a category, by name, so a bar shelf reads alphabetically across pages.
+        ...(sort === "category" ? [asc(byName(canonicalIngredients.name))] : []),
+        asc(canonicalIngredients.id),
+      )
       .limit(limit)
       .offset(offset);
     return buildPaginatedResponse(await hydrateIngredients(rows, includeBottles, tx), counted!.total, query);
+  });
+}
+
+/** Household-wide totals for the Stock header, whichever page of ingredients is shown. */
+export async function getInventoryHeaderCounts(txOrDb: DbExecutor = db) {
+  const effective = ingredientEffectiveInStockSql(canonicalIngredients.id, canonicalIngredients.directInStock);
+  return onSnapshot(txOrDb, async (tx) => {
+    const [makeable] = await tx.select({ total: count() }).from(cocktails).where(cocktailIsMakeableSql(cocktails.id));
+    const [out] = await tx.select({ total: count() }).from(canonicalIngredients).where(sql`${effective} = false`);
+    return { makeableCocktailCount: makeable!.total, outOfStockIngredientCount: out!.total };
   });
 }
 
