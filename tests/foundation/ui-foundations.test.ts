@@ -117,7 +117,7 @@ describe("design tokens", () => {
     ["--color-ink", "#f7e6d8"],
     ["--color-ink-muted", "#c2a898"],
     ["--color-border-subtle", "#4a362d"],
-    ["--color-border-control", "#856758"],
+    ["--color-border-control", "#8a6b5c"],
     ["--color-accent", "#ff9a5c"],
     ["--color-accent-2", "#ffd27a"],
     ["--color-ready", "#5ee38e"],

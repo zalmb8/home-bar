@@ -16,7 +16,7 @@ const variants: Record<ButtonVariant, string> = {
   primary: "bg-accent text-accent-ink hover:bg-accent-hover active:bg-accent-active",
   secondary: "border border-border-control text-ink hover:bg-surface-raised active:bg-surface-pressed",
   danger: "border border-danger-border text-danger hover:bg-danger/10 active:bg-danger/20",
-  // Darkening, never lightening, keeps the label readable on the solid fill.
+  // `brightness` dims the label with the fill, so --color-danger-solid (#c93030) has headroom above 4.5:1.
   "danger-solid": "bg-danger-solid text-danger-ink hover:brightness-95 active:brightness-85",
   ghost: "text-ink hover:bg-surface-raised active:bg-surface-pressed",
 };

@@ -14,7 +14,7 @@
   --color-ink-muted: #c2a898;
 
   --color-border-subtle: #4a362d;
-  --color-border-control: #856758;
+  --color-border-control: #8a6b5c;
 
   --color-accent: #ff9a5c;
   --color-accent-hover: #ffa870;
@@ -31,7 +31,7 @@
 
   --color-danger: #ff7b7b;
   --color-danger-border: #c44545;
-  --color-danger-solid: #d93838;
+  --color-danger-solid: #c93030;
   --color-danger-ink: #fff5f5;
 
   /* Concentric corners: a 14px card holds 10px controls. */
