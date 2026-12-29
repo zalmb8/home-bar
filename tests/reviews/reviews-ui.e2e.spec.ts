@@ -128,7 +128,18 @@ const phoneContext = (browser: Browser) =>
   });
 
 const section = (page: Page) => page.getByRole("region", { name: "Reviews" });
-const star = (page: Page, value: string) => page.getByRole("radio", { name: `${value} out of 5 stars` });
+const slider = (page: Page) => page.getByRole("slider", { name: "Rating" });
+const star = (page: Page, position: number) => page.locator(`[data-star="${position}"]`);
+const expectRating = (page: Page, value: string) =>
+  expect(slider(page)).toHaveAttribute("aria-valuetext", `${value} out of 5 stars`);
+/** Reaches any half step with taps alone: a second tap on the next star up takes half back. */
+async function rate(page: Page, value: string) {
+  const position = Math.ceil(Number(value));
+  await star(page, position).click();
+  if (position !== Number(value)) await star(page, position).click();
+  await expectRating(page, value);
+}
+const TV_NOTICE = /rated 4\.0 stars or higher may be displayed/;
 const comment = (page: Page) => page.getByLabel("Comment (optional)");
 
 test.beforeEach(reset);
@@ -207,11 +218,33 @@ test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", asyn
   const userId = await unlockedGuest(context);
   await page.goto(`/cocktails/${cocktailId}`);
   await expect(page.getByText("Currently Unavailable")).toBeVisible();
-  await expect(page.getByText(/rated 4\.0 stars or higher may be displayed/)).toBeVisible();
-  await expect(page.getByRole("radiogroup", { name: "Rating" }).getByRole("radio")).toHaveCount(9);
+  // Stars only until a rating is picked.
+  const notice = page.getByText(TV_NOTICE);
+  const submit = page.getByRole("button", { name: "Submit Review" });
+  const readout = page.getByTestId("rating-readout");
+  await expect(slider(page)).toHaveAttribute("aria-valuetext", "No rating selected");
+  await expect(readout).toHaveText("Tap or slide");
+  await expect(comment(page)).toHaveCount(0);
+  await expect(submit).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
+  await assertLayout(page);
+  const form = (await page.getByRole("form", { name: "Your Review" }).boundingBox())!;
+  expect(form.height).toBeLessThanOrEqual(130);
 
-  await page.getByRole("button", { name: "Submit Review" }).click();
-  await expect(page.getByText("Choose a star rating.")).toBeVisible();
+  await star(page, 4).click();
+  await expectRating(page, "4.0");
+  await expect(readout).toHaveText("4.0 · Great");
+  await expect(comment(page)).toBeVisible();
+  await expect(submit).toBeVisible();
+  // No comment yet, so nothing can reach the TV.
+  await expect(notice).toHaveCount(0);
+  await star(page, 4).click();
+  await expectRating(page, "3.5");
+  await expect(star(page, 4)).toHaveAttribute("data-fill", "half");
+  await star(page, 1).click();
+  await star(page, 1).click();
+  await expectRating(page, "1.0");
+  await assertLayout(page);
 
   // 500 lines: 1000 code points once \r\n is one.
   await comment(page).fill(`${"a\r\n".repeat(499)}ab`);
@@ -222,10 +255,23 @@ test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", asyn
 
   const text = "<script>window.__xss=1</script>Crisp!";
   await comment(page).fill(text);
-  await star(page, "4.0").click();
-  await page.keyboard.press("ArrowRight");
-  await expect(star(page, "4.5")).toBeChecked();
-  await expect(star(page, "4.5")).toBeFocused();
+  await expect(notice).toHaveCount(0);
+  await rate(page, "4.0");
+  await expect(notice).toBeVisible();
+  await slider(page).press("ArrowLeft");
+  await expectRating(page, "3.5");
+  await expect(notice).toHaveCount(0);
+  await slider(page).press("End");
+  await expectRating(page, "5.0");
+  await slider(page).press("Home");
+  await expectRating(page, "1.0");
+  for (let step = 0; step < 7; step++) await slider(page).press("ArrowRight");
+  await expectRating(page, "4.5");
+  await expect(slider(page)).toBeFocused();
+  await expect(notice).toBeVisible();
+  await comment(page).fill("  ");
+  await expect(notice).toHaveCount(0);
+  await comment(page).fill(text);
   await assertLayout(page);
   await page.getByRole("button", { name: "Submit Review" }).click();
   const aggregate = section(page).getByTestId("aggregate-rating");
@@ -236,9 +282,9 @@ test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", asyn
   expect(await page.evaluate(() => (window as { __xss?: number }).__xss)).toBeUndefined();
 
   await page.reload();
-  await expect(star(page, "4.5")).toBeChecked();
+  await expectRating(page, "4.5");
   await expect(comment(page)).toHaveValue(text);
-  await star(page, "5.0").click();
+  await rate(page, "5.0");
   await page.getByRole("button", { name: "Update Review" }).click();
   await expect(aggregate).toHaveText("5.0 out of 5 stars (1)");
   await expect(page.getByText("5.0 out of 5 stars (1)")).toHaveCount(2);
@@ -248,11 +294,66 @@ test("T23 a Bar Guest rates, edits and deletes on an un-Makeable Cocktail", asyn
   await page.getByRole("button", { name: "Yes, delete" }).click();
   await expect(aggregate).toHaveText("Be the first to rate!");
   await expect(page.getByText("Be the first to rate!")).toHaveCount(2);
-  await expect(comment(page)).toHaveValue("");
-  await expect(page.getByRole("button", { name: "Submit Review" })).toBeVisible();
+  await expect(slider(page)).toHaveAttribute("aria-valuetext", "No rating selected");
+  await expect(comment(page)).toHaveCount(0);
+  await expect(submit).toHaveCount(0);
+  await expect(page.getByText("Review deleted.")).toBeVisible();
+  expect(await count("reviews", userId)).toBe(0);
+  await slider(page).press("Home");
+  await expectRating(page, "1.0");
+  await slider(page).press("Enter");
+  // A submit disables the button at once, so this waits out any save before counting.
+  await expect(submit).toBeEnabled();
+  await expect(page.getByText("Review saved.")).toHaveCount(0);
   expect(await count("reviews", userId)).toBe(0);
   await assertLayout(page);
   await assertNoLeaks(page);
+  expect(problems).toEqual([]);
+});
+
+test("T23 sliding across the stars rates in half steps without a trailing tap", async ({ context, page }) => {
+  const problems = watch(page);
+  const cocktailId = await seedCocktail("Negroni");
+  await unlockedGuest(context);
+  await page.goto(`/cocktails/${cocktailId}`);
+  await expect(slider(page)).toBeEnabled();
+  const track = page.getByTestId("star-track");
+  await expect(track).toHaveCSS("touch-action", "pan-y");
+  await track.scrollIntoViewIfNeeded();
+  const box = (await track.boundingBox())!;
+  const y = box.y + box.height / 2;
+  const x = (stars: number) => box.x + (box.width / 5) * stars;
+
+  // Ends on the right half of star 4, where a stray click would turn 4.0 into 3.5.
+  await page.mouse.move(x(0.5), y);
+  await page.mouse.down();
+  await page.mouse.move(x(1.75), y, { steps: 4 });
+  await expectRating(page, "2.0");
+  await page.mouse.move(x(3.75), y, { steps: 4 });
+  await page.mouse.up();
+  await expectRating(page, "4.0");
+
+  // Past either end holds at the limit, and the next tap still counts.
+  await page.mouse.down();
+  await page.mouse.move(box.x - 30, y, { steps: 4 });
+  await page.mouse.up();
+  await expectRating(page, "1.0");
+  await star(page, 3).click();
+  await expectRating(page, "3.0");
+
+  // A touch slide, which ends without a click, and the tap after it.
+  const touch = await context.newCDPSession(page);
+  const send = (type: "touchStart" | "touchMove" | "touchEnd", at?: number) =>
+    touch.send("Input.dispatchTouchEvent", { type, touchPoints: at === undefined ? [] : [{ x: at, y }] });
+  await send("touchStart", x(0.5));
+  for (const stars of [1.5, 2.5, 3.5, 4.25]) await send("touchMove", x(stars));
+  // Rest before lifting. A finger still moving starts a fling, and Linux Chromium spends the next tap on
+  // stopping it, on any element, so that tap never becomes a click.
+  await page.waitForTimeout(200);
+  await send("touchEnd");
+  await expectRating(page, "4.5");
+  await star(page, 2).tap();
+  await expectRating(page, "2.0");
   expect(problems).toEqual([]);
 });
 
@@ -265,7 +366,7 @@ test("T23 form failures keep input, then fall back to sign-in, unavailable or th
   const cocktailId = await seedCocktail("Negroni");
   await unlockedGuest(context);
   await page.goto(`/cocktails/${cocktailId}`);
-  await star(page, "3.0").click();
+  await rate(page, "3.0");
   await comment(page).fill("Keep me");
 
   await page.route("**/reviews/me", (route) =>
@@ -277,7 +378,7 @@ test("T23 form failures keep input, then fall back to sign-in, unavailable or th
   await page.getByRole("button", { name: "Submit Review" }).click();
   await expect(page.getByText("Too long.")).toBeVisible();
   await expect(comment(page)).toHaveValue("Keep me");
-  await expect(star(page, "3.0")).toBeChecked();
+  await expectRating(page, "3.0");
   await page.unroute("**/reviews/me");
 
   await query("DELETE FROM cocktails WHERE id = $1", [cocktailId]);
@@ -289,7 +390,7 @@ test("T23 form failures keep input, then fall back to sign-in, unavailable or th
   const author = await seedProfile("Alex Rivera", "alex@example.com");
   await seedReview(other, author, 8, "Still readable");
   await page.goto(`/cocktails/${other}`);
-  await star(page, "3.0").click();
+  await rate(page, "3.0");
   await query("DELETE FROM user_sessions");
   await page.getByRole("button", { name: "Submit Review" }).click();
   await expect(page.getByText("Your Google sign-in expired — sign in again to save your Review")).toBeVisible();
@@ -302,7 +403,7 @@ test("T23 form failures keep input, then fall back to sign-in, unavailable or th
   await context.clearCookies();
   await unlockedGuest(context);
   await page.reload();
-  await star(page, "3.0").click();
+  await rate(page, "3.0");
   await context.clearCookies();
   await page.getByRole("button", { name: "Submit Review" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/gate`);
@@ -317,7 +418,7 @@ const header = (page: Page) => page.getByRole("banner");
 
 async function writeDraftOn(page: Page, cocktailId: string, text: string) {
   await page.goto(`/cocktails/${cocktailId}`);
-  await star(page, "4.0").click();
+  await rate(page, "4.0");
   await comment(page).fill(text);
 }
 
@@ -339,11 +440,12 @@ for (const landing of ["the catalog", "a drafted Cocktail"]) {
     await expect.poll(() => draftKeys(page)).toEqual([]);
     await page.goto(`/cocktails/${negroni}`);
     await expect(comment(page)).toHaveValue("Blair's own");
-    await expect(star(page, "3.0")).toBeChecked();
+    await expectRating(page, "3.0");
     await expect(draftBanner(page)).toHaveCount(0);
     await expect(page.getByText(/Your saved Review changed/)).toHaveCount(0);
     await page.goto(`/cocktails/${martini}`);
-    await expect(comment(page)).toHaveValue("");
+    await expect(slider(page)).toBeEnabled();
+    await expect(comment(page)).toHaveCount(0);
     await expect(draftBanner(page)).toHaveCount(0);
     expect(problems).toEqual([]);
   });
@@ -366,7 +468,7 @@ test("#238 a draft survives a Guest Pass reload until the same Guest signs in ag
   await signIn(context, userId);
   await page.goto(`/cocktails/${cocktailId}`);
   await expect(comment(page)).toHaveValue("Still mine");
-  await expect(star(page, "4.0")).toBeChecked();
+  await expectRating(page, "4.0");
   await expect(draftBanner(page)).toBeVisible();
   expect(problems).toEqual([]);
 });
@@ -520,7 +622,7 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
   await expect(comment(guestPage)).toHaveValue(new RegExp("window.__xss"));
   await guestPage.getByRole("button", { name: "Delete My Review" }).click();
   await guestPage.getByRole("button", { name: "Yes, delete" }).click();
-  await expect(guestPage.getByRole("button", { name: "Submit Review" })).toBeVisible();
+  await expect(guestPage.getByText("Review deleted.")).toBeVisible();
 
   // An active hidden Review beside the tombstone, so that the filter has something to leave out.
   await query("UPDATE reviews SET visibility = 'hidden' WHERE author_user_id = $1", [hostId]);
@@ -680,7 +782,7 @@ test("#238 a new Review typed before the sign-in expired is restored, then clear
   const cocktailId = await seedCocktail("Negroni");
   const userId = await unlockedGuest(context);
   await page.goto(`/cocktails/${cocktailId}`);
-  await star(page, "4.5").click();
+  await rate(page, "4.5");
   await comment(page).fill("Bitter, in a good way");
   const signBackIn = await expireSignIn(context);
   await page.getByRole("button", { name: "Submit Review" }).click();
@@ -690,7 +792,7 @@ test("#238 a new Review typed before the sign-in expired is restored, then clear
   await signBackIn();
   await page.goto(`/cocktails/${cocktailId}`);
   await expect(comment(page)).toHaveValue("Bitter, in a good way");
-  await expect(star(page, "4.5")).toBeChecked();
+  await expectRating(page, "4.5");
   await expect(banner(page)).toBeVisible();
   await assertLayout(page);
 
@@ -720,7 +822,7 @@ test("#238 unsaved edits to a Review survive an expired sign-in and can be disca
   expect(await storedDraft(page, cocktailId)).toBeNull();
 
   await comment(page).fill("Unsaved words");
-  await star(page, "5.0").click();
+  await rate(page, "5.0");
   const signBackIn = await expireSignIn(context);
   await page.getByRole("button", { name: "Update Review" }).click();
   await expect(page.getByText(EXPIRED)).toBeVisible();
@@ -728,11 +830,11 @@ test("#238 unsaved edits to a Review survive an expired sign-in and can be disca
   await signBackIn();
   await page.goto(`/cocktails/${cocktailId}`);
   await expect(comment(page)).toHaveValue("Unsaved words");
-  await expect(star(page, "5.0")).toBeChecked();
+  await expectRating(page, "5.0");
   await assertLayout(page);
   await page.getByRole("button", { name: "Discard draft" }).click();
   await expect(comment(page)).toHaveValue("Saved words");
-  await expect(star(page, "3.0")).toBeChecked();
+  await expectRating(page, "3.0");
   await expect(banner(page)).toHaveCount(0);
   expect(await storedDraft(page, cocktailId)).toBeNull();
   expect(problems).toEqual([]);
@@ -766,7 +868,7 @@ test("#262 a draft older than the saved Review warns until it is discarded", asy
   await page.reload();
   const warning = page.getByRole("alert").filter({ hasText: STALE });
   await expect(comment(page)).toHaveValue("Unsaved words");
-  await expect(star(page, "3.0")).toBeChecked();
+  await expectRating(page, "3.0");
   await expect(warning).toBeVisible();
   await expect(warning).not.toContainText(/photo|stock/i);
   await assertLayout(page);
@@ -779,7 +881,7 @@ test("#262 a draft older than the saved Review warns until it is discarded", asy
 
   await page.getByRole("button", { name: "Discard draft" }).click();
   await expect(comment(page)).toHaveValue("Newer words");
-  await expect(star(page, "2.0")).toBeChecked();
+  await expectRating(page, "2.0");
   await expect(banner(page)).toHaveCount(0);
   expect(await storedDraft(page, cocktailId)).toBeNull();
 
@@ -829,12 +931,12 @@ test("#238 a Review draft stays with its Cocktail and is removed by sign-out", a
   const martini = await seedCocktail("Martini");
   await unlockedGuest(context);
   await page.goto(`/cocktails/${negroni}`);
-  await star(page, "2.0").click();
+  await rate(page, "2.0");
   await comment(page).fill("Only for the Negroni");
 
   await page.goto(`/cocktails/${martini}`);
-  await expect(page.getByRole("button", { name: "Submit Review" })).toBeEnabled();
-  await expect(comment(page)).toHaveValue("");
+  await expect(slider(page)).toBeEnabled();
+  await expect(comment(page)).toHaveCount(0);
   await expect(banner(page)).toHaveCount(0);
   expect(await storedDraft(page, negroni)).not.toBeNull();
 

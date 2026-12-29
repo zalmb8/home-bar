@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { useHydrated } from "@/components/access/ui";
 import { describe, request, type Failure } from "@/components/catalog/admin/api";
 import { clearDraft, type DraftMeta } from "@/components/catalog/admin/draft-storage";
 import { textLink } from "@/components/catalog/styles";
-import { Button, errorTextClass, inputFieldClass, StarIcon, surfaceCardClass, textClass } from "@/components/ui";
+import { Button, errorTextClass, formatRatingValue, inputFieldClass, surfaceCardClass, textClass } from "@/components/ui";
 import type { AggregateRating, ViewerReview } from "@/modules/reviews/projections";
 
 import {
@@ -19,73 +19,14 @@ import {
   type ReviewDraft,
 } from "./review-draft";
 import { ReviewDraftBanner } from "./ReviewDraftBanner";
-import { countCodePoints, MAX_COMMENT, normalizeText, RATINGS } from "./text";
+import { StarRatingInput } from "./StarRatingInput";
+import { countCodePoints, isTvEligible, MAX_COMMENT, normalizeText, ratingLabel } from "./text";
 
 type FieldErrors = { rating?: string; comment?: string };
 
 /** The Guest Pass itself is gone, or no credential is left at all. */
 export const lostAccess = ({ status, code }: Failure) =>
   (status === 401 && code !== "GOOGLE_AUTH_REQUIRED") || (status === 403 && code === "FORBIDDEN_SCOPE");
-
-function RatingPicker({
-  value,
-  onChange,
-  disabled,
-  describedBy,
-}: {
-  value: number | null;
-  onChange: (rating: number) => void;
-  disabled: boolean;
-  describedBy?: string;
-}) {
-  const options = useRef<(HTMLButtonElement | null)[]>([]);
-  const selected = value === null ? -1 : RATINGS.findIndex((rating) => rating === value);
-
-  function onKeyDown(event: KeyboardEvent, index: number) {
-    const last = RATINGS.length - 1;
-    const next = {
-      ArrowRight: index === last ? 0 : index + 1,
-      ArrowDown: index === last ? 0 : index + 1,
-      ArrowLeft: index === 0 ? last : index - 1,
-      ArrowUp: index === 0 ? last : index - 1,
-      Home: 0,
-      End: last,
-    }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    onChange(RATINGS[next]!);
-    options.current[next]?.focus();
-  }
-
-  return (
-    <div role="radiogroup" aria-label="Rating" aria-describedby={describedBy} className="grid max-w-md grid-cols-5 gap-1">
-      {RATINGS.map((rating, index) => (
-        <button
-          key={rating}
-          ref={(element) => {
-            options.current[index] = element;
-          }}
-          type="button"
-          role="radio"
-          aria-checked={index === selected}
-          aria-label={`${rating.toFixed(1)} out of 5 stars`}
-          tabIndex={index === Math.max(selected, 0) ? 0 : -1}
-          disabled={disabled}
-          onClick={() => onChange(rating)}
-          onKeyDown={(event) => onKeyDown(event, index)}
-          className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-lg border text-sm tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 ${
-            index === selected
-              ? "border-accent bg-accent/15 font-semibold text-ink"
-              : "border-border-control font-medium text-ink hover:bg-surface-raised"
-          }`}
-        >
-          {rating.toFixed(1)}
-          <StarIcon className={index === selected ? "text-accent-2" : "text-ink-muted"} />
-        </button>
-      ))}
-    </div>
-  );
-}
 
 export function ReviewForm({
   cocktailId,
@@ -122,6 +63,8 @@ export function ReviewForm({
   const tooLong = count > MAX_COMMENT;
   const commentError = errors.comment ?? (tooLong ? `Shorten your comment to ${MAX_COMMENT} characters.` : undefined);
   const disabled = !hydrated || busy;
+  // A new Review starts as the stars alone; the rest follows the first rating or a restored draft.
+  const expanded = viewerReview !== null || rating !== null || restored !== null;
 
   // Read after mount, never during render: the server has no storage, so hydration would not match.
   // Only edits write a draft, so nothing here can put one back after sign-out has swept it.
@@ -212,9 +155,14 @@ export function ReviewForm({
       onSubmit={submit}
       noValidate
       aria-label="Your Review"
-      className={`${surfaceCardClass} space-y-3`}
+      className={`${surfaceCardClass} flex flex-col gap-3`}
     >
-      <h3 className={textClass.heading}>{viewerReview ? "Edit your Review" : "Rate this Cocktail"}</h3>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+        <h3 className={textClass.heading}>{viewerReview ? "Edit your Review" : "Rate this Cocktail"}</h3>
+        <p data-testid="rating-readout" className="text-sm text-ink-muted tabular-nums">
+          {rating === null ? "Tap or slide" : `${formatRatingValue(rating)} · ${ratingLabel(rating)}`}
+        </p>
+      </div>
       {unavailable && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warn-tint p-3 text-sm">
           <p>This Cocktail is no longer available.</p>
@@ -232,10 +180,10 @@ export function ReviewForm({
         />
       )}
       <div className="space-y-2">
-        <RatingPicker
+        <StarRatingInput
           value={rating}
           disabled={disabled}
-          describedBy="rating-readout"
+          describedBy={errors.rating ? "rating-error" : undefined}
           onChange={(next) => {
             setRating(next);
             keep({ rating: next, comment });
@@ -243,79 +191,83 @@ export function ReviewForm({
             setStatus(null);
           }}
         />
-        <p id="rating-readout" className="text-sm text-ink-muted tabular-nums">
-          {rating === null ? "No rating selected" : `${rating.toFixed(1)} out of 5 stars`}
-        </p>
         {errors.rating && (
-          <p role="alert" className={errorTextClass}>
+          <p id="rating-error" role="alert" className={errorTextClass}>
             {errors.rating}
           </p>
         )}
       </div>
-      <div className="space-y-1">
-        <label htmlFor="review-comment" className="block text-sm text-ink-muted">
-          Comment (optional)
-        </label>
-        <textarea
-          id="review-comment"
-          rows={4}
-          value={comment}
-          disabled={disabled}
-          aria-invalid={commentError !== undefined}
-          aria-describedby="review-count"
-          onChange={(event) => {
-            setComment(event.target.value);
-            keep({ rating, comment: event.target.value });
-            setErrors((current) => ({ ...current, comment: undefined }));
-            setStatus(null);
-          }}
-          className={`${inputFieldClass} ${commentError ? "border-danger!" : ""}`}
-        />
-        <p id="review-count" className={`text-right text-sm tabular-nums ${tooLong ? "font-semibold text-danger" : "text-ink-muted"}`}>
-          {count} / {MAX_COMMENT}
-        </p>
-        {commentError && (
-          <p role="alert" className={errorTextClass}>
-            {commentError}
+      {expanded && (
+        <>
+        <div className="space-y-1">
+          <label htmlFor="review-comment" className="block text-sm text-ink-muted">
+            Comment (optional)
+          </label>
+          <textarea
+            id="review-comment"
+            rows={4}
+            value={comment}
+            disabled={disabled}
+            aria-invalid={commentError !== undefined}
+            aria-describedby="review-count"
+            onChange={(event) => {
+              setComment(event.target.value);
+              keep({ rating, comment: event.target.value });
+              setErrors((current) => ({ ...current, comment: undefined }));
+              setStatus(null);
+            }}
+            className={`${inputFieldClass} ${commentError ? "border-danger!" : ""}`}
+          />
+          <p id="review-count" className={`text-right text-sm tabular-nums ${tooLong ? "font-semibold text-danger" : "text-ink-muted"}`}>
+            {count} / {MAX_COMMENT}
+          </p>
+          {commentError && (
+            <p role="alert" className={errorTextClass}>
+              {commentError}
+            </p>
+          )}
+        </div>
+        {isTvEligible(rating, comment) && (
+          <p id="review-tv-notice" className="border-t border-border-subtle pt-3 text-sm text-ink-muted">
+            Comments rated 4.0 stars or higher may be displayed with your Google display name and profile photo on the
+            bar&apos;s room-visible Promotion Mode screen. Household Co-Hosts may hide any Review.
           </p>
         )}
-      </div>
-      <p className="border-t border-border-subtle pt-3 text-sm text-ink-muted">
-        Comments rated 4.0 stars or higher may be displayed with your Google display name and profile photo on the
-        bar&apos;s room-visible Promotion Mode screen. Household Co-Hosts may hide any Review.
-      </p>
-      {error && (
-        <p role="alert" className={errorTextClass}>
-          {error}
-        </p>
-      )}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="submit"
-          variant="primary"
-          disabled={disabled || tooLong}
-          pending={pending === "save"}
-        >
-          {viewerReview ? "Update Review" : "Submit Review"}
-        </Button>
-        {viewerReview && !confirming && (
-          <Button variant="danger" disabled={disabled} onClick={() => setConfirming(true)}>
-            Delete My Review
-          </Button>
+        {error && (
+          <p role="alert" className={errorTextClass}>
+            {error}
+          </p>
         )}
-      </div>
-      {viewerReview && confirming && (
-        <div role="group" aria-label="Confirm deletion" className="space-y-2 border-t border-danger-border pt-3">
-          <p className="text-sm">Delete your rating and comment for this Cocktail?</p>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="danger" disabled={disabled} pending={pending === "delete"} onClick={remove}>
-              Yes, delete
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="submit"
+            aria-describedby={isTvEligible(rating, comment) ? "review-tv-notice" : undefined}
+            variant="primary"
+            disabled={disabled || tooLong}
+            pending={pending === "save"}
+          >
+            {viewerReview ? "Update Review" : "Submit Review"}
+          </Button>
+          {viewerReview && !confirming && (
+            <Button variant="danger" disabled={disabled} onClick={() => setConfirming(true)}>
+              Delete My Review
             </Button>
-            <Button disabled={disabled} onClick={() => setConfirming(false)}>
-              Keep Review
-            </Button>
-          </div>
+          )}
         </div>
+        {viewerReview && confirming && (
+          <div role="group" aria-label="Confirm deletion" className="space-y-2 border-t border-danger-border pt-3">
+            <p className="text-sm">Delete your rating and comment for this Cocktail?</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="danger" disabled={disabled} pending={pending === "delete"} onClick={remove}>
+                Yes, delete
+              </Button>
+              <Button disabled={disabled} onClick={() => setConfirming(false)}>
+                Keep Review
+              </Button>
+            </div>
+          </div>
+        )}
+        </>
       )}
       <p role="status" className="text-sm text-ready empty:hidden">
         {status}
