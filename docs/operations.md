@@ -40,7 +40,7 @@ There is one Railway environment, `production`. Railway builds and deploys `main
    | Setting | Value |
    | :--- | :--- |
    | Builder | `DOCKERFILE` (`Dockerfile`) |
-   | Pre-deploy command | `node dist/scripts/migrate.js`: runs SQL migrations before traffic shifts. Required, because `/api/health`'s database check is only `SELECT 1` and would not catch a missing migration. |
+   | Pre-deploy command | `node dist/scripts/migrate.js`: runs SQL migrations before traffic shifts. Required, because `/api/health`'s database check is only `SELECT 1` and would not catch a missing migration. Before merging a migration that drops or rewrites data, take a [backup](#backups): `production` is the first populated database it runs on. |
    | Healthcheck path | `/api/health` (timeout `60s`) |
    | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15`: the graceful shutdown drain window, which must exceed the ~9s shutdown sequence in [`src/instrumentation.ts`](../src/instrumentation.ts) |
    | `TRUSTED_PROXY_IP_HEADER` | `x-real-ip`: Railway's public edge overwrites `X-Real-IP` with the true client IP, whereas `X-Forwarded-For` ends with a Railway edge proxy IP |
@@ -53,9 +53,14 @@ APP_ORIGIN=https://bar.example.com node scripts/cd-smoke.mjs
 
 ### If smoke verification fails
 
-1. In Railway, roll back to the previous healthy deployment, then run **CD Smoke Verification** again.
-2. Migrations are forward-only: a rollback does not undo one that the failed deployment's pre-deploy command ran. Check that the older code works with the newer schema.
-3. Merge a revert or fix PR. Until then, `main` still holds the bad commit and auto-deploy stays on.
+A failed smoke run leaves the new version live. Decide between rolling back and fixing forward (merging a fix to `main`) before you touch Railway:
+
+1. **Check the schema first.** Migrations are forward-only: a rollback does not undo one that the pre-deploy command already applied. If the previous release is incompatible with the new schema, do not roll back; fix forward. A passing smoke run does not prove compatibility, because it does not query application tables.
+2. **Check the variables.** A Railway rollback restores both the Docker image and that deployment's service variables. Note every variable changed since that deployment, especially `COHOST_SESSION_GENERATION`, `API_TOKEN_GENERATION`, `APP_SIGNING_SECRET` and `DATABASE_URL`. If an old value must not go live even briefly (such as a pre-revocation generation or signing secret), fix forward instead.
+3. **Turn Auto-deploy off.** Otherwise any merge to `main` while rolled back, including a Dependabot auto-merge, redeploys the bad commit.
+4. **Roll back** to the previous healthy deployment. Re-apply the current values of the variables you noted, confirm that the rolled-back release is running with them, then run **CD Smoke Verification** again.
+5. **Merge a revert or fix PR.** If the bad commit added a migration that production already applied, keep its `drizzle/` files and the matching `src/db/schema` changes in the revert (never delete or edit a migration already on `main`, per [the migration rules](../.claude/rules/database-migrations.md)), and undo the schema change with a new forward migration.
+6. **Resume deploys.** Once the fix is on `main` with green CI, turn **Auto-deploy** back on and deploy it with **Deploy Latest Commit** (Command Palette, `Cmd+K`).
 
 ## Emergency Revocation CLI and Kill Switches
 Invalidate all active Co-Host sessions or API Tokens immediately from the shell:
