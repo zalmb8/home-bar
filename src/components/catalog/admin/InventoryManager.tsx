@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   buttonDanger,
@@ -17,7 +17,8 @@ import { countPhrase } from "@/components/access/format";
 import type { IngredientResource, StockedBottleSummary } from "@/modules/catalog/read-service";
 
 import { describe, type Failure } from "./api";
-import { clearDraft, DRAFT_PREFIX, draftKeys, listDraftKeys, readDraft } from "./draft-storage";
+import { clearDraft, DRAFT_PREFIX, draftKeys, draftWipes, listDraftKeys, readDraft, writeDraft } from "./draft-storage";
+import { keepEdits, reconcileResumed } from "./inventory-draft-helpers";
 import {
   Badge,
   Field,
@@ -172,8 +173,12 @@ function DraftForm<T extends object, R = unknown>({
   method,
   body,
   onSaved,
+  onSaveSettled,
   onCancel,
   updatedAt,
+  savedForm,
+  savedUpdatedAt,
+  keptMessage,
   children,
 }: {
   label: string;
@@ -183,35 +188,111 @@ function DraftForm<T extends object, R = unknown>({
   url: string;
   method: "POST" | "PATCH";
   body: (value: T) => object;
-  onSaved: (data: R) => void;
+  /** `keepForm`: newer edits are in the form, so it must stay open. */
+  onSaved: (data: R, keepForm: boolean) => void;
+  /** Called once a save has answered and the stored drafts are up to date. */
+  onSaveSettled: () => void;
   onCancel: () => void;
   /** Of the record being edited. */
   updatedAt?: string;
+  /** The saved record's fields and version, for an edit: what was typed during the save is kept over them. */
+  savedForm?: (data: R) => T;
+  savedUpdatedAt?: (data: R) => string;
+  keptMessage?: string;
   children: (value: T, set: (patch: Partial<T>) => void) => ReactNode;
 }) {
   const draft = useDraft<T>(draftKey, baseline, updatedAt);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [keptEdits, setKeptEdits] = useState(false);
+  const latest = useRef(draft.value);
+  useLayoutEffect(() => {
+    latest.current = draft.value;
+  });
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  async function save() {
+    const submitted = draft.value;
+    const wipes = draftWipes();
+    setBusy(true);
+    setFailure(null);
+    setKeptEdits(false);
+    const result = await call<R>(url, method, body(submitted));
+    setBusy(false);
+    if (!result.ok) {
+      onSaveSettled();
+      return setFailure(result);
+    }
+    // Once off screen, only touch storage that still holds what this form last did: a remounted card may
+    // have newer typing there, and a discard or sign-out may have emptied it.
+    const owns = mounted.current || JSON.stringify(readDraft(draftKey)) === JSON.stringify(latest.current);
+    if (owns) clearDraft(draftKey);
+    let keepForm = false;
+    if (savedForm && savedUpdatedAt) {
+      const server = savedForm(result.data);
+      const merged = keepEdits(latest.current, submitted, server);
+      // Not if every draft was wiped meanwhile (sign-out, role loss): nothing may be written back.
+      const unsaved =
+        owns &&
+        wipes === draftWipes() &&
+        JSON.stringify(latest.current) !== JSON.stringify(submitted) &&
+        JSON.stringify(merged) !== JSON.stringify(server);
+      if (unsaved && mounted.current) {
+        draft.rebase(server, savedUpdatedAt(result.data));
+        draft.setValue((current) => keepEdits(current, submitted, server));
+        setKeptEdits(true);
+        keepForm = true;
+      } else if (unsaved) writeDraft(draftKey, merged, savedUpdatedAt(result.data));
+    }
+    onSaveSettled();
+    onSaved(result.data, keepForm);
+  }
+
+  const fields = children(draft.value, draft.set);
+  const banner = (
+    <RestoredBanner
+      restored={draft.restored && !busy}
+      savedAt={draft.savedAt}
+      stale={draft.stale}
+      onDiscard={() => {
+        draft.discard();
+        setKeptEdits(false);
+      }}
+    />
+  );
 
   return (
     <form
       aria-label={label}
       noValidate
       className="space-y-3 rounded-lg border border-neutral-700 p-3"
-      onSubmit={async (event) => {
+      onSubmit={(event) => {
         event.preventDefault();
-        setBusy(true);
-        setFailure(null);
-        const result = await call<R>(url, method, body(draft.value));
-        setBusy(false);
-        if (!result.ok) return setFailure(result);
-        clearDraft(draftKey);
-        onSaved(result.data);
+        void save();
       }}
     >
       <p className="break-words font-medium">{label}</p>
-      <RestoredBanner restored={draft.restored} savedAt={draft.savedAt} stale={draft.stale} onDiscard={draft.discard} />
-      {children(draft.value, draft.set)}
+      {banner}
+      {/* A new record has nothing to keep later typing against, so it is locked while it saves. */}
+      {method === "POST" ? (
+        <fieldset disabled={busy} className="min-w-0 space-y-3">
+          {fields}
+        </fieldset>
+      ) : (
+        fields
+      )}
+      {/* Mounted before it has anything to say, like the toast's live region. */}
+      {method === "PATCH" && (
+        <p role="status" className={keptEdits ? "text-sm text-emerald-300" : "sr-only"}>
+          {keptEdits && keptMessage}
+        </p>
+      )}
       <Problem failure={failure} draft />
       <div className="flex flex-wrap gap-2">
         <button type="submit" className={buttonPrimary} disabled={busy}>
@@ -283,9 +364,10 @@ interface CardProps {
   /** Writes a confirmed change into this ingredient's card. */
   apply: Apply;
   onDeleted: () => void;
+  onSaveSettled: () => void;
 }
 
-function BottleRow({ bottle, ingredient, call, toast, apply }: CardProps & { bottle: StockedBottleSummary }) {
+function BottleRow({ bottle, ingredient, call, toast, apply, onSaveSettled }: CardProps & { bottle: StockedBottleSummary }) {
   // Server-rendered like its card, so the stored draft is looked for after hydration.
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -363,10 +445,19 @@ function BottleRow({ bottle, ingredient, call, toast, apply }: CardProps & { bot
           method="PATCH"
           // Stock is left to the toggle, so an old draft cannot undo a later tap.
           body={({ brandName, note }) => ({ brandName, note })}
-          onSaved={(data) => {
-            setEditing(false);
+          savedForm={({ bottle: saved }) => ({
+            brandName: saved.brandName,
+            inStock: saved.inStock,
+            note: saved.note ?? "",
+          })}
+          savedUpdatedAt={(data) => data.bottle.updatedAt}
+          keptMessage="Bottle saved. Changes made while saving are not saved yet."
+          onSaveSettled={onSaveSettled}
+          onSaved={(data, keepForm) => {
             const { brandName, note, updatedAt } = data.bottle;
             apply((current) => ({ ...changeBottle(bottle.id, { brandName, note, updatedAt })(current), updatedAt }));
+            if (keepForm) return;
+            setEditing(false);
             toast("Bottle saved.");
           }}
           onCancel={() => setEditing(false)}
@@ -395,7 +486,7 @@ function BottleRow({ bottle, ingredient, call, toast, apply }: CardProps & { bot
 }
 
 function IngredientCard(props: CardProps) {
-  const { ingredient, categories, call, toast, apply, onDeleted } = props;
+  const { ingredient, categories, call, toast, apply, onDeleted, onSaveSettled } = props;
   const hydrated = useHydrated();
   // A card can be server-rendered, so stored drafts are only looked for after hydration.
   const [editing, setEditing] = useState(false);
@@ -496,6 +587,7 @@ function IngredientCard(props: CardProps) {
           url={`/api/v1/ingredients/${ingredient.id}/bottles`}
           method="POST"
           body={(value) => value}
+          onSaveSettled={onSaveSettled}
           onSaved={({ bottle, affectedMakeableCocktailCount }) => {
             setAdding(false);
             apply((current) => ({
@@ -534,9 +626,14 @@ function IngredientCard(props: CardProps) {
           url={`/api/v1/ingredients/${ingredient.id}`}
           method="PATCH"
           body={({ name, category }) => ({ name, category })}
-          onSaved={({ name, category, updatedAt }) => {
-            setEditing(false);
+          savedForm={({ name, category }) => ({ name, category })}
+          savedUpdatedAt={(data) => data.updatedAt}
+          keptMessage="Ingredient saved. Changes made while saving are not saved yet."
+          onSaveSettled={onSaveSettled}
+          onSaved={({ name, category, updatedAt }, keepForm) => {
             apply((current) => ({ ...current, name, category, updatedAt }));
+            if (keepForm) return;
+            setEditing(false);
             toast("Ingredient saved.");
           }}
           onCancel={() => setEditing(false)}
@@ -695,6 +792,12 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
   // Read again whenever other cards are shown, since leaving a card leaves its draft behind.
   // eslint-disable-next-line react-hooks/set-state-in-effect -- stored drafts can only be read after hydration
   useEffect(() => setDrafts(storedInventoryDrafts()), [list.page.items, resumed]);
+  // A save can answer after its card has left the screen, changing the draft without changing either list.
+  const refreshDrafts = useCallback(() => setDrafts(storedInventoryDrafts()), []);
+
+  // A resumed card that shows up on the list takes its newer record, and keeps it after leaving again.
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- follows each list response
+  useEffect(() => setResumed((current) => reconcileResumed(current, list.page.items)), [list.page.items]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- stored drafts can only be read after hydration
@@ -706,6 +809,11 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
     const timer = setTimeout(() => setMessage(""), 8000);
     return () => clearTimeout(timer);
   }, [message]);
+
+  const removed = (id: string) => () => {
+    setResumed((current) => current.filter((one) => one.id !== id));
+    list.reload();
+  };
 
   // Changed in place, so a card does not jump or vanish under the finger that just tapped it.
   const apply = useCallback(
@@ -729,6 +837,7 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
             url="/api/v1/ingredients"
             method="POST"
             body={(value) => value}
+            onSaveSettled={refreshDrafts}
             onSaved={() => {
               setAdding(false);
               setMessage("Ingredient added.");
@@ -762,10 +871,8 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
                 call={call}
                 toast={setMessage}
                 apply={(change) => apply(ingredient.id, change)}
-                onDeleted={() => {
-                  setResumed((current) => current.filter((one) => one.id !== ingredient.id));
-                  list.reload();
-                }}
+                onSaveSettled={refreshDrafts}
+                onDeleted={removed(ingredient.id)}
               />
             ))}
           </ul>
@@ -822,7 +929,8 @@ export function InventoryManager({ initial, categories }: { initial: InitialPage
               call={call}
               toast={setMessage}
               apply={(change) => apply(ingredient.id, change)}
-              onDeleted={list.reload}
+              onDeleted={removed(ingredient.id)}
+              onSaveSettled={refreshDrafts}
             />
           ))}
         </ul>
