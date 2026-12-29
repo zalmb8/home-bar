@@ -801,6 +801,7 @@ describe("stall watchdog", () => {
 /**
  * A full, synchronous garbage collection. Without it, `external` and `arrayBuffers` also count dead
  * stream chunks, which V8 leaves until about 64 MiB of them pile up (more than the limits below).
+ * One call can return while ArrayBuffer backing stores are still being swept, so readings use two.
  */
 function fullGc(): () => void {
   setFlagsFromString("--expose-gc");
@@ -845,6 +846,8 @@ describe("memory flatness (ADR-001 512 MB)", () => {
     const gc = fullGc();
     const usage = () => {
       gc();
+      // Finishes the ArrayBuffer sweep the first call may have left running.
+      gc();
       return process.memoryUsage();
     };
     // Seeding garbage must not count as headroom for, or growth of, the export.
@@ -861,13 +864,19 @@ describe("memory flatness (ADR-001 512 MB)", () => {
     let received = 0;
     // At the first chunk, so buffering ahead of the client shows, then every 2 MiB.
     let nextSample = 0;
-    const response = await exportAs(host.cookie);
-    for await (const chunk of response.body! as unknown as AsyncIterable<Uint8Array>) {
-      received += chunk.byteLength;
-      if (received >= nextSample) {
-        sample();
-        nextSample = received + 2 * 1024 * 1024;
+    // The timer covers the time before the first chunk, when media could be loaded and dropped again.
+    const timer = setInterval(sample, 50);
+    try {
+      const response = await exportAs(host.cookie);
+      for await (const chunk of response.body! as unknown as AsyncIterable<Uint8Array>) {
+        received += chunk.byteLength;
+        if (received >= nextSample) {
+          sample();
+          nextSample = received + 2 * 1024 * 1024;
+        }
       }
+    } finally {
+      clearInterval(timer);
     }
 
     const mb = (key: "rss" | "heapUsed" | "external" | "arrayBuffers") => (peak[key] - base[key]) / 1024 / 1024;
