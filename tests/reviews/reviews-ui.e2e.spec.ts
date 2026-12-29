@@ -619,6 +619,91 @@ test("#238 unsaved edits to a Review survive an expired sign-in and can be disca
   expect(problems).toEqual([]);
 });
 
+const STALE = "Your saved Review changed after this draft was started.";
+const draftBase = async (page: Page, cocktailId: string) =>
+  JSON.parse((await storedDraft(page, cocktailId))!).$meta.baseUpdatedAt as string;
+
+/** A save from another device. */
+const saveElsewhere = (cocktailId: string) =>
+  query(
+    "UPDATE reviews SET rating_half_stars = 4, comment = 'Newer words', updated_at = updated_at + interval '1 hour' WHERE cocktail_id = $1",
+    [cocktailId],
+  );
+
+test("#262 a draft older than the saved Review warns until it is discarded", async ({ context, page }) => {
+  const problems = watch(page);
+  const cocktailId = await seedCocktail("Negroni");
+  const userId = await unlockedGuest(context);
+  await seedReview(cocktailId, userId, 6, "Saved words");
+  await page.goto(`/cocktails/${cocktailId}`);
+  await comment(page).fill("Unsaved words");
+  const base = await draftBase(page, cocktailId);
+
+  await page.reload();
+  await expect(banner(page)).toBeVisible();
+  await expect(page.getByText(STALE)).toHaveCount(0);
+
+  await saveElsewhere(cocktailId);
+  await page.reload();
+  const warning = page.getByRole("alert").filter({ hasText: STALE });
+  await expect(comment(page)).toHaveValue("Unsaved words");
+  await expect(star(page, "3.0")).toBeChecked();
+  await expect(warning).toBeVisible();
+  await expect(warning).not.toContainText(/photo|stock/i);
+  await assertLayout(page);
+
+  await comment(page).fill("Unsaved words, extended");
+  await page.reload();
+  await expect(comment(page)).toHaveValue("Unsaved words, extended");
+  await expect(warning).toBeVisible();
+  expect(await draftBase(page, cocktailId)).toBe(base);
+
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await expect(comment(page)).toHaveValue("Newer words");
+  await expect(star(page, "2.0")).toBeChecked();
+  await expect(banner(page)).toHaveCount(0);
+  expect(await storedDraft(page, cocktailId)).toBeNull();
+
+  await comment(page).fill("Fresh words");
+  await page.reload();
+  await expect(comment(page)).toHaveValue("Fresh words");
+  await expect(banner(page)).toBeVisible();
+  await expect(page.getByText(STALE)).toHaveCount(0);
+
+  // Typing the saved Review back removes the draft and its banner.
+  await comment(page).fill("Newer words");
+  await expect(banner(page)).toHaveCount(0);
+  expect(await storedDraft(page, cocktailId)).toBeNull();
+  expect(problems).toEqual([]);
+});
+
+test("#262 a stale draft can still be saved over the newer Review", async ({ context, page }) => {
+  const problems = watch(page);
+  const cocktailId = await seedCocktail("Negroni");
+  const userId = await unlockedGuest(context);
+  await seedReview(cocktailId, userId, 6, "Saved words");
+  await page.goto(`/cocktails/${cocktailId}`);
+  await comment(page).fill("Unsaved words");
+  await saveElsewhere(cocktailId);
+  await page.reload();
+  await expect(page.getByText(STALE)).toBeVisible();
+
+  await page.getByRole("button", { name: "Update Review" }).click();
+  await expect(page.getByText("Review saved.")).toBeVisible();
+  await expect(banner(page)).toHaveCount(0);
+  expect(await storedDraft(page, cocktailId)).toBeNull();
+  expect(await query("SELECT comment FROM reviews WHERE author_user_id = $1", [userId])).toEqual([
+    { comment: "Unsaved words" },
+  ]);
+
+  // Without a reload, the next draft starts from what was just saved.
+  await comment(page).fill("Next words");
+  await page.reload();
+  await expect(banner(page)).toBeVisible();
+  await expect(page.getByText(STALE)).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
 test("#238 a Review draft stays with its Cocktail and is removed by sign-out", async ({ context, page }) => {
   const problems = watch(page);
   const negroni = await seedCocktail("Negroni");

@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { keepReviewDraft, readReviewDraft, reviewDraftKey } from "@/components/reviews/review-draft";
+import {
+  isStaleReviewDraft,
+  keepReviewDraft,
+  readReviewDraft,
+  readReviewDraftMeta,
+  reviewDraftKey,
+} from "@/components/reviews/review-draft";
 import { clearDrafts } from "@/components/shell/AppHeader";
 
 /** `Object.keys(sessionStorage)` lists the stored keys in a browser, so the fake must too. */
@@ -78,5 +84,54 @@ describe("review drafts", () => {
     sessionStorage.setItem("unrelated", "1");
     clearDrafts();
     expect(Object.keys(sessionStorage)).toEqual(["unrelated"]);
+  });
+});
+
+describe("review draft base (#262)", () => {
+  const older = "2026-01-01T10:00:00.000Z";
+  const newer = "2026-01-02T10:00:00.000Z";
+  const draft = { rating: 4, comment: "Draft" };
+  const store = (meta: unknown) => sessionStorage.setItem(key, JSON.stringify({ ...draft, $meta: meta }));
+
+  it("records the saved Review's updatedAt when a draft starts", () => {
+    keepReviewDraft(key, draft, saved, older);
+    expect(readReviewDraftMeta(key)).toEqual({ savedAt: expect.any(String), baseUpdatedAt: older });
+  });
+
+  it("keeps the original base through later edits, even once the saved Review is newer", () => {
+    keepReviewDraft(key, draft, saved, older);
+    keepReviewDraft(key, { rating: 4, comment: "Edited after a reload" }, saved, newer);
+    expect(readReviewDraftMeta(key).baseUpdatedAt).toBe(older);
+  });
+
+  it("does not give a baseless draft a base on a later edit", () => {
+    keepReviewDraft(key, draft, saved);
+    keepReviewDraft(key, { rating: 4, comment: "More" }, saved, newer);
+    expect(readReviewDraftMeta(key).baseUpdatedAt).toBeUndefined();
+  });
+
+  it("takes a fresh base once the draft has been cleared", () => {
+    keepReviewDraft(key, draft, saved, older);
+    expect(keepReviewDraft(key, saved, saved, newer)).toBe(false);
+    expect(keepReviewDraft(key, draft, saved, newer)).toBe(true);
+    expect(readReviewDraftMeta(key).baseUpdatedAt).toBe(newer);
+  });
+
+  it.each([null, "text", { savedAt: "nope", baseUpdatedAt: "nope" }, { savedAt: 1, baseUpdatedAt: {} }])(
+    "ignores the stored $meta %j",
+    (meta) => {
+      store(meta);
+      expect(readReviewDraft(key)).toEqual(draft);
+      expect(readReviewDraftMeta(key)).toEqual({});
+    },
+  );
+
+  it("is stale only when a saved Review is newer than the base, or the base is unknown", () => {
+    expect(isStaleReviewDraft(older, newer)).toBe(true);
+    expect(isStaleReviewDraft(older, older)).toBe(false);
+    expect(isStaleReviewDraft(newer, older)).toBe(false);
+    expect(isStaleReviewDraft(undefined, newer)).toBe(true);
+    expect(isStaleReviewDraft(older, undefined)).toBe(false);
+    expect(isStaleReviewDraft(undefined, undefined)).toBe(false);
   });
 });

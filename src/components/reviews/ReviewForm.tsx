@@ -5,12 +5,19 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 
 import { buttonDanger, buttonPrimary, buttonSecondary, errorClass, inputClass, useHydrated } from "@/components/access/ui";
 import { describe, request, type Failure } from "@/components/catalog/admin/api";
-import { clearDraft, readDraftMeta } from "@/components/catalog/admin/draft-storage";
-import { RestoredBanner } from "@/components/catalog/admin/shared";
+import { clearDraft, type DraftMeta } from "@/components/catalog/admin/draft-storage";
 import { noticeClass, textLink } from "@/components/catalog/styles";
 import type { AggregateRating, ViewerReview } from "@/modules/reviews/projections";
 
-import { keepReviewDraft, readReviewDraft, reviewDraftKey, type ReviewDraft } from "./review-draft";
+import {
+  isStaleReviewDraft,
+  keepReviewDraft,
+  readReviewDraft,
+  readReviewDraftMeta,
+  reviewDraftKey,
+  type ReviewDraft,
+} from "./review-draft";
+import { ReviewDraftBanner } from "./ReviewDraftBanner";
 import { countCodePoints, MAX_COMMENT, normalizeText, RATINGS } from "./text";
 
 type FieldErrors = { rating?: string; comment?: string };
@@ -102,7 +109,7 @@ export function ReviewForm({
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  const [restored, setRestored] = useState<{ savedAt?: string } | null>(null);
+  const [restored, setRestored] = useState<DraftMeta | null>(null);
   const draftKey = reviewDraftKey(cocktailId);
   const saved: ReviewDraft = { rating: viewerReview?.rating ?? null, comment: viewerReview?.comment ?? "" };
   const path = `/api/v1/cocktails/${cocktailId}/reviews/me`;
@@ -120,7 +127,7 @@ export function ReviewForm({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- stored drafts can only be read after hydration
     setRating(draft.rating);
     setComment(draft.comment);
-    setRestored({ savedAt: readDraftMeta(draftKey).savedAt });
+    setRestored(readReviewDraftMeta(draftKey));
     // Once per Cocktail: a later `viewerReview` must not bring a draft back over what is on screen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey]);
@@ -128,6 +135,11 @@ export function ReviewForm({
   function forgetDraft() {
     clearDraft(draftKey);
     setRestored(null);
+  }
+
+  function keep(next: ReviewDraft) {
+    // Back to the saved Review: there is no draft left to announce.
+    if (!keepReviewDraft(draftKey, next, saved, viewerReview?.updatedAt)) setRestored(null);
   }
 
   function discard() {
@@ -206,7 +218,14 @@ export function ReviewForm({
           </Link>
         </div>
       )}
-      <RestoredBanner restored={restored !== null} savedAt={restored?.savedAt} onDiscard={discard} />
+      {restored && (
+        <ReviewDraftBanner
+          savedAt={restored.savedAt}
+          stale={isStaleReviewDraft(restored.baseUpdatedAt, viewerReview?.updatedAt)}
+          busy={busy}
+          onDiscard={discard}
+        />
+      )}
       <div className="space-y-2">
         <RatingPicker
           value={rating}
@@ -214,7 +233,7 @@ export function ReviewForm({
           describedBy="rating-readout"
           onChange={(next) => {
             setRating(next);
-            keepReviewDraft(draftKey, { rating: next, comment }, saved);
+            keep({ rating: next, comment });
             setErrors((current) => ({ ...current, rating: undefined }));
             setStatus(null);
           }}
@@ -241,7 +260,7 @@ export function ReviewForm({
           aria-describedby="review-count"
           onChange={(event) => {
             setComment(event.target.value);
-            keepReviewDraft(draftKey, { rating, comment: event.target.value }, saved);
+            keep({ rating, comment: event.target.value });
             setErrors((current) => ({ ...current, comment: undefined }));
             setStatus(null);
           }}
