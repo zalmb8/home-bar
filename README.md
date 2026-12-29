@@ -89,6 +89,8 @@ Edit `.env.local` and set at least:
 - `SKIP_STARTUP_CHECKS=true` — optional on local dev machines without a system `libheif` decoder (full HEIC decoding is verified inside the Docker container image)
 
 ### 2. Start PostgreSQL 18 & Run Migrations
+All checkouts and git worktrees share one Compose project (`home-bar`), so `docker compose` commands from any of them act on the same containers, `home-bar-app` image and dev database volume.
+
 Upgrading from PostgreSQL 16: an old `pg_data` volume stops PostgreSQL 18 from starting. Dump anything you want to keep with a PostgreSQL 16 container first. Then run `docker compose down -v`, which deletes the local dev database and its API tokens, start `postgres` again and rerun the migrations.
 
 ```bash

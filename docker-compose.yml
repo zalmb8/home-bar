@@ -1,4 +1,6 @@
 # Local development only; these credentials are not secrets.
+# Fixed project name, so every git worktree shares these containers instead of fighting over their ports.
+name: home-bar
 services:
   postgres:
     image: postgres:18-alpine

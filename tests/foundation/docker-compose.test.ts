@@ -64,3 +64,15 @@ describe("docker-compose.yml container migrate step (#30)", () => {
     expect(app).toMatch(/^ {6}migrate:\n {8}condition: service_completed_successfully$/m);
   });
 });
+
+describe("docker-compose.yml project name (#320)", () => {
+  // Without it the project is named after the directory, so each worktree starts its own postgres_test on 5433.
+  it("is fixed, so every worktree shares one project", () => {
+    expect(compose).toMatch(/^name: home-bar$/m);
+  });
+
+  // Compose sets COMPOSE_PROJECT_NAME for interpolation from the resolved project name, exported or not.
+  it.each(["migrate", "app"])("names the %s image after the project", (service) => {
+    expect(serviceBlock(service)).toMatch(/^ {4}image: \$\{COMPOSE_PROJECT_NAME(:-home-bar)?\}-app$/m);
+  });
+});
