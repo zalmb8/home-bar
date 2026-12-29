@@ -204,7 +204,7 @@ Immediately after such a restore you **MUST**:
 
 ## Catalog Importer CLI
 
-[`scripts/import-catalog.ts`](../scripts/import-catalog.ts) loads ingredients, bottles, cocktails and cocktail photos from a local JSON manifest and photo folder into a running app through `/api/v1`. It can be re-run: it creates what is missing, updates what differs and skips the rest. It never deletes anything, and it matches by name, so renaming an ingredient, bottle or cocktail in the manifest creates a new one.
+[`scripts/import-catalog.ts`](../scripts/import-catalog.ts) loads ingredients, bottles, cocktails and cocktail photos from a local JSON manifest and photo folder into a running app through `/api/v1`. It can be re-run: it creates what is missing, updates what differs and skips the rest. It never deletes ingredients, bottles, cocktails or photos, but updating a cocktail replaces its whole recipe, steps and tags with the manifest's. It matches by name, so renaming an ingredient, bottle or cocktail in the manifest creates a new one.
 
 ### Private files and content rules
 
@@ -215,11 +215,11 @@ The content follows [Domain Rule 10](architecture.md): household specs with orig
 ### Running an import
 
 1. At `/admin/tokens`, create a `write`-scoped API Token with a short lifetime (a custom lifetime of a few hours is enough).
-2. In the shell, set the origin and the token. They are read from the environment only: never pass them as arguments or save them in a committed file.
+2. In the shell, set the origin and the token. They are read from the environment only: never pass them as arguments or save them in a committed file. After the `read` line, paste the token and press Enter; nothing is echoed.
 
    ```bash
    export HOME_BAR_ORIGIN=https://bar.example.com
-   read -rs HOME_BAR_API_TOKEN && export HOME_BAR_API_TOKEN   # paste the token; nothing is echoed
+   read -rs HOME_BAR_API_TOKEN && export HOME_BAR_API_TOKEN
    ```
 
 3. Do a dry run and read the plan. `--silent` stops npm from echoing your local file paths.
@@ -260,7 +260,7 @@ The manifest is UTF-8 JSON. Unknown keys are refused. Lengths count characters (
 | `bottles[]` | `brandName` (1–120, unique within the ingredient); `inStock` (default `true`); optional `note` (up to 200). |
 | `cocktails[]` | `name` (1–120, unique ignoring case); `preparationSteps` (1–30 strings, each 1–500); `recipeItems` (1–50); optional `description` (500), `preparationNotes` (1000), `attribution` (200), `baseSpirit` (50), `flavorProfiles` (up to 10), `tags` (up to 15), `photos` (0–20). Each flavor profile and tag is 1–40. |
 | `recipeItems[]` | `ingredient` (a name from `ingredients`); optional `pinnedBottle` (a `brandName` of that ingredient); `quantity` (0.001–9999.999, or `null`); `unit` (1–32); optional `preparationNote` (150); `isRequired` (default `true`); `displayOrder` (default: position). `quantity` may be `null` or omitted only for the units `top`, `rinse`, `to taste` and `garnish`. |
-| `photos[]` | `file` (relative path that stays inside the photo directory); `isHero` (at most one per cocktail); `displayOrder` (default: position, unique within the cocktail); optional `altText` (200). |
+| `photos[]` | `file` (relative path that stays inside the photo directory); `isHero` (at most one per cocktail); `displayOrder` (default: position, unique within the cocktail); optional `altText` (200). One cocktail cannot list two files with identical contents (`duplicate_photo_file`). |
 
 Photos must be JPEG, still PNG, still WebP, HEIC or HEIF, at most 10 MB (10,485,760 bytes). The server also refuses, at upload time, an image over 10,000 px on either edge or over 40 megapixels, a multi-image or animated file, and a corrupt one.
 
@@ -305,9 +305,9 @@ A synthetic example, saved as `.local-import/catalog.json` with a `photos/` fold
 - When no photo sets `isHero`, the first photo by `displayOrder` becomes the Hero Photo.
 - Photos that are not in the manifest stay, after the manifest's photos.
 
-A manifest photo is recognized as already uploaded by the state file (keyed by a hash of the origin, the cocktail and the photo's SHA-256), then by an `altText` that is unique in both the manifest and the gallery. Uploads also carry an `Idempotency-Key`. If a cocktail's gallery has photos but none that the state file tracks, unmatched manifest photos are **not** uploaded and a warning says so, to avoid duplicates.
+A manifest photo is recognized as already uploaded by the state file (keyed by a hash of the origin, the cocktail and the photo's SHA-256), then by an `altText` that is unique in both the manifest and the gallery. Uploads also carry an `Idempotency-Key`. If a cocktail's gallery holds a photo that neither the state file nor a unique `altText` identifies, and the state file tracks none of its photos, unmatched manifest photos are **not** uploaded and a warning says so, to avoid duplicates.
 
-To replace an image, remove the old photo in the app, or change its `altText` in the manifest (the old photo then stays in the gallery). A new file with the same `altText` is treated as the existing photo and is not uploaded.
+To replace an image, remove the old photo in the app and run the import again. A new file with the same `altText` is treated as the existing photo and is not uploaded, and changing the `altText` after such a run only relabels the old photo.
 
 ### Errors and recovery
 
@@ -322,9 +322,9 @@ The CLI prints created, updated, skipped and failed counts. Output never include
 The CLI paces itself under the server's [rate limits](security.md), so a large first import takes a while (30 writes and 10 photo uploads per minute after a burst of 10). It retries `429`, `503`, `504` and network errors a limited number of times, honoring `Retry-After`.
 
 - **Stops the run:** `401` or `403`, a network failure, and `429`, `503` or `504` once retries run out. Any error while first reading the server also stops it.
-- **Fails one item and continues:** `422`, `409`, `413`, `415`, a proxy `502`, and a `503` with `image_processing_timeout` for one photo. Items that depend on a failed one are skipped.
+- **Fails one item and continues:** Any other error response, such as `404`, `422`, `409`, `413`, `415`, `500` or a proxy `502`, and a `503` with `image_processing_timeout` for one photo. Items that depend on a failed one are skipped.
 
-Fix the cause and run the same command again. After an interrupted or failed photo upload, check that cocktail's gallery. If the gallery's very first upload was interrupted and left a photo the state file does not know, later runs will not upload to it: remove that photo in the app and re-run.
+Fix the cause and run the same command again. After an interrupted or failed photo upload, check that cocktail's gallery. If the gallery's very first upload was interrupted and left a photo that neither the state file nor a unique `altText` identifies, later runs will not upload to it: remove that photo in the app and re-run.
 
 ## Real-time Soak Against a 512 MB Container
 
