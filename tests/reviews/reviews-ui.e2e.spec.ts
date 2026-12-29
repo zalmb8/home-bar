@@ -669,6 +669,11 @@ test("#262 a draft older than the saved Review warns until it is discarded", asy
   await expect(comment(page)).toHaveValue("Fresh words");
   await expect(banner(page)).toBeVisible();
   await expect(page.getByText(STALE)).toHaveCount(0);
+
+  // Typing the saved Review back removes the draft and its banner.
+  await comment(page).fill("Newer words");
+  await expect(banner(page)).toHaveCount(0);
+  expect(await storedDraft(page, cocktailId)).toBeNull();
   expect(problems).toEqual([]);
 });
 
