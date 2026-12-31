@@ -1674,6 +1674,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
       `hb_draft:inventory:new-bottle:${stocked.id}`,
       "hb_draft:inventory:new-ingredient",
     ]);
+    // A 403 counts as a removed role only when the session still names a signed-in user.
+    await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { user: { isCoHost: false } } }));
     await refuse(403, "FORBIDDEN_COHOST_REQUIRED");
     await page.getByRole("button", { name: "Save cocktail" }).click();
     await expect(page.getByText("no longer a Household Co-Host", { exact: false })).toBeVisible();

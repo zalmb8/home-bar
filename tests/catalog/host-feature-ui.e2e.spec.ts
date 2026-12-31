@@ -161,6 +161,8 @@ test("the button does nothing while the first read is pending", async ({ page })
 
   const change = bar(page).getByRole("button", { name: "Change" });
   await expect(change).toHaveAttribute("aria-disabled", "true");
+  // Hydrated, so only the pending read is holding the button back.
+  await expect(change).toHaveJSProperty("disabled", false);
   // Forced, as Playwright would otherwise wait for the button to be enabled.
   await change.click({ force: true });
   await expect(sheet(page)).toBeHidden();
@@ -199,6 +201,41 @@ test("an expired session with a Guest Pass keeps unsaved drafts", async ({ conte
   await attempt(403);
   await expect(page.getByText("no longer a Household Co-Host")).toBeHidden();
   expect(problems.filter((problem) => !/status of 40[13]/.test(problem))).toEqual([]);
+});
+
+test("a session that expired before the Sheet opened keeps unsaved drafts", async ({ context, page }) => {
+  await addGuestPass(context);
+  await seedCocktail("Alpha Sour");
+  await page.goto("/admin/cocktails");
+  await expect(bar(page).getByRole("button", { name: "Pick drink" })).not.toHaveAttribute("aria-disabled");
+  const draft = () => page.evaluate(() => sessionStorage.getItem("hb_draft:ingredient:new"));
+  await page.evaluate(() => sessionStorage.setItem("hb_draft:ingredient:new", "unsaved"));
+  await query("UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 minute'");
+
+  // The guest-readable picker list clears the dead cookie without ever answering 401.
+  await openSheet(page, "Pick drink");
+  await choice(page, "Alpha Sour").click();
+  const attempt = async () => {
+    const answered = page.waitForResponse((response) => response.request().method() === "PUT");
+    await sheet(page).getByRole("button", { name: "Save" }).click();
+    expect((await answered).status()).toBe(403);
+  };
+
+  // While the session cannot be checked, nothing is concluded from the refusal.
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } } }),
+  );
+  await attempt();
+  await expect(sheet(page).getByRole("alert")).toHaveText("Something went wrong. Please try again.");
+  expect(await draft()).toBe("unsaved");
+  await page.unroute("**/api/v1/auth/session");
+
+  await attempt();
+  await expect(sheet(page).getByRole("alert")).toContainText("Your session expired.");
+  await expect(page.getByText("Your Co-Host session expired.")).toBeVisible();
+  await expect(page.getByText("no longer a Household Co-Host")).toBeHidden();
+  expect(await draft()).toBe("unsaved");
+  expect(problems.filter((problem) => !/status of (403|503)/.test(problem))).toEqual([]);
 });
 
 test("a drink without a Hero Photo cannot be pinned, but can be featured", async ({ page }) => {

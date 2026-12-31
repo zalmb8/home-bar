@@ -207,7 +207,7 @@ function FeatureSheet({
     });
     if (result.ok) return onSaved(result.data);
     // A refused sign-in stored nothing, so there is nothing to re-read.
-    saveFailed.current = !isSignedOut(result) && result.code !== "FORBIDDEN_COHOST_REQUIRED";
+    saveFailed.current ||= !isSignedOut(result) && result.code !== "FORBIDDEN_COHOST_REQUIRED";
     setBusy(false);
     setError(isSignedOut(result) ? "Your session expired. Close this and sign in again." : describe(result));
   }
@@ -341,10 +341,12 @@ function CocktailPicker({
         setLoading(false);
         if (!result.ok) return setFailed(true);
         const { items, pagination } = result.data;
-        setList((current) => ({
-          items: query.offset > 0 && current ? [...current.items, ...items] : items,
-          hasMore: pagination.hasMore,
-        }));
+        setList((current) => {
+          const kept = query.offset > 0 && current ? current.items : [];
+          // A cocktail added or renamed meanwhile shifts the pages, which can repeat one.
+          const seen = new Set(kept.map((item) => item.id));
+          return { items: [...kept, ...items.filter((item) => !seen.has(item.id))], hasMore: pagination.hasMore };
+        });
       },
     );
     return () => {
@@ -393,7 +395,7 @@ function CocktailPicker({
           <Button
             className="w-full"
             pending={loading}
-            onClick={() => load({ ...query, offset: list.items.length })}
+            onClick={() => load({ ...query, offset: query.offset + PICKER_PAGE })}
           >
             Show more
           </Button>
