@@ -1,4 +1,5 @@
 // The Cocktail of the Week spotlight and the House favourites shelf above the guest catalog (#351).
+import { GateLandingSlot } from "@/components/access/GateTransitionProvider";
 import { badgeClasses, textClass } from "@/components/ui";
 
 import { CatalogCardLink } from "./CatalogCardLink";
@@ -60,7 +61,13 @@ function ShelfCard({ card, featured }: { card: Card; featured: boolean }) {
 
 export function FavouritesShelf({ discovery }: { discovery: CatalogDiscovery }) {
   const { mode, cards, featuredCocktailId, featuredNote } = discovery;
-  if (mode === "spotlight") return <Spotlight card={cards[0]!} note={featuredNote} />;
+  if (mode === "spotlight") {
+    return (
+      <GateLandingSlot cardId={cards[0]!.id} className="relative">
+        <Spotlight card={cards[0]!} note={featuredNote} />
+      </GateLandingSlot>
+    );
+  }
   return (
     <section aria-labelledby="favourites-heading" className="space-y-2">
       <h2 id="favourites-heading" className={textClass.heading}>
@@ -70,9 +77,9 @@ export function FavouritesShelf({ discovery }: { discovery: CatalogDiscovery }) 
       <ul data-testid="favourites-shelf" className="-mx-4 flex snap-x snap-proximity scroll-px-4 gap-2.5 overflow-x-auto px-4 pb-1">
         {/* `relative` keeps each card's screen-reader text inside the rail, or it widens the page. */}
         {cards.map((card) => (
-          <li key={card.id} className="relative w-[148px] shrink-0 snap-start">
+          <GateLandingSlot key={card.id} cardId={card.id} as="li" className="relative w-[148px] shrink-0 snap-start">
             <ShelfCard card={card} featured={card.id === featuredCocktailId} />
-          </li>
+          </GateLandingSlot>
         ))}
       </ul>
     </section>

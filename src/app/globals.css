@@ -55,6 +55,42 @@
   }
 }
 
+/* The Gather & Deal unlock transition (#385); applied only while one is running. */
+@keyframes gate-rise {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+
+@keyframes gate-shimmer {
+  from {
+    translate: -100% 0;
+  }
+  to {
+    translate: 100% 0;
+  }
+}
+
+.gate-rise {
+  animation: gate-rise 320ms var(--ease-standard) both;
+}
+
+.gate-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 30%,
+    color-mix(in srgb, var(--color-accent-2) 35%, transparent) 50%,
+    transparent 70%
+  );
+  animation: gate-shimmer 700ms var(--ease-standard) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
