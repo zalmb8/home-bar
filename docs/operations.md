@@ -157,7 +157,9 @@ There are two formats. Both are private data (household names, Google account ID
 ./scripts/backup-raw.sh [--output-dir <path>] [--skip-media] [--encrypt-recipient <age-public-key>]
 ```
 
-It dumps ten restorable tables from one database snapshot, adds cocktail photos and avatars, and writes `home-bar-raw-backup-<UTC time>.tar.gz` (`.age` when encrypted) to `./backups` by default. It fails, writing nothing, if a referenced media file is missing.
+It dumps eleven restorable tables from one database snapshot, adds cocktail photos and avatars, and writes `home-bar-raw-backup-<UTC time>.tar.gz` (`.age` when encrypted) to `./backups` by default. It fails, writing nothing, if a referenced media file is missing.
+
+The script must match the migrated schema: `pg_dump` runs with `--strict-names`, so a missing table fails the backup, writing nothing, instead of being skipped. For example, it fails against a database without migration `0006`.
 
 | Requirement | Detail |
 | :--- | :--- |
