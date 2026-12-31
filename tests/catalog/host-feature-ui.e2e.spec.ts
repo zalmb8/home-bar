@@ -2,7 +2,7 @@
 import { expect, test, type Page } from "../support/e2e-test";
 
 import { assertLayout, resetPromotion, seedCocktail } from "../promotion/support/admin-helpers";
-import { closeSeedDb, query, signInCoHost } from "../support/sessions";
+import { addGuestPass, closeSeedDb, query, signInCoHost } from "../support/sessions";
 
 test.skip(({ viewport }) => viewport?.width !== 360, "360px suite: runs under mobile-360");
 
@@ -147,6 +147,58 @@ test("the Sheet cannot open until the latest settings are read", async ({ page }
   await bar(page).getByRole("button", { name: "Try again" }).click();
   await openSheet(page, "Change");
   expect(problems.filter((problem) => !problem.includes("status of 503"))).toEqual([]);
+});
+
+test("the button does nothing while the first read is pending", async ({ page }) => {
+  await feature(await seedCocktail("Alpha Sour"));
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/v1/catalog/feature", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto("/admin/cocktails");
+
+  const change = bar(page).getByRole("button", { name: "Change" });
+  await expect(change).toHaveAttribute("aria-disabled", "true");
+  // Forced, as Playwright would otherwise wait for the button to be enabled.
+  await change.click({ force: true });
+  await expect(sheet(page)).toBeHidden();
+
+  release();
+  await expect(change).not.toHaveAttribute("aria-disabled");
+  await openSheet(page, "Change");
+  expect(problems).toEqual([]);
+});
+
+test("an expired session with a Guest Pass keeps unsaved drafts", async ({ context, page }) => {
+  await addGuestPass(context);
+  await seedCocktail("Alpha Sour");
+  await page.goto("/admin/cocktails");
+  await openSheet(page, "Pick drink");
+  await choice(page, "Alpha Sour").click();
+  const draft = () => page.evaluate(() => sessionStorage.getItem("hb_draft:ingredient:new"));
+  await page.evaluate(() => sessionStorage.setItem("hb_draft:ingredient:new", "unsaved"));
+  await query("UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 minute'");
+  const notice = page.getByText("Your Co-Host session expired.");
+
+  const attempt = async (status: number) => {
+    const answered = page.waitForResponse((response) => response.request().method() === "PUT");
+    await sheet(page).getByRole("button", { name: "Save" }).click();
+    expect((await answered).status()).toBe(status);
+    await expect(sheet(page).getByRole("alert")).toContainText("Your session expired.");
+    await page.keyboard.press("Escape");
+    await expect(notice).toBeVisible();
+    expect(await draft()).toBe("unsaved");
+  };
+
+  // The first refusal clears the identity cookie, so the next one is refused as a guest.
+  await attempt(401);
+  await openSheet(page, "Pick drink");
+  await choice(page, "Alpha Sour").click();
+  await attempt(403);
+  await expect(page.getByText("no longer a Household Co-Host")).toBeHidden();
+  expect(problems.filter((problem) => !/status of 40[13]/.test(problem))).toEqual([]);
 });
 
 test("a drink without a Hero Photo cannot be pinned, but can be featured", async ({ page }) => {

@@ -206,7 +206,8 @@ function FeatureSheet({
       pinFirstOnTv: canPin && pin,
     });
     if (result.ok) return onSaved(result.data);
-    saveFailed.current = true;
+    // A refused sign-in stored nothing, so there is nothing to re-read.
+    saveFailed.current = !isSignedOut(result) && result.code !== "FORBIDDEN_COHOST_REQUIRED";
     setBusy(false);
     setError(isSignedOut(result) ? "Your session expired. Close this and sign in again." : describe(result));
   }

@@ -21,22 +21,39 @@ export type Call = <T>(
   headers?: Record<string, string>,
 ) => Promise<Result<T>>;
 
+// Set by a refused sign-in until a Co-Host call succeeds. The server clears the dead cookie with that
+// refusal, so a browser that also holds a Guest Pass then answers 403 as a guest would. Kept outside the
+// hook: Back remounts it without a page load.
+let sessionLost = false;
+
 /** API calls that track a lost session, and wipe drafts once this user is no longer a Co-Host. */
 export function useCatalogApi() {
   const [expired, setExpired] = useState(false);
   const [forbidden, setForbidden] = useState(false);
   useEffect(() => registerDraftCleanup(clearAllCatalogDrafts), []);
   const call: Call = useCallback(async <T,>(...args: Parameters<Call>) => {
-    const [, method] = args;
+    const [path, method] = args;
     const result = await request<T>(...args);
     if (result.ok) {
-      // Guests may read the catalog, so only a successful write proves the Co-Host session is back.
-      if (method && method !== "GET") setExpired(false);
+      // Guests may read the catalog, so only a write or a Co-Host-only read proves the session is back.
+      if ((method && method !== "GET") || path === "/api/v1/catalog/feature") {
+        sessionLost = false;
+        setExpired(false);
+      }
+      return result;
     }
-    else if (result.code === "FORBIDDEN_COHOST_REQUIRED") {
+    if (sessionLost && result.code === "FORBIDDEN_COHOST_REQUIRED") {
+      setExpired(true);
+      // Reported as signed out, so no caller treats it as a removed role.
+      return { ...result, status: 401, code: "UNAUTHORIZED" };
+    }
+    if (result.code === "FORBIDDEN_COHOST_REQUIRED") {
       clearAllCatalogDrafts();
       setForbidden(true);
-    } else if (isSignedOut(result)) setExpired(true);
+    } else if (isSignedOut(result)) {
+      sessionLost = true;
+      setExpired(true);
+    }
     return result;
   }, []);
   return { call, expired, forbidden };
