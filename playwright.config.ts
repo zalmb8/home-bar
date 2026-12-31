@@ -30,6 +30,7 @@ const MOBILE_ONLY = [
   "**/admin-promotion-ui.e2e.spec.ts",
   "**/catalog-ui.e2e.spec.ts",
   "**/export-ui.e2e.spec.ts",
+  "**/host-feature-ui.e2e.spec.ts",
   "**/reviews-ui.e2e.spec.ts",
 ];
 // The soaks take about a minute or more, so they have a project of their own, outside the default run.
