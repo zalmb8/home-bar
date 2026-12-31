@@ -1,5 +1,5 @@
 // CTR-003 Catalog Viewer reads (STR-020), shared by the GET routes and by server components.
-// Callers authenticate first. Each read runs on one snapshot, so filters and hydrated fields agree.
+// Callers authenticate first, except for the gate teaser (ADR-0002). Each read runs on one snapshot, so filters and hydrated fields agree.
 import { and, asc, count, desc, eq, inArray, is, ne, or, sql, type SQL } from "drizzle-orm";
 import { PgTransaction } from "drizzle-orm/pg-core";
 import type { z } from "zod";

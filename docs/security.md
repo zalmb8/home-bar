@@ -17,7 +17,7 @@ A non-allowlisted Google user without a Guest Pass stays locked out, signed in o
 
 ## Gate Teaser
 
-The one catalog data open to a visitor with no credential is the teaser for the House Code gate: at most the top 3 Makeable Cocktails of the featured and favourites selection (1 in spotlight mode), with name, base spirit, rating, review count, featured flag and Hero Photo `thumb`. No descriptions, Co-Host notes, recipes, bottles, review text or reviewer identities. `GET /api/v1/media/gate-preview/[photoId]` serves those thumbnails only; every other id is the same `404`. Paired displays get `403` and API Tokens `403`. A browser may reuse a thumbnail for up to 60 seconds after its drink leaves the teaser.
+The one catalog data open to a visitor with no credential is the teaser for the House Code gate: at most the top 3 Makeable Cocktails of the featured and favourites selection (1 in spotlight mode), with name, base spirit, rating, review count, featured flag, Hero Photo alt text and Hero Photo `thumb`. No descriptions, Co-Host notes, recipes, bottles, review text or reviewer identities. `GET /api/v1/media/gate-preview/[photoId]` serves those thumbnails only; every other id is the same `404`. Paired displays get `403` and API Tokens `403`. A browser may reuse a thumbnail for up to 60 seconds after its drink leaves the teaser.
 
 ## Co-Host Allowlist
 
