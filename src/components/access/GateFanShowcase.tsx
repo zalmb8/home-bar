@@ -14,13 +14,13 @@ const PLACES = [
     side: "left",
     rotate: -12,
     className:
-      "z-10 -translate-x-[calc(50%+70px)] -translate-y-[calc(50%-12px)] -rotate-12 sm:-translate-x-[calc(50%+86px)]",
+      "z-10 -translate-x-[calc(50%+84px)] -translate-y-[calc(50%-12px)] -rotate-12 sm:-translate-x-[calc(50%+86px)]",
   },
   {
     side: "right",
     rotate: 12,
     className:
-      "z-10 -translate-x-[calc(50%-70px)] -translate-y-[calc(50%-12px)] rotate-12 sm:-translate-x-[calc(50%-86px)]",
+      "z-10 -translate-x-[calc(50%-84px)] -translate-y-[calc(50%-12px)] rotate-12 sm:-translate-x-[calc(50%-86px)]",
   },
 ] as const;
 

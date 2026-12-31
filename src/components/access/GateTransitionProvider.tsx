@@ -52,8 +52,8 @@ interface Transition {
 export type FanSide = "left" | "right";
 const SIDES = [undefined, "left", "right"] as const;
 const SIDE_NAME = {
-  left: "max-w-[72px] self-start px-1.5 py-2 text-left sm:max-w-[88px]",
-  right: "max-w-[72px] self-end px-1.5 py-2 text-right sm:max-w-[88px]",
+  left: "max-w-[80px] self-start px-1 py-2 text-left",
+  right: "max-w-[80px] self-end px-1 py-2 text-right",
 };
 
 const noop = () => {};
@@ -223,6 +223,11 @@ export function GateTransitionProvider({ children }: { children: ReactNode }) {
             return { card, from, failed };
           }),
         };
+        // The fan can unmount during the validate beat.
+        if (next.cards.length === 0) {
+          cancel();
+          return navigate();
+        }
         run.current.flight = next;
         run.current.gathered = false;
         setFlight(next);
@@ -260,7 +265,12 @@ export function GateTransitionProvider({ children }: { children: ReactNode }) {
 function FlightOverlay({ flight, stacked, targets }: { flight: Flight; stacked: boolean; targets: Record<string, Box> | null }) {
   const centre = flight.cards[0]!.from;
   return (
-    <div aria-hidden="true" data-testid="gate-transition-overlay" className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
+    // Centred like the gate until the cards head for the left-aligned catalog.
+    <div
+      aria-hidden="true"
+      data-testid="gate-transition-overlay"
+      className={`pointer-events-none fixed inset-0 z-50 overflow-hidden ${targets ? "" : "text-center"}`}
+    >
       {flight.cards.map(({ card, from, failed }, index) => {
         const target = targets?.[card.id];
         const box = target ?? (stacked ? { ...centre, y: centre.y + index * 3, rotate: 0 } : from);

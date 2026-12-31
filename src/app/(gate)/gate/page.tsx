@@ -1,5 +1,5 @@
-// The locked gate. Its one household read is the bounded teaser of at most three featured drinks
-// (ADR-0002, ADR-0003): names, ratings and preview photos. Nothing else is read or serialized (NFR-001).
+// The locked gate. Its one catalog read is the gate teaser (ADR-0002, ADR-0003). Only the GateTeaser
+// allowlist of at most three drinks reaches the page; no other catalog data is serialized (NFR-001).
 import { redirect } from "next/navigation";
 
 import { initialsOf, signInHref } from "@/components/access/format";

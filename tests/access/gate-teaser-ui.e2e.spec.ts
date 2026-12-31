@@ -22,7 +22,11 @@ let gin = "";
 let raters = 0;
 
 async function resetCatalog() {
-  await query("UPDATE catalog_feature_settings SET featured_cocktail_id = NULL, featured_note = NULL");
+  await query(
+    `INSERT INTO catalog_feature_settings (id, featured_cocktail_id, featured_note, show_favourites_shelf)
+     VALUES (1, NULL, NULL, true)
+     ON CONFLICT (id) DO UPDATE SET featured_cocktail_id = NULL, featured_note = NULL, show_favourites_shelf = true`,
+  );
   await query("DELETE FROM cocktails");
   await query("DELETE FROM stocked_bottles");
   await query("DELETE FROM canonical_ingredients");
@@ -79,14 +83,20 @@ async function seedShelf() {
 
 const fanCards = (page: Page) => page.getByTestId("gate-fan").getByRole("listitem");
 
-/** Remembers whether the flight overlay was ever mounted; the soft navigation keeps the observer. */
+/**
+ * Remembers whether the flight overlay was ever mounted, and whether a card was ever dealt: only a
+ * real handoff shimmers, while the safety timeout restores the page without one. The soft navigation
+ * keeps the observer.
+ */
 const watchOverlay = (page: Page) =>
   page.addInitScript((id) => {
     new MutationObserver(() => {
       if (document.querySelector(`[data-testid="${id}"]`)) Object.assign(window, { sawOverlay: true });
-    }).observe(document, { childList: true, subtree: true });
+      if (document.querySelector(".gate-shimmer")) Object.assign(window, { sawDeal: true });
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
   }, OVERLAY);
-const sawOverlay = (page: Page) => page.evaluate(() => Boolean((window as unknown as { sawOverlay?: boolean }).sawOverlay));
+const saw = (page: Page, flag: "sawOverlay" | "sawDeal") =>
+  page.evaluate((name) => Boolean((window as unknown as Record<string, boolean>)[name]), flag);
 
 async function expectInsideViewport(page: Page) {
   const width = page.viewportSize()!.width;
@@ -157,7 +167,8 @@ test("shelf: three fanned cards deal into the favourites shelf", async ({ page }
   await expect(page.getByTestId(OVERLAY)).toHaveCount(0);
   for (const slot of await slots.all()) await expect(slot).toHaveCSS("opacity", "1");
   await expect(page.getByRole("list", { name: "Drinks" })).toBeVisible();
-  expect(await sawOverlay(page)).toBe(true);
+  expect(await saw(page, "sawOverlay")).toBe(true);
+  await expect.poll(() => saw(page, "sawDeal")).toBe(true);
 });
 
 test("spotlight: one centred card lands on the Cocktail of the week", async ({ page }) => {
@@ -175,7 +186,8 @@ test("spotlight: one centred card lands on the Cocktail of the week", async ({ p
   await expect(spotlight).toBeVisible();
   await expect(page.getByTestId(OVERLAY)).toHaveCount(0);
   await expect(spotlight.locator("..")).toHaveCSS("opacity", "1");
-  expect(await sawOverlay(page)).toBe(true);
+  expect(await saw(page, "sawOverlay")).toBe(true);
+  await expect.poll(() => saw(page, "sawDeal")).toBe(true);
 });
 
 test("none: no fan and no flight", async ({ page }) => {
@@ -186,7 +198,7 @@ test("none: no fan and no flight", async ({ page }) => {
   await expect(page.getByTestId("gate-fan")).toHaveCount(0);
   await unlock(page);
   await expect(page.getByRole("list", { name: "Drinks" })).toBeVisible();
-  expect(await sawOverlay(page)).toBe(false);
+  expect(await saw(page, "sawOverlay")).toBe(false);
 });
 
 test("a signed-in guest without a Guest Pass still sees the fan", async ({ page, context }) => {
@@ -220,7 +232,7 @@ test("reduced motion goes straight to the catalog", async ({ page }) => {
   for (const slot of await page.getByTestId("favourites-shelf").getByRole("listitem").all()) {
     await expect(slot).toHaveCSS("opacity", "1");
   }
-  expect(await sawOverlay(page)).toBe(false);
+  expect(await saw(page, "sawOverlay")).toBe(false);
 });
 
 test("a failed preview falls back to the panel and is not retried", async ({ page }) => {
