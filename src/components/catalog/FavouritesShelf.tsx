@@ -32,7 +32,7 @@ function Spotlight({ card, note }: { card: Card; note: string | null }) {
   );
 }
 
-function ShelfCard({ card, featured, eager }: { card: Card; featured: boolean; eager: boolean }) {
+function ShelfCard({ card, featured }: { card: Card; featured: boolean }) {
   return (
     <article
       className={`h-full overflow-hidden rounded-xl border bg-surface ${featured ? "border-accent/65" : "border-border-subtle"}`}
@@ -40,7 +40,7 @@ function ShelfCard({ card, featured, eager }: { card: Card; featured: boolean; e
       <CatalogCardLink href={`/cocktails/${card.id}`} className={`flex flex-col ${linkClasses}`}>
         <div className="relative aspect-[16/10] w-full overflow-hidden bg-bg">
           {/* The pill takes the panel's top line, so the featured panel leaves the spirit out. */}
-          <CardPhoto card={card} eager={eager} compact baseSpirit={featured ? null : card.baseSpirit} />
+          <CardPhoto card={card} eager={false} compact baseSpirit={featured ? null : card.baseSpirit} />
           {featured && (
             <span className="absolute top-1.5 left-1.5 rounded-full border border-accent/65 bg-bg/90 px-2 py-0.5 text-xs font-medium text-accent-2">
               Drink of the week
@@ -69,9 +69,9 @@ export function FavouritesShelf({ discovery }: { discovery: CatalogDiscovery }) 
       {/* Bleeds to the screen edges, so a cut-off card shows there is more to scroll. */}
       <ul data-testid="favourites-shelf" className="-mx-4 flex snap-x snap-proximity scroll-px-4 gap-2.5 overflow-x-auto px-4 pb-1">
         {/* `relative` keeps each card's screen-reader text inside the rail, or it widens the page. */}
-        {cards.map((card, index) => (
+        {cards.map((card) => (
           <li key={card.id} className="relative w-[148px] shrink-0 snap-start">
-            <ShelfCard card={card} featured={card.id === featuredCocktailId} eager={index < 2} />
+            <ShelfCard card={card} featured={card.id === featuredCocktailId} />
           </li>
         ))}
       </ul>

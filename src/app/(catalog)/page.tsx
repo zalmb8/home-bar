@@ -109,8 +109,9 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
   showAll.set("makeableOnly", "false");
 
   const mode = discovery?.mode ?? "none";
-  // Two eager photos at most on any view, to protect the LCP budget (T28).
-  const eagerInGrid = { none: 2, spotlight: 1, shelf: 0 }[mode];
+  // Two eager photos at most on any view, to protect the LCP budget (T28). The grid's 4:3 photos are
+  // larger than the shelf's, so they stay eager below it; the spotlight takes one of the two.
+  const eagerInGrid = mode === "spotlight" ? 1 : 2;
 
   return (
     <>
