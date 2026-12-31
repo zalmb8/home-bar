@@ -13,9 +13,11 @@ import {
   surfaceCardClass,
   textClass,
 } from "@/components/ui";
+import type { CatalogFeatureSettings } from "@/modules/catalog/feature-service";
 import type { CocktailCard, CocktailDetail } from "@/modules/catalog/read-service";
 
 import { describe } from "./api";
+import { CatalogFeatureControl, useCatalogFeature } from "./CatalogFeatureControl";
 import { CocktailEditorForm } from "./CocktailEditorForm";
 import { DeleteCocktailDialog } from "./DeleteCocktailDialog";
 import { clearDraft, DRAFT_PREFIX, draftKeys, listDraftKeys } from "./draft-storage";
@@ -31,10 +33,18 @@ interface InitialPage {
 
 type Editing = { detail: CocktailDetail | null; revision: number; saved: boolean; session: number };
 
-export function CocktailManager({ initial }: { initial: InitialPage }) {
+export function CocktailManager({
+  initial,
+  initialFeature,
+}: {
+  initial: InitialPage;
+  /** Absent when the server could not read it; the browser then asks. */
+  initialFeature?: CatalogFeatureSettings;
+}) {
   const hydrated = useHydrated();
   const { call, expired, forbidden } = useCatalogApi();
   const list = useCatalogList<CocktailCard>("/api/v1/cocktails", { makeableOnly: "false" }, initial, call);
+  const feature = useCatalogFeature(initialFeature, call);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -78,6 +88,8 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
     setUploading(false);
     setEditing(null);
     list.reload();
+    // Editing or deleting the featured cocktail changes what the bar says.
+    feature.refresh();
   };
 
   return (
@@ -113,7 +125,10 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
             call={call}
             onSaved={(detail, keepForm) => {
               // The editor that sent the save may have been left while it was in flight.
-              if (editing.session !== session.current) return list.reload();
+              if (editing.session !== session.current) {
+                feature.refresh();
+                return list.reload();
+              }
               const revision = keepForm ? editing.revision : editing.revision + 1;
               setEditing({ detail, revision, saved: true, session: editing.session });
             }}
@@ -145,6 +160,7 @@ export function CocktailManager({ initial }: { initial: InitialPage }) {
         </div>
       ) : (
         <>
+          <CatalogFeatureControl state={feature} call={call} />
           <Button
             variant="primary"
             disabled={!hydrated}
