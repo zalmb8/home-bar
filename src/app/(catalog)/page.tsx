@@ -7,10 +7,12 @@ import { CatalogEmptyState } from "@/components/catalog/CatalogEmptyState";
 import { CatalogFilterBar } from "@/components/catalog/CatalogFilterBar";
 import { CatalogHeader } from "@/components/catalog/CatalogHeader";
 import { CocktailCard } from "@/components/catalog/CocktailCard";
+import { FavouritesShelf } from "@/components/catalog/FavouritesShelf";
 import { hrefWith, readCatalog, requireCatalogPage, toURLSearchParams, type SearchParams } from "@/components/catalog/page-guard";
+import { QuickMoodChips } from "@/components/catalog/QuickMoodChips";
 import { UnavailableNoticeBanner } from "@/components/catalog/UnavailableNoticeBanner";
-import { buttonClasses, PAGE_CONTAINER } from "@/components/ui";
-import { getCatalogFacetCounts, listCocktails, type CocktailSort } from "@/modules/catalog/read-service";
+import { buttonClasses, PAGE_CONTAINER, textClass } from "@/components/ui";
+import { getCatalogDiscovery, getCatalogFacetCounts, listCocktails, type CocktailSort } from "@/modules/catalog/read-service";
 
 export const dynamic = "force-dynamic";
 
@@ -51,6 +53,15 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
     tag: facet(raw, "tag"),
   };
 
+  // Featured and favourites belong to the untouched first page only (#351).
+  const isDefaultLanding =
+    makeableOnly &&
+    sort === "name" &&
+    offset === 0 &&
+    !q &&
+    !brand &&
+    Object.values(selected).every((values) => values.length === 0);
+
   // The list and the counts use the same filters; each reads its own snapshot.
   const filters = {
     makeableOnly,
@@ -62,12 +73,15 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
     flavorProfiles: selected.flavorProfile,
     tags: selected.tag,
   };
-  const [{ items, pagination }, facets] = await readCatalog(auth.requestId, () =>
-    Promise.all([
+  const [{ items, pagination }, facets, discovery] = await readCatalog(auth.requestId, async () => {
+    const [list, counts] = await Promise.all([
       listCocktails({ ...filters, sort, limit: PAGE_SIZE, offset }, undefined, auth.requestId),
       getCatalogFacetCounts(filters),
-    ]),
-  );
+    ]);
+    // After the other two, so one page never holds more than two pool connections.
+    const featured = isDefaultLanding ? await getCatalogDiscovery(undefined, auth.requestId) : null;
+    return [list, counts, featured] as const;
+  });
 
   const search = new URLSearchParams(raw);
   search.delete("authError");
@@ -94,6 +108,11 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
   const showAll = new URLSearchParams(filterSearch);
   showAll.set("makeableOnly", "false");
 
+  const mode = discovery?.mode ?? "none";
+  // Two eager photos at most on any view, to protect the LCP budget (T28). The grid's 4:3 photos are
+  // larger than the shelf's, so they stay eager below it; the spotlight takes one of the two.
+  const eagerInGrid = mode === "spotlight" ? 1 : 2;
+
   return (
     <>
       <CatalogHeader auth={auth} returnTo={returnTo} />
@@ -108,6 +127,11 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
           <UnavailableNoticeBanner dismissHref={pageHref(offset)} />
         )}
         <CatalogFilterBar search={filterSearch.toString()} q={q} facets={facets} />
+        {/* Above the featured block, which a tapped chip removes, so the chips stay put. */}
+        {makeableOnly && !q && !brand && selected.baseSpirit.length === 0 && (
+          <QuickMoodChips facets={facets} selected={selected} sort={sort} />
+        )}
+        {discovery && discovery.mode !== "none" && <FavouritesShelf discovery={discovery} />}
         {items.length === 0 ? (
           <CatalogEmptyState
             filtered={filtered}
@@ -116,13 +140,16 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
             showAllHref={hrefWith("/", showAll)}
           />
         ) : (
-          <ul aria-label="Drinks" className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
-            {items.map((card, index) => (
-              <li key={card.id} className="min-w-0">
-                <CocktailCard card={card} eager={index < 2} />
-              </li>
-            ))}
-          </ul>
+          <>
+            {mode !== "none" && <h2 className={textClass.heading}>All ready to make</h2>}
+            <ul aria-label="Drinks" className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
+              {items.map((card, index) => (
+                <li key={card.id} className="min-w-0">
+                  <CocktailCard card={card} eager={index < eagerInGrid} />
+                </li>
+              ))}
+            </ul>
+          </>
         )}
         {(offset > 0 || pagination.hasMore) && (
           <nav aria-label="Pagination" className="flex flex-wrap items-center justify-between gap-2">

@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
-import { expect, test, type BrowserContext, type Locator, type Page, type Request } from "../support/e2e-test";
+import { expect, test, type Browser, type BrowserContext, type Locator, type Page, type Request } from "../support/e2e-test";
 import sharp from "sharp";
 import { v7 as uuidv7 } from "uuid";
 
@@ -131,8 +131,13 @@ async function fitsPhone(page: Page) {
   const widest = await page.evaluate(() =>
     Math.max(
       ...[...document.querySelectorAll("body *")]
-        // Off-screen slides scroll inside the photo strip; the strip itself is measured.
-        .filter((element) => !element.closest('[data-testid="photo-strip"] > *'))
+        // Off-screen items scroll inside these rails; each rail itself is measured.
+        .filter(
+          (element) =>
+            !element.closest(
+              '[data-testid="photo-strip"] > *, [data-testid="favourites-shelf"] > *, [data-testid="quick-mood-chips"] > *',
+            ),
+        )
         .map((element) => element.getBoundingClientRect().right),
     ),
   );
@@ -501,6 +506,295 @@ test.describe("T27 viewer and detail", () => {
   });
 });
 
+test.describe("#351 featured drink, house favourites and quick flavor chips", () => {
+  let gin = "";
+  let empty = "";
+  let raters = 0;
+
+  const shelf = (page: Page) => page.getByTestId("favourites-shelf");
+  const shelfNames = (page: Page) => shelf(page).getByRole("heading", { level: 3 });
+  const chips = (page: Page) => page.getByTestId("quick-mood-chips").getByRole("link");
+  const spotlight = (page: Page) => page.getByRole("article").filter({ hasText: "Cocktail of the week" });
+  const allReady = (page: Page) => page.getByRole("heading", { level: 2, name: "All ready to make" });
+  const eagerImages = (page: Page) => page.locator('main img[loading="eager"]');
+
+  async function rate(cocktailId: string, rating: number, visibility = "visible") {
+    raters += 1;
+    const author = await seedProfile(`Rater ${raters}`, `e2e-rater-${raters}@example.com`);
+    await query(
+      "INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars, visibility) VALUES ($1, $2, $3, $4, $5)",
+      [uuidv7(), cocktailId, author, rating * 2, visibility],
+    );
+  }
+
+  const feature = (id: string | null, note: string | null = null) =>
+    query("UPDATE catalog_feature_settings SET featured_cocktail_id = $1, featured_note = $2", [id, note]);
+
+  const drink = (name: string, extra: Parameters<typeof cocktail>[2] = {}, ingredientId = gin) =>
+    cocktail(name, [{ ingredientId }], extra);
+
+  test.beforeEach(async ({ context }) => {
+    await resetCatalog();
+    await feature(null);
+    gin = await ingredient("Gin");
+    empty = await ingredient("Absinthe", false);
+    await guest(context);
+  });
+
+  test("shows a plain grid until there is something to feature", async ({ page }) => {
+    const first = await drink("Alpha");
+    const second = await drink("Bravo");
+    await drink("Charlie");
+    for (const rated of [0, 2]) {
+      if (rated === 2) {
+        await rate(first, 5);
+        await rate(second, 4);
+      }
+      await page.goto("/");
+      await expect(cards(page)).toHaveText(["Alpha", "Bravo", "Charlie"]);
+      await expect(shelf(page)).toHaveCount(0);
+      await expect(spotlight(page)).toHaveCount(0);
+      await expect(allReady(page)).toHaveCount(0);
+      // No flavors or tags, so no chips either.
+      await expect(page.getByTestId("quick-mood-chips")).toHaveCount(0);
+      await fitsPhone(page);
+    }
+  });
+
+  test("spotlights the featured drink with its note as plain text", async ({ page }) => {
+    const problems = watchProblems(page);
+    await photo(await drink("Alpha"), await heavyPhoto());
+    const featured = await drink("Bravo", { description: "Not shown while there is a note." });
+    await photo(featured, await heavyPhoto());
+    const other = await drink("Charlie");
+    await photo(other, await heavyPhoto());
+    const note = '<img src=x onerror="alert(1)"> Bright, sharp and cold.';
+    await feature(featured, note);
+
+    await page.goto("/", { waitUntil: "networkidle" });
+    await expect(spotlight(page)).toContainText(note);
+    await expect(spotlight(page)).not.toContainText("Not shown while");
+    await expect(spotlight(page).getByRole("heading", { level: 2 })).toHaveText("Bravo");
+    await expect(spotlight(page)).toContainText("Be the first to rate!");
+    await expect(allReady(page)).toBeVisible();
+    await expect(shelf(page)).toHaveCount(0);
+    await expect(cards(page)).toHaveText(["Alpha", "Bravo", "Charlie"]);
+    // Full width, and only the spotlight and the first grid card load eagerly.
+    expect((await spotlight(page).boundingBox())!.width).toBe(328);
+    await expect(eagerImages(page)).toHaveCount(2);
+    await expect(spotlight(page).locator("img")).toHaveAttribute("loading", "eager");
+    await expect(page.getByRole("img", { name: "Alpha" })).toHaveAttribute("loading", "eager");
+    await fitsPhone(page);
+
+    await spotlight(page).getByRole("link").click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Bravo");
+    await page.getByRole("link", { name: "Drinks", exact: true }).click();
+    await expect(page).toHaveURL(`${ORIGIN}/`);
+    await expect(spotlight(page)).toBeVisible();
+    expect(problems).toEqual([]);
+
+    await feature(featured);
+    await page.reload();
+    await expect(spotlight(page)).toContainText("Not shown while there is a note.");
+  });
+
+  test("hides an out-of-stock featured drink but keeps it saved", async ({ page }) => {
+    await drink("Alpha");
+    const featured = await drink("Bravo", {}, empty);
+    await feature(featured, "Back soon.");
+    await page.goto("/");
+    await expect(cards(page)).toHaveText(["Alpha"]);
+    await expect(spotlight(page)).toHaveCount(0);
+    await expect(allReady(page)).toHaveCount(0);
+    await expect(page.getByText("Back soon.")).toHaveCount(0);
+    expect(await query("SELECT featured_cocktail_id FROM catalog_feature_settings")).toEqual([
+      { featured_cocktail_id: featured },
+    ]);
+  });
+
+  test("shelves the house favourites, with the featured drink first", async ({ page }) => {
+    const ids: Record<string, string> = {};
+    for (const name of ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]) ids[name] = await drink(name);
+    ids.Zulu = await drink("Zulu", {}, empty);
+    const body = await heavyPhoto();
+    await photo(ids.Alpha!, body);
+    await photo(ids.Charlie!, body);
+    await photo(ids.Bravo!, body);
+    await rate(ids.Alpha!, 4);
+    await rate(ids.Bravo!, 4.5);
+    await rate(ids.Charlie!, 5);
+    await rate(ids.Zulu!, 5);
+    // A hidden review counts for nothing.
+    await rate(ids.Delta!, 5, "hidden");
+
+    await page.goto("/");
+    await expect(page.getByRole("region", { name: "House favourites" })).toBeVisible();
+    await expect(shelfNames(page)).toHaveText(["Charlie", "Bravo", "Alpha"]);
+    await expect(shelf(page).getByText("Drink of the week")).toHaveCount(0);
+
+    await feature(ids.Bravo!, "Shown only on the spotlight.");
+    await page.goto("/", { waitUntil: "networkidle" });
+    await expect(page.getByRole("region", { name: "Featured & favourites" })).toBeVisible();
+    await expect(shelfNames(page)).toHaveText(["Bravo", "Charlie", "Alpha"]);
+    const first = shelf(page).getByRole("listitem").first();
+    await expect(first).toContainText("Drink of the week");
+    await expect(shelf(page).getByText("Drink of the week")).toHaveCount(1);
+    expect((await first.boundingBox())!.width).toBe(148);
+    await expect(allReady(page)).toBeVisible();
+    await expect(cards(page)).toHaveText(["Alpha", "Bravo", "Charlie", "Delta", "Echo"]);
+    // Both eager photos are the grid's first two; the shelf's wait.
+    await expect(eagerImages(page)).toHaveCount(2);
+    await expect(page.getByRole("list", { name: "Drinks" }).locator('img[loading="eager"]')).toHaveCount(2);
+    await expect(shelf(page).locator("img")).toHaveCount(3);
+    await fitsPhone(page);
+
+    await first.getByRole("link").click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Bravo");
+  });
+
+  test("keeps the featured block to the default first page", async ({ page }) => {
+    for (let n = 1; n <= 52; n++) {
+      const id = await drink(`House ${String(n).padStart(2, "0")}`, { baseSpirit: "gin", flavors: ["sour"], tags: ["house"] });
+      if (n <= 3) await rate(id, 5);
+    }
+    await page.goto("/");
+    await expect(shelfNames(page)).toHaveCount(3);
+    for (const path of [
+      "/?q=House",
+      "/?makeableOnly=false",
+      "/?sort=-rating",
+      "/?baseSpirit=gin",
+      "/?tag=house",
+      "/?flavorProfile=sour",
+      "/?offset=50",
+    ]) {
+      await page.goto(path);
+      await expect(cards(page).first()).toBeVisible();
+      await expect(page).toHaveURL(`${ORIGIN}${path}`);
+      await expect(shelf(page), path).toHaveCount(0);
+      await expect(allReady(page), path).toHaveCount(0);
+    }
+  });
+
+  test("filters by a flavor in one tap", async ({ page }) => {
+    const problems = watchProblems(page);
+    const flavors = [["sour"], ["sour", "bitter"], ["sour", "sweet"], ["sweet"], ["herbaceous"], ["smoky"], ["tropical"]];
+    for (const [index, list] of flavors.entries()) await drink(`Drink ${index}`, { flavors: list, tags: ["house"] });
+    await drink("Unmade", { flavors: ["bitter", "salty"] }, empty);
+
+    await page.goto("/");
+    await expect(chips(page)).toHaveText(["sour", "sweet", "bitter", "herbaceous", "smoky", "tropical"]);
+    await fitsPhone(page);
+
+    await chips(page).filter({ hasText: "sweet" }).click();
+    await expect(page).toHaveURL(`${ORIGIN}/?flavorProfile=sweet`);
+    await expect(cards(page)).toHaveText(["Drink 2", "Drink 3"]);
+    await expect(filterButton(page)).toHaveText("Filter (1)");
+    await expect(chips(page).filter({ hasText: "sweet" })).toHaveAttribute("aria-current", "true");
+    await expect(chips(page)).toHaveCount(6);
+    await fitsPhone(page);
+
+    await chips(page).filter({ hasText: "sour" }).click();
+    await expect(page).toHaveURL(`${ORIGIN}/?flavorProfile=sour`);
+    await chips(page).filter({ hasText: "sour" }).click();
+    await expect(page).toHaveURL(`${ORIGIN}/`);
+    await expect(cards(page)).toHaveCount(7);
+    await expect(filterButton(page)).toHaveText("Filter");
+
+    await page.goto("/?sort=-createdAt");
+    await chips(page).filter({ hasText: "sour" }).click();
+    await expect(page).toHaveURL(`${ORIGIN}/?flavorProfile=sour&sort=-createdAt`);
+
+    for (const path of ["/?tag=house", "/?q=Drink", "/?makeableOnly=false", "/?baseSpirit=gin"]) {
+      await page.goto(path);
+      await expect(filterButton(page)).toBeVisible();
+      await expect(page.getByTestId("quick-mood-chips"), path).toHaveCount(0);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("falls back to tag chips when there are too few flavors", async ({ page }) => {
+    await drink("Alpha", { flavors: ["sour"], tags: ["classic", "brunch"] });
+    await drink("Bravo", { flavors: ["sour"], tags: ["classic"] });
+
+    await page.goto("/");
+    await expect(chips(page)).toHaveText(["classic", "brunch"]);
+    await chips(page).filter({ hasText: "brunch" }).click();
+    await expect(page).toHaveURL(`${ORIGIN}/?tag=brunch`);
+    await expect(cards(page)).toHaveText(["Alpha"]);
+    await chips(page).filter({ hasText: "brunch" }).click();
+    await expect(page).toHaveURL(`${ORIGIN}/`);
+
+    await page.goto("/?flavorProfile=sour");
+    await expect(filterButton(page)).toBeVisible();
+    await expect(page.getByTestId("quick-mood-chips")).toHaveCount(0);
+  });
+});
+
+/** Loads `/` three times on throttled 4G: median LCP under 2s and no layout shift to speak of. */
+async function measurePaint(browser: Browser, label: string, shelfCount: number) {
+  const paints: number[] = [];
+  const shifts: number[] = [];
+  for (let run = 0; run < 3; run += 1) {
+    const context = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+    await addGuestPass(context);
+    const page = await context.newPage();
+    // Warms the script and style cache with a view that loads no photo.
+    await page.goto(`${ORIGIN}/?q=nothing-like-this`, { waitUntil: "networkidle" });
+    await page.addInitScript(() => {
+      const seen = { lcp: 0, cls: 0, url: "" };
+      Object.assign(window, { seen });
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries() as (PerformanceEntry & { url: string })[]) {
+          seen.lcp = entry.startTime;
+          seen.url = entry.url;
+        }
+      }).observe({ type: "largest-contentful-paint", buffered: true });
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries() as (PerformanceEntry & { value: number; hadRecentInput: boolean })[]) {
+          if (!entry.hadRecentInput) seen.cls += entry.value;
+        }
+      }).observe({ type: "layout-shift", buffered: true });
+    });
+    const session = await context.newCDPSession(page);
+    await session.send("Network.enable");
+    await session.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: 150,
+      downloadThroughput: 1_600_000 / 8,
+      uploadThroughput: 750_000 / 8,
+    });
+    await page.goto(`${ORIGIN}/`, { waitUntil: "load", timeout: 30_000 });
+    const images = page.getByRole("list", { name: "Drinks" }).locator("img");
+    await expect(images).toHaveCount(24);
+    await expect(page.getByTestId("favourites-shelf").locator("img")).toHaveCount(shelfCount);
+    // `complete` is also true for a broken image, so the decoded width is checked.
+    for (const index of [0, 1]) {
+      await expect
+        .poll(() => images.nth(index).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0))
+        .toBe(true);
+    }
+    for (const index of [0, 1]) {
+      await expect(images.nth(index)).toHaveAttribute("loading", "eager");
+      await expect(images.nth(index)).toHaveAttribute("fetchpriority", "high");
+      await expect(images.nth(index)).toHaveAttribute("width", "480");
+      await expect(images.nth(index)).toHaveAttribute("height", "360");
+    }
+    await expect(images.nth(2)).toHaveAttribute("loading", "lazy");
+    const seen = await page.evaluate(() => (window as unknown as { seen: { lcp: number; cls: number; url: string } }).seen);
+    // The final LCP element is one of the grid's eager photos.
+    const eager = await Promise.all([0, 1].map((index) => images.nth(index).evaluate((i: HTMLImageElement) => i.currentSrc)));
+    expect(eager).toContain(seen.url);
+    paints.push(seen.lcp);
+    shifts.push(seen.cls);
+    await context.close();
+  }
+  console.log(`T28 ${label} LCP ms: ${paints.map(Math.round).join(", ")}; CLS: ${shifts.join(", ")}`);
+  expect(paints.every((value) => value > 0)).toBe(true);
+  expect([...paints].sort((a, b) => a - b)[1]).toBeLessThan(2000);
+  expect(Math.max(...shifts)).toBeLessThan(0.05);
+}
+
 test("T28 the viewer paints within 2s on throttled 4G without shifting", async ({ browser }) => {
   test.setTimeout(120_000);
   await resetCatalog();
@@ -534,61 +828,19 @@ test("T28 the viewer paints within 2s on throttled 4G without shifting", async (
   await Promise.all(drinks.map((drink) => writeVariants(drink.id, drink.photoId, body)));
   await resetAccessState();
 
-  const paints: number[] = [];
-  const shifts: number[] = [];
-  for (let run = 0; run < 3; run += 1) {
-    const context = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
-    await addGuestPass(context);
-    const page = await context.newPage();
-    // Warms the script and style cache with a view that loads no photo.
-    await page.goto(`${ORIGIN}/?q=nothing-like-this`, { waitUntil: "networkidle" });
-    await page.addInitScript(() => {
-      const seen = { lcp: 0, cls: 0, url: "" };
-      Object.assign(window, { seen });
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries() as (PerformanceEntry & { url: string })[]) {
-          seen.lcp = entry.startTime;
-          seen.url = entry.url;
-        }
-      }).observe({ type: "largest-contentful-paint", buffered: true });
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries() as (PerformanceEntry & { value: number; hadRecentInput: boolean })[]) {
-          if (!entry.hadRecentInput) seen.cls += entry.value;
-        }
-      }).observe({ type: "layout-shift", buffered: true });
-    });
-    const session = await context.newCDPSession(page);
-    await session.send("Network.enable");
-    await session.send("Network.emulateNetworkConditions", {
-      offline: false,
-      latency: 150,
-      downloadThroughput: 1_600_000 / 8,
-      uploadThroughput: 750_000 / 8,
-    });
-    await page.goto(`${ORIGIN}/`, { waitUntil: "load", timeout: 30_000 });
-    const images = page.locator("main img");
-    await expect(images).toHaveCount(24);
-    // `complete` is also true for a broken image, so the decoded width is checked.
-    await expect
-      .poll(() => images.first().evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0))
-      .toBe(true);
-    for (const index of [0, 1]) {
-      await expect(images.nth(index)).toHaveAttribute("loading", "eager");
-      await expect(images.nth(index)).toHaveAttribute("fetchpriority", "high");
-      await expect(images.nth(index)).toHaveAttribute("width", "480");
-      await expect(images.nth(index)).toHaveAttribute("height", "360");
-    }
-    await expect(images.nth(2)).toHaveAttribute("loading", "lazy");
-    const seen = await page.evaluate(() => (window as unknown as { seen: { lcp: number; cls: number; url: string } }).seen);
-    expect(seen.url).toContain("/api/v1/media/");
-    paints.push(seen.lcp);
-    shifts.push(seen.cls);
-    await context.close();
+  await measurePaint(browser, "plain grid", 0);
+
+  // Eight rated drinks from further down the list put the shelf above the same 24 drinks.
+  const shelved = drinkIds.slice(10, 18);
+  for (const [index, id] of shelved.entries()) {
+    const author = await seedProfile(`Rater ${index}`, `e2e-t28-rater-${index}@example.com`);
+    await query("INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars) VALUES ($1, $2, $3, 10)", [
+      uuidv7(),
+      id,
+      author,
+    ]);
   }
-  console.log(`T28 LCP ms: ${paints.map(Math.round).join(", ")}; CLS: ${shifts.join(", ")}`);
-  expect(paints.every((value) => value > 0)).toBe(true);
-  expect([...paints].sort((a, b) => a - b)[1]).toBeLessThan(2000);
-  expect(Math.max(...shifts)).toBeLessThan(0.05);
+  await measurePaint(browser, "shelf", shelved.length);
 });
 
 test("T31 pages through 60 cocktails and filters from the second page", async ({ context, page }) => {
