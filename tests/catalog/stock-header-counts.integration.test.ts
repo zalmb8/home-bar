@@ -2,6 +2,7 @@
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { SHELVES } from "@/components/catalog/admin/stock-helpers";
 import { closeDb, getDb } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
@@ -75,7 +76,7 @@ describe("shelf order across pages (#363)", () => {
 
   beforeAll(async () => {
     for (const category of [...schema.INGREDIENT_CATEGORIES].reverse()) {
-      // Seven of each: 63 rows with the four above, so more than one page of 50.
+      // Seven of each: 63 rows, plus the four above, so more than one page of 50.
       for (const name of [...names(category), ...["d", "e", "f", "g"].map((suffix) => `${category} ${suffix}`)]) {
         await ingredient(name, category, true);
       }
@@ -94,6 +95,7 @@ describe("shelf order across pages (#363)", () => {
 
     const ranks = all.map((item) => schema.INGREDIENT_CATEGORIES.indexOf(item.category));
     expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+    expect([...new Set(all.map((item) => item.category))]).toEqual(SHELVES.map(([category]) => category));
     expect(first.items[0]!.category).toBe("spirit");
     expect(first.items.some((item) => item.category === "garnish")).toBe(false);
     expect(all.filter((item) => item.category === "bitters").map((item) => item.name)).toEqual(
