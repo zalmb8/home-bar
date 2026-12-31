@@ -156,6 +156,11 @@ async function seed(client: pg.Client): Promise<void> {
        ($1, 'pinned', 0), ($2, 'excluded', NULL)`,
     [id.cocktail, id.cocktail2],
   );
+  await run(
+    `UPDATE catalog_feature_settings SET featured_cocktail_id = $1, featured_note = 'Try it with a twist',
+       show_favourites_shelf = false, updated_at = '2026-01-02T03:04:05Z'`,
+    [id.cocktail],
+  );
 }
 
 type Snapshot = Record<string, Record<string, unknown>[]>;

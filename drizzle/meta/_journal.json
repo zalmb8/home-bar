@@ -43,6 +43,13 @@
       "when": 1798292510589,
       "tag": "0005_pairing_handoff_state_check",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798687843421,
+      "tag": "0006_soft_luke_cage",
+      "breakpoints": true
     }
   ]
 }

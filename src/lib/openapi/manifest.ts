@@ -1,5 +1,6 @@
 import { registerAccessRoutes } from "../../modules/access/openapi-access";
 import { registerTokenRoutes } from "../../modules/access/openapi-tokens";
+import { registerCatalogFeatureRoutes } from "../../modules/catalog/openapi-catalog-feature";
 import { registerCatalogPhotoRoutes } from "../../modules/catalog/openapi-catalog-photos";
 import { registerCatalogReadRoutes } from "../../modules/catalog/openapi-catalog-read";
 import { registerCatalogWriteRoutes } from "../../modules/catalog/openapi-catalog-write";
@@ -25,6 +26,7 @@ export function registerApiRoutes(): void {
   registerMediaRoutes();
   registerExportRoutes();
   registerCatalogReadRoutes();
+  registerCatalogFeatureRoutes();
   registerCatalogPhotoRoutes();
   registerCatalogWriteRoutes();
   registerReviewRoutes();

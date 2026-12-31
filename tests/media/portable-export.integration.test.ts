@@ -90,6 +90,7 @@ beforeEach(async () => {
     schema.reviews,
     schema.promotionCocktailOverrides,
     schema.promotionModeSettings,
+    schema.catalogFeatureSettings,
     schema.cocktailPhotos,
     schema.recipeItems,
     schema.cocktails,
@@ -253,6 +254,14 @@ async function seedHousehold() {
     .insert(schema.promotionModeSettings)
     .values(settings)
     .onConflictDoUpdate({ target: schema.promotionModeSettings.id, set: settings });
+
+  await db.insert(schema.catalogFeatureSettings).values({
+    id: 1,
+    featuredCocktailId: sour,
+    featuredNote: "House pick",
+    showFavouritesShelf: false,
+    updatedAt: new Date("2026-01-02T03:04:05Z"),
+  });
 
   const sealed = encryptHouseCode(HOUSE_CODE);
   await db.insert(schema.guestAccessPolicy).values({
@@ -444,6 +453,12 @@ describe("T22 archive contents", () => {
       commentRotationSeconds: 7,
     });
     expect(data.reviewHides.some((hide: { cocktailId: string }) => hide.cocktailId === seed.sour)).toBe(true);
+    expect(data.catalogFeatureSettings).toEqual({
+      featuredCocktailId: seed.sour,
+      featuredNote: "House pick",
+      showFavouritesShelf: false,
+      updatedAt: "2026-01-02T03:04:05Z",
+    });
     const first = data.cocktailPhotos[0];
     expect(Object.keys(first.variants.thumb)).toEqual(["path", "width", "height", "byteSize"]);
     expect(first.variants.thumb.path).toBe(`media/cocktails/${first.cocktailId}/${first.id}/thumb.webp`);
@@ -466,6 +481,13 @@ describe("T22 archive contents", () => {
     expect(data.cocktails).toEqual([]);
     expect(data.reviews).toEqual([]);
     expect(data.promotionModeSettings).toMatchObject({ slideDurationSeconds: 15 });
+    // No singleton row in this database: the read-only export defaults it.
+    expect(data.catalogFeatureSettings).toEqual({
+      featuredCocktailId: null,
+      featuredNote: null,
+      showFavouritesShelf: true,
+      updatedAt: "1970-01-01T00:00:00Z",
+    });
     expect(JSON.parse(entries[1]!.body.toString()).counts.mediaFiles).toBe(0);
   });
 
