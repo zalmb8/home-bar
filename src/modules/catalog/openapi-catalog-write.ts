@@ -48,11 +48,20 @@ const tokenList = (maxItems: number) =>
     .max(maxItems);
 const uuid = z.uuidv7();
 
+/** `recipe_items.quantity` is `numeric(8,3)`, which would round a finer amount without saying so. */
+const quantity = z
+  .number()
+  .min(MIN_QUANTITY)
+  .max(MAX_QUANTITY)
+  // Not `value * 1000`: 1.005 * 1000 is 1004.9999999999999.
+  .refine((value) => Number(value.toFixed(3)) === value, "must have at most 3 decimal places")
+  .openapi({ description: "At most 3 decimal places. A finer amount is refused, not rounded." });
+
 const recipeItem = z
   .object({
     ingredientId: uuid,
     pinnedBottleId: uuid.nullable().default(null),
-    quantity: z.number().min(MIN_QUANTITY).max(MAX_QUANTITY).nullable().default(null),
+    quantity: quantity.nullable().default(null),
     unit: text(1, 32),
     preparationNote: optionalText(150),
     isRequired: z.boolean().default(true),
@@ -120,6 +129,11 @@ const dateTime = z.string().openapi({ format: "date-time" });
 const count = z.int().min(0);
 const stockMode = z.enum(["direct", "bottle_derived"]);
 
+const AFFECTED_COUNT_DESCRIPTION =
+  "How many Cocktails this change made or unmade Makeable. Informational only: it is computed under a lock on " +
+  "the changed Ingredient alone, so simultaneous stock changes to two Ingredients of one Cocktail can " +
+  "misreport it slightly. Stored stock and Makeable state stay exact.";
+
 // Registered by the CTR-003 read module, which the manifest runs first.
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const withAffectedCount = (name: string) => ({
@@ -127,7 +141,13 @@ const withAffectedCount = (name: string) => ({
     ref(name),
     {
       type: "object" as const,
-      properties: { affectedMakeableCocktailCount: { type: "integer" as const, minimum: 0 } },
+      properties: {
+        affectedMakeableCocktailCount: {
+          type: "integer" as const,
+          minimum: 0,
+          description: AFFECTED_COUNT_DESCRIPTION,
+        },
+      },
       required: ["affectedMakeableCocktailCount"],
     },
   ],
@@ -153,7 +173,7 @@ const bottleMutation = z.object({
     updatedAt: dateTime,
   }),
   ingredient: ingredientSummary,
-  affectedMakeableCocktailCount: count,
+  affectedMakeableCocktailCount: count.openapi({ description: AFFECTED_COUNT_DESCRIPTION }),
 });
 
 const ERRORS = {

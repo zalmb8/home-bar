@@ -62,7 +62,14 @@ const recipeItem = z
   .strictObject({
     ingredient: text(1, 100),
     pinnedBottle: optionalText(120),
-    quantity: z.number().min(MIN_QUANTITY).max(MAX_QUANTITY).nullable().default(null),
+    quantity: z
+      .number()
+      .min(MIN_QUANTITY)
+      .max(MAX_QUANTITY)
+      // The server's rule.
+      .refine((value) => Number(value.toFixed(3)) === value, "must have at most 3 decimal places")
+      .nullable()
+      .default(null),
     unit: text(1, 32),
     preparationNote: optionalText(150),
     isRequired: z.boolean().default(true),

@@ -27,16 +27,30 @@ type Photo = CocktailDetail["photos"][number];
 const MAX_PHOTOS = 20;
 const MAX_FILE_BYTES = 10_485_760;
 
+/** One picked file. Its key makes the server store it once, however often it is sent. */
+interface Upload {
+  file: File;
+  key: string;
+  /** Some send of this file may have stored it. A later refusal does not undo that. */
+  maybeStored?: boolean;
+}
+
 interface Problem {
   id: number;
   message: string;
   /** Present when the same file can be sent again, by hand. */
-  retry?: File;
+  retry?: Upload;
 }
+
+/** Not `crypto.randomUUID`, which browsers offer only over HTTPS or on localhost. */
+const newKey = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 let nextProblem = 0;
 
 const BUSY_REASONS = ["image_pipeline_busy", "photo_upload_busy"];
+/** 400s for a body that did not arrive whole, which the same file may manage next time. */
+const INTERRUPTED_REASONS = ["upload_timeout", "upload_aborted"];
 
 /** A lost session or role, which a second request could not get past either. */
 const refused = (failure: Failure) => isSignedOut(failure) || failure.code === "FORBIDDEN_COHOST_REQUIRED";
@@ -108,32 +122,44 @@ export function CocktailGalleryManager({
     }));
   }
 
-  async function upload(files: File[]) {
+  async function upload(uploads: Upload[], retrying = false) {
     const controller = new AbortController();
     inFlight.current = controller;
     setBusy(true);
     setUploading(true);
     onUploading(true);
     setCancelled(false);
-    let failed = false;
-    for (const file of files) {
+    let stale = false;
+    for (const item of uploads) {
+      const { file, key } = item;
       if (file.size > MAX_FILE_BYTES) {
         setProblems((list) => [...list, { id: nextProblem++, message: `${file.name} exceeds the 10 MB limit` }]);
         continue;
       }
       const form = new FormData();
       form.set("file", file);
-      const result = await call<Photo>(base, "POST", form, controller.signal);
+      const result = await call<Photo>(base, "POST", form, controller.signal, { "Idempotency-Key": key });
       if (controller.signal.aborted) break;
       if (result.ok) {
-        setPhotos((list) => [...list, result.data].sort((a, b) => a.displayOrder - b.displayOrder));
+        const photo = result.data;
+        // A replay may answer with a photo a re-read already showed, or with one since changed or deleted.
+        setPhotos((list) =>
+          list.some((other) => other.id === photo.id)
+            ? list
+            : [...list, photo].sort((a, b) => a.displayOrder - b.displayOrder),
+        );
+        if (retrying) stale = true;
       } else {
-        // Only refusals: after a lost response the photo may be stored, and sending it again would duplicate it.
-        const retry = result.status === 429 || result.status === 503 ? file : undefined;
+        // No answer, an unreadable one, or a server error: the photo may be stored, and the key makes
+        // sending it again safe. So would an interrupted body. Other 4xx refusals would only be repeated.
+        const unanswered = result.status < 300 || result.status >= 500;
+        item.maybeStored ||= unanswered;
+        const interrupted = INTERRUPTED_REASONS.includes(result.details.reason ?? "");
+        const retry = unanswered || interrupted || result.status === 429 ? item : undefined;
         setProblems((list) => [...list, { id: nextProblem++, message: uploadMessage(file, result), retry }]);
         // The remaining files would be refused too, after being sent in full.
         if (refused(result)) break;
-        failed = true;
+        stale = true;
       }
     }
     // The gallery was left: the upload guard may now belong to another editor.
@@ -141,7 +167,7 @@ export function CocktailGalleryManager({
     inFlight.current = null;
     setUploading(false);
     onUploading(false);
-    if (controller.signal.aborted || failed) await reconcile();
+    if (controller.signal.aborted || stale) await reconcile();
     setBusy(false);
   }
 
@@ -217,7 +243,7 @@ export function CocktailGalleryManager({
             // So that choosing the same file again fires another change.
             event.target.value = "";
             setProblems([]);
-            void upload(files);
+            void upload(files.map((file) => ({ file, key: newKey() })));
           }}
         />
       </label>
@@ -243,10 +269,10 @@ export function CocktailGalleryManager({
               <p className={`${errorTextClass} break-words`}>{problem.message}</p>
               {problem.retry && (
                 <Button
-                  disabled={busy || full}
+                  disabled={busy || (full && !problem.retry.maybeStored)}
                   onClick={() => {
                     setProblems((list) => list.filter((other) => other.id !== problem.id));
-                    void upload([problem.retry!]);
+                    void upload([problem.retry!], true);
                   }}
                 >
                   Retry

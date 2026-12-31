@@ -389,6 +389,40 @@ describe("T16 create, replace and patch Cocktails", () => {
     expect(paired.body.name).toBe("Sour \u{1F378}");
   });
 
+  it("rejects more than 3 decimal places on POST, PUT and PATCH, keeping the stored amount", async () => {
+    const gin = await ingredient();
+    const created = await postCocktail(recipe(gin));
+    const recipeItems = (quantity: number) => [item(gin, { quantity })];
+    for (const quantity of [1.2345, 1.23456, 0.0015]) {
+      const body = recipe(gin, { recipeItems: recipeItems(quantity) });
+      const results = [
+        await postCocktail(body),
+        await putCocktail(created.body.id, body),
+        await patchCocktail(created.body.id, { recipeItems: recipeItems(quantity) }),
+      ];
+      for (const result of results) {
+        expect([result.status, result.error?.code], String(quantity)).toEqual([422, "VALIDATION_ERROR"]);
+        expect(result.error.details.fields).toContainEqual(
+          expect.objectContaining({
+            field: "recipeItems[0].quantity",
+            message: "must have at most 3 decimal places",
+          }),
+        );
+      }
+      expect(await countRows("cocktails", "name", String(body.name))).toBe(0);
+    }
+    const stored = await getDb().select().from(schema.recipeItems).where(eq(schema.recipeItems.cocktailId, created.body.id));
+    expect(stored.map((row) => Number(row.quantity))).toEqual([created.body.recipeItems[0].quantity]);
+  });
+
+  it("stores 3-decimal amounts that floating point cannot hold exactly", async () => {
+    const gin = await ingredient();
+    for (const quantity of [0.29, 1.005, 0.125]) {
+      const result = await postCocktail(recipe(gin, { recipeItems: [item(gin, { quantity })] }));
+      expect([result.status, result.body.recipeItems[0].quantity]).toEqual([201, quantity]);
+    }
+  });
+
   it("accepts the quantity bounds", async () => {
     const gin = await ingredient();
     const result = await postCocktail(

@@ -13,15 +13,22 @@ import { clearAllCatalogDrafts, clearDraft, readDraft, readDraftMeta, writeDraft
 /** `FORBIDDEN_SCOPE` is what a browser that is also a paired display gets once its Co-Host session ends. */
 export const isSignedOut = ({ status, code }: Failure) => status === 401 || code === "FORBIDDEN_SCOPE";
 
-export type Call = <T>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => Promise<Result<T>>;
+export type Call = <T>(
+  path: string,
+  method?: string,
+  body?: unknown,
+  signal?: AbortSignal,
+  headers?: Record<string, string>,
+) => Promise<Result<T>>;
 
 /** API calls that track a lost session, and wipe drafts once this user is no longer a Co-Host. */
 export function useCatalogApi() {
   const [expired, setExpired] = useState(false);
   const [forbidden, setForbidden] = useState(false);
   useEffect(() => registerDraftCleanup(clearAllCatalogDrafts), []);
-  const call: Call = useCallback(async <T,>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => {
-    const result = await request<T>(path, method, body, signal);
+  const call: Call = useCallback(async <T,>(...args: Parameters<Call>) => {
+    const [, method] = args;
+    const result = await request<T>(...args);
     if (result.ok) {
       // Guests may read the catalog, so only a successful write proves the Co-Host session is back.
       if (method && method !== "GET") setExpired(false);
