@@ -186,6 +186,8 @@ const QUOTAS = {
   photo_upload: { limit: 10, windowSeconds: 60, burst: 10 },
   promotion_checkin: { limit: 10, windowSeconds: 60, burst: 10 },
   pairing_claim: { limit: 30, windowSeconds: 60, burst: 30 },
+  // Unauthenticated House Code gate images, per address.
+  gate_preview_media: { limit: 60, windowSeconds: 60, burst: 30 },
   admin_export: { limit: 2, windowSeconds: 900, burst: 2 },
   // Each sign-in takes one of each. The allowance covers a household signing in from one address.
   oidc_start: { limit: 30, windowSeconds: 60, burst: 30 },

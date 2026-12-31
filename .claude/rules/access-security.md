@@ -25,6 +25,8 @@ Read `src/modules/access/auth-middleware.ts` first: it is the default-deny entry
 - Co-Host status MUST be checked server-side on every request: the verified email against `COHOST_ALLOWLIST`. Never cache it in a cookie or session.
 - An unreadable credential store MUST fail closed (`503`), never count as "no credential".
 
+- The gate teaser (`projectGateTeaser`) is the only catalog data for callers without a credential. It MUST stay an explicit field allowlist of at most 3 Makeable Cocktails.
+
 ## Secrets and PII
 - Email addresses and raw OAuth tokens MUST NOT reach HTML, API payloads, cookies, logs or exports. An email-like name MUST NOT become a display name.
 - Raw session and API tokens MUST NOT be stored; store their SHA-256.
@@ -48,7 +50,7 @@ Express a ban with `hardBanReason` in the route policy. Keep the existing ones (
 - Browser mutations that carry a session cookie or send an `Origin` header MUST pass the `Origin` (or `Referer`) check against `APP_ORIGIN`.
 - Responses MUST carry `X-Robots-Tag: noindex, nofollow`. `src/proxy.ts` sets it, but skips the photo upload path.
 - Authentication and rate limits MUST run before any side effect or outbound call.
-- Brute-force buckets (House Code, token `401`s, pairing create and approve, entry links) MUST be database-backed and fail closed (`rate-limit.ts`, `access-service.ts`). Pairing claim uses the in-process `pairing_claim` quota.
+- Brute-force buckets (House Code, token `401`s, pairing create and approve, entry links) MUST be database-backed and fail closed (`rate-limit.ts`, `access-service.ts`). Pairing claim uses the in-process `pairing_claim` quota, and the gate preview images the in-process per-IP `gate_preview_media` quota.
 - House Code and pairing-approve check-then-count MUST stay serialized per key (`serialized`).
 - Rate-limit addresses MUST come from `extractClientIp`.
 - `/auth/google/{start,callback}` MUST call `refuseOidcRequest` first. That quota is in-process, not in the database.

@@ -1,5 +1,5 @@
 // CTR-003 Catalog Viewer reads (STR-020), shared by the GET routes and by server components.
-// Callers authenticate first. Each read runs on one snapshot, so filters and hydrated fields agree.
+// Callers authenticate first, except for the gate teaser (ADR-0002). Each read runs on one snapshot, so filters and hydrated fields agree.
 import { and, asc, count, desc, eq, inArray, is, ne, or, sql, type SQL } from "drizzle-orm";
 import { PgTransaction } from "drizzle-orm/pg-core";
 import type { z } from "zod";
@@ -36,6 +36,7 @@ import {
   ingredientEffectiveInStockSql,
   isUuid,
 } from "./makeable";
+import { getMediaEligibility } from "./projections";
 import {
   BOTTLE_SORTS,
   COCKTAIL_SORTS,
@@ -590,6 +591,92 @@ export async function getCatalogDiscovery(txOrDb: DbExecutor = db, requestId?: s
       featuredNote: featured ? settings.featuredNote : null,
       cards: await hydrateCards(chosen, ratingOf, null, tx),
     };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// House Code gate teaser: the only catalog data an unauthenticated visitor may see (ADR-0002)
+// ---------------------------------------------------------------------------
+
+export const GATE_TEASER_MAX_CARDS = 3;
+
+export interface GateTeaserHeroPhoto {
+  id: string;
+  altText: string | null;
+  width: number;
+  height: number;
+  previewUrl: string;
+}
+
+export interface GateTeaserCard {
+  id: string;
+  name: string;
+  baseSpirit: string | null;
+  featured: boolean;
+  aggregateRating: { averageRating: number | null; reviewCount: number };
+  heroPhoto: GateTeaserHeroPhoto | null;
+}
+
+export interface GateTeaser {
+  mode: CatalogDiscovery["mode"];
+  cards: GateTeaserCard[];
+}
+
+/** A strict allowlist. Every field is named, so a new card field never reaches the gate by accident. */
+export function projectGateTeaser(discovery: CatalogDiscovery): GateTeaser {
+  const { mode, featuredCocktailId, cards } = discovery;
+  if (mode === "none" || cards.length === 0) return { mode: "none", cards: [] };
+  return {
+    mode,
+    cards: cards.slice(0, mode === "spotlight" ? 1 : GATE_TEASER_MAX_CARDS).map((card): GateTeaserCard => ({
+      id: card.id,
+      name: card.name,
+      baseSpirit: card.baseSpirit,
+      featured: featuredCocktailId !== null && card.id === featuredCocktailId,
+      aggregateRating: {
+        averageRating: card.aggregateRating.averageRating,
+        reviewCount: card.aggregateRating.reviewCount,
+      },
+      heroPhoto: card.heroPhoto
+        ? {
+            id: card.heroPhoto.id,
+            altText: card.heroPhoto.altText,
+            width: card.heroPhoto.variants.thumb.width,
+            height: card.heroPhoto.variants.thumb.height,
+            previewUrl: `/api/v1/media/gate-preview/${card.heroPhoto.id}`,
+          }
+        : null,
+    })),
+  };
+}
+
+/** Fails soft: a catalog or review read failure hides the teaser and never blocks unlocking. */
+export async function getGateTeaser(txOrDb: DbExecutor = db, requestId?: string): Promise<GateTeaser> {
+  try {
+    return projectGateTeaser(await getCatalogDiscovery(txOrDb, requestId));
+  } catch (error) {
+    if (!(error instanceof AppError && error.status === 503) && !isDatabaseFailure(error)) throw error;
+    logDbWarning("gate_teaser_unavailable", error, requestId);
+    return { mode: "none", cards: [] };
+  }
+}
+
+/**
+ * The `thumb` of a photo now shown in the teaser, else null. Fails closed: a read error propagates.
+ * One snapshot, so the teaser set and the photo cannot disagree.
+ */
+export async function getGatePreviewMediaEligibility(
+  photoId: string,
+  txOrDb: DbExecutor = db,
+  requestId?: string,
+): Promise<{ photoId: string; cocktailId: string; key: string; byteSize: number } | null> {
+  return onSnapshot(txOrDb, async (tx) => {
+    const teaser = projectGateTeaser(await getCatalogDiscovery(tx, requestId));
+    if (!teaser.cards.some((card) => card.heroPhoto?.id === photoId)) return null;
+    const photo = await getMediaEligibility(photoId, tx);
+    if (!photo || !photo.isHero || !photo.isMakeable) return null;
+    const { key, byteSize } = photo.variants.thumb;
+    return { photoId: photo.photoId, cocktailId: photo.cocktailId, key, byteSize };
   });
 }
 

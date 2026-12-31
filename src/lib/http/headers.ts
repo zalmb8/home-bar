@@ -53,10 +53,11 @@ export function buildGatedMediaHeaders(
     byteSize?: number;
     is304?: boolean;
     rateLimitHeaders?: Readonly<Record<string, string>>;
+    maxAgeSeconds?: number;
   } = {},
 ): Headers {
   const headers = baseHeaders(requestId);
-  headers.set("Cache-Control", "private, max-age=900, must-revalidate");
+  headers.set("Cache-Control", `private, max-age=${opts.maxAgeSeconds ?? 900}, must-revalidate`);
   headers.set("ETag", etag);
   headers.set("Vary", "Cookie, Authorization");
   headers.set("X-Content-Type-Options", "nosniff");

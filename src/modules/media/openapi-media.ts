@@ -23,7 +23,16 @@ const ERRORS = {
   503: "Storage or a dependency is temporarily unavailable.",
 } as const;
 
-const ROUTES = [
+interface MediaRoute {
+  path: string;
+  summary: string;
+  description: string;
+  params: z.ZodObject;
+  security?: Record<string, string[]>[];
+  errors?: Partial<Record<keyof typeof ERRORS, string>>;
+}
+
+const ROUTES: MediaRoute[] = [
   {
     path: "/api/v1/media/cocktails/{photoId}/{variant}",
     summary: "Stream one derivative of a Cocktail Photo.",
@@ -41,6 +50,24 @@ const ROUTES = [
       "Session sees only authors of High-Rater Comments in the Promotion Deck.",
     params: z.object({ userId: z.uuidv7(), avatarHash16: z.string().regex(/^[0-9a-f]{16}$/) }),
   },
+  {
+    path: "/api/v1/media/gate-preview/{photoId}",
+    summary: "Stream the thumbnail of a Hero Photo shown in the House Code gate teaser.",
+    description:
+      "Open without a credential. Only the `thumb` variant of the Hero Photos of the at most three Makeable " +
+      "Cocktails in the teaser; every other id, including a malformed one, is the same 404. Authorization and " +
+      "eligibility run before If-None-Match. A 200 or 304 carries Cache-Control: private, max-age=60, " +
+      "must-revalidate and a strong ETag. API Tokens and Promotion Display Sessions are refused.",
+    params: z.object({ photoId: z.uuidv7() }),
+    // The empty requirement is anonymous access.
+    security: [{}, { GuestPassCookie: [] }, { CoHostCookie: [] }],
+    errors: {
+      401: "Invalid, expired or revoked API Token or Promotion Display Session.",
+      403: "An API Token or a Promotion Display Session.",
+      404: "Not a photo in the gate teaser.",
+      429: "Per-address rate limit exceeded.",
+    },
+  },
 ];
 
 export function registerMediaRoutes(): void {
@@ -50,7 +77,7 @@ export function registerMediaRoutes(): void {
       path: route.path,
       summary: route.summary,
       description: route.description,
-      security: SECURITY,
+      security: route.security ?? SECURITY,
       request: {
         params: route.params,
         headers: z.object({ "If-None-Match": z.string().optional() }),
@@ -62,7 +89,8 @@ export function registerMediaRoutes(): void {
         },
         304: { description: "The cached copy is current. Empty body." },
         ...Object.fromEntries(
-          Object.entries(ERRORS).map(([status, description]) => [
+          // A route with its own error list has no 400.
+          Object.entries(route.errors ? { ...route.errors, 503: ERRORS[503] } : ERRORS).map(([status, description]) => [
             status,
             { description, content: { "application/json": { schema: ApiErrorEnvelopeSchema } } },
           ]),

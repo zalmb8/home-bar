@@ -93,7 +93,7 @@ export function createLeakAudit() {
     const cacheable = path === "/api/v1/openapi.json" && status === 200;
     // Gated media is the other exception: delivered bytes and their revalidations are privately cacheable.
     const media = path.startsWith("/api/v1/media/") && (status === 200 || status === 304);
-    const cacheControl = media ? "private, max-age=900, must-revalidate" : cacheable ? "private, no-cache" : "no-store";
+    const cacheControl = media ? `private, max-age=${path.startsWith("/api/v1/media/gate-preview/") ? 60 : 900}, must-revalidate` : cacheable ? "private, no-cache" : "no-store";
     expectHeader("cache-control", (value) => value === cacheControl);
     if (isApi) {
       expectHeader("vary", (value) => value === (media ? "Cookie, Authorization" : "Authorization, Cookie"));
