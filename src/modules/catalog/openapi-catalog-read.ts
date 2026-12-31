@@ -25,7 +25,7 @@ export const COCKTAIL_SORTS = [
   "updatedAt",
   "-updatedAt",
 ] as const;
-export const INGREDIENT_SORTS = ["name", "-name", "category", "-updatedAt"] as const;
+export const INGREDIENT_SORTS = ["name", "-name", "category", "shelf", "-updatedAt"] as const;
 export const BOTTLE_SORTS = ["brandName", "-brandName", "-updatedAt"] as const;
 
 const uuid = z.string().openapi({ format: "uuid" });
