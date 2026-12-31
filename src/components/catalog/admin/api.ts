@@ -61,6 +61,7 @@ export async function request<T>(
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<Result<T>> {
   const form = body instanceof FormData;
   // A 10 MB upload on a slow phone connection needs far longer than a JSON call.
@@ -71,7 +72,8 @@ export async function request<T>(
       cache: "no-store",
       credentials: "same-origin",
       signal: abort.signal,
-      headers: body === undefined || form ? undefined : { "Content-Type": "application/json" },
+      // FormData sets its own Content-Type, with the multipart boundary.
+      headers: body === undefined || form ? headers : { "Content-Type": "application/json", ...headers },
       body: body === undefined ? undefined : form ? body : JSON.stringify(body),
     });
     // A proxy may answer with HTML, which must not hide the status.

@@ -892,6 +892,81 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     }
   });
 
+  coHostTest("#93 a retried photo upload reuses its Idempotency-Key and adds one tile", async ({
+    page,
+    context,
+    provoke,
+  }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    await seedCocktail("Retry", gin.id);
+    await page.goto("/admin/cocktails");
+    await card(page, "Retry").getByRole("button", { name: "Edit" }).click();
+    await managePhotos(page);
+
+    const keys: (string | undefined)[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/photos")) {
+        keys.push(request.headers()["idempotency-key"]);
+      }
+    });
+    const buffer = await sharp({ create: { width: 600, height: 800, channels: 3, background: { r: 40, g: 90, b: 180 } } })
+      .jpeg()
+      .toBuffer();
+    const file = { name: "lost.jpg", mimeType: "image/jpeg", buffer };
+    const gallery = page.getByRole("list", { name: "Gallery" }).getByRole("listitem");
+    const retry = page.getByRole("button", { name: "Retry" });
+
+    // The server stores the photo, but the response never arrives.
+    provoke("net::ERR_FAILED");
+    await page.route("**/photos", async (route) => {
+      expect((await route.fetch()).status()).toBe(201);
+      await route.abort();
+    });
+    await page.getByLabel("Add photos").setInputFiles(file);
+    await expect(page.getByText("lost.jpg: Could not reach the server.", { exact: false })).toBeVisible();
+    await expect(gallery).toHaveCount(1);
+    await page.unroute("**/photos");
+    await retry.click();
+    await expect(retry).toHaveCount(0);
+    await expect(page.getByLabel("Add photos")).toBeEnabled();
+    await expect(gallery).toHaveCount(1);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(/^[\x21-\x7e]{1,128}$/);
+    expect(keys[1]).toBe(keys[0]);
+
+    // A server error is retryable too, a refusal is not, and picking the file again is a new upload.
+    for (const [status, retries] of [[500, 1], [409, 0]] as const) {
+      provoke(status);
+      await page.route("**/photos", (route) => route.fulfill({ status, json: { error: { code: "X" } } }));
+      await page.getByLabel("Add photos").setInputFiles(file);
+      await expect(page.getByRole("alert").filter({ hasText: "lost.jpg" })).toBeVisible();
+      await expect(retry).toHaveCount(retries);
+      await page.unroute("**/photos");
+    }
+    expect(new Set(keys.slice(1)).size).toBe(3);
+  });
+
+  coHostTest("#93 an amount with more than 3 decimals is flagged before it is sent", async ({ page, context }) => {
+    await signInCoHost(context);
+    const gin = await seedIngredient("Gin");
+    await seedCocktail("Fine", gin.id);
+    await page.goto("/admin/cocktails");
+    await card(page, "Fine").getByRole("button", { name: "Edit" }).click();
+    let saves = 0;
+    page.on("request", (request) => {
+      if (request.method() === "PUT") saves += 1;
+    });
+    await page.getByRole("group", { name: "Ingredient 1" }).getByRole("button").click();
+    const sheet = page.getByRole("dialog");
+    await sheet.getByLabel("Quantity").fill("1.2345");
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: "Save cocktail" }).click();
+    await expect(page.getByText("Use at most 3 decimal places").first()).toBeVisible();
+    await assertLayout(page);
+    expect(saves).toBe(0);
+  });
+
   coHostTest("T29: pinned bottles, upload guard, gallery and the deletion dialog", async ({ page, context, provoke }) => {
     await signInCoHost(context);
     await seedIngredient("Vodka", [{ brand: "Grey Goose" }, { brand: "Titos" }]);

@@ -188,7 +188,7 @@ const manifest = () => ({
       name: "Sample Gimlet",
       preparationSteps: ["Shake."],
       recipeItems: [
-        { ingredient: "gin", pinnedBottle: "example dry", quantity: 0.3333, unit: "oz" },
+        { ingredient: "gin", pinnedBottle: "example dry", quantity: 0.333, unit: "oz" },
         { ingredient: "Lime Juice", quantity: 1, unit: "oz" },
       ],
       photos: [{ file: "a.jpg", altText: "Front\nview" }, { file: "b.jpg", isHero: true }],

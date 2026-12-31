@@ -166,6 +166,14 @@ describe("manifest schema", () => {
     expect((await itemWith({ quantity }))[0]).toContain("cocktails[0].recipeItems[0].quantity");
   });
 
+  it.each([0.001, 0.125, 0.29, 1.005, 9999.999])("accepts the quantity %j", async (quantity) => {
+    expect(await itemWith({ quantity })).toEqual([]);
+  });
+
+  it.each([1.2345, 1.23456, 0.0015])("rejects the quantity %j for too many decimal places", async (quantity) => {
+    expect(await itemWith({ quantity })).toEqual(["custom cocktails[0].recipeItems[0].quantity"]);
+  });
+
   it("allows a null quantity only for unmeasured units", async () => {
     expect(await itemWith({ quantity: null, unit: "To Taste" })).toEqual([]);
     expect(await itemWith({ quantity: null })).toEqual(["custom cocktails[0].recipeItems[0].quantity"]);

@@ -220,6 +220,8 @@ export function CocktailEditorForm({
           field: `recipeItems[${index}].quantity`,
           message: `Enter a quantity above 0 (blank only for ${UNMEASURED.join(", ")})`,
         });
+      } else if (row.quantity.trim() !== "" && Number(Number(row.quantity).toFixed(3)) !== Number(row.quantity)) {
+        found.push({ field: `recipeItems[${index}].quantity`, message: "Use at most 3 decimal places" });
       }
       if (!row.unit.trim()) found.push({ field: `recipeItems[${index}].unit`, message: "Enter a unit" });
       return found;

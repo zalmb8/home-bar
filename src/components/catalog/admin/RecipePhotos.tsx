@@ -33,11 +33,12 @@ export function RecipePhotos({
 
   // The gallery owns the photos; the bar follows what the server tells it.
   const galleryCall: Call = useCallback(
-    async <T,>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => {
+    async <T,>(...args: Parameters<Call>) => {
+      const [path, method] = args;
       const detail = `/api/v1/cocktails/${cocktailId}`;
       // The gallery's own re-read is numbered when it starts, like ours.
       const own = path === detail ? ++reads.current : 0;
-      const result = await call<T>(path, method, body, signal);
+      const result = await call<T>(...args);
       if (!result.ok) return result;
       if (own) {
         if (own === reads.current) setPhotos((result.data as CocktailDetail).photos);

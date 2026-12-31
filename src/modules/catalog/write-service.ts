@@ -404,7 +404,14 @@ async function makeableByCocktail(tx: DbTransaction, ingredientId: string): Prom
   return new Map(rows.map((row) => [row.id, row.isMakeable]));
 }
 
-/** How many referencing Cocktails `mutate` flips. Call with the ingredient row locked. */
+/**
+ * How many referencing Cocktails `mutate` flips. Call with the ingredient row locked.
+ *
+ * An informational delta: the lock covers only this ingredient. Under READ COMMITTED, when two ingredients
+ * of one Cocktail change stock at once, neither transaction sees the other's uncommitted change, so the
+ * counts can slightly misreport (both may report 0 for a Cocktail that flipped). Stored stock and Makeable
+ * state stay exact, because Makeable is derived on read.
+ */
 export async function computeAffectedMakeableCount<T>(
   tx: DbTransaction,
   ingredientId: string,
