@@ -106,7 +106,8 @@ async function readSettings(tx: DbExecutor): Promise<CatalogFeatureSettings | nu
   if (!row) return null;
   return {
     featuredCocktailId: row.featuredCocktailId,
-    featuredNote: row.featuredNote,
+    // ON DELETE SET NULL clears only the cocktail id, which leaves the note behind.
+    featuredNote: row.featuredCocktailId === null ? null : row.featuredNote,
     showFavouritesShelf: row.showFavouritesShelf,
     updatedAt: formatUtcIso(row.updatedAt),
     featuredCocktail: row.featuredCocktailId === null ? null : await featuredCocktail(row.featuredCocktailId, tx),

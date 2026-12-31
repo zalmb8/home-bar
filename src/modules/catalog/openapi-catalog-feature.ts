@@ -36,7 +36,6 @@ const featuredNote = z
     `Must be at most ${MAX_FEATURED_NOTE_LENGTH} characters.`,
   )
   .nullable()
-  .default(null)
   .openapi({
     type: ["string", "null"],
     description: `Trimmed; empty becomes null; at most ${MAX_FEATURED_NOTE_LENGTH} characters. Dropped when no cocktail is featured.`,

@@ -10,6 +10,7 @@ import { resetEnvForTest } from "@/env";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes } from "@/modules/access/crypto";
 import { getCatalogFeatureSettings, updateCatalogFeatureSettings } from "@/modules/catalog/feature-service";
+import { getCatalogExportProjection } from "@/modules/catalog/projections";
 import { getCatalogDiscovery, setReviewProjectionsForTest } from "@/modules/catalog/read-service";
 import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
@@ -31,7 +32,12 @@ async function send(route: Route, headers: Headers_, init: { method?: string; bo
 }
 
 const read = (headers: Headers_) => send(featureRoute, headers);
-const update = (overrides: object = {}) => ({ featuredCocktailId: null, showFavouritesShelf: true, ...overrides });
+const update = (overrides: object = {}) => ({
+  featuredCocktailId: null,
+  featuredNote: null,
+  showFavouritesShelf: true,
+  ...overrides,
+});
 const put = (headers: Headers_, body: unknown) =>
   send(putFeatureRoute, { "content-type": "application/json", ...headers }, { method: "PUT", body: JSON.stringify(body) });
 
@@ -175,13 +181,20 @@ describe("catalog_feature_settings", () => {
     await getDb().delete(schema.cocktails).where(eq(schema.cocktails.id, id));
     const [row] = await getDb().select().from(schema.catalogFeatureSettings);
     expect(row).toMatchObject({ id: 1, featuredCocktailId: null, showFavouritesShelf: true });
-    expect((await getCatalogFeatureSettings()).featuredCocktail).toBeNull();
+    // The column keeps the orphaned note; neither read reports it.
+    expect(row!.featuredNote).toBe("Note");
+    expect((await read(host)).body).toMatchObject({ featuredCocktailId: null, featuredNote: null, featuredCocktail: null });
+    expect((await getCatalogExportProjection(getDb())).catalogFeatureSettings).toMatchObject({
+      featuredCocktailId: null,
+      featuredNote: null,
+    });
   });
 
   it("recreates a missing singleton row on read and write", async () => {
     await getDb().delete(schema.catalogFeatureSettings);
     expect(await getCatalogDiscovery()).toMatchObject({ mode: "none" });
     expect(await getCatalogFeatureSettings()).toMatchObject({ featuredCocktailId: null, showFavouritesShelf: true });
+    expect(await getDb().select().from(schema.catalogFeatureSettings)).toHaveLength(1);
     await getDb().delete(schema.catalogFeatureSettings);
     await updateCatalogFeatureSettings("req_test", update({ showFavouritesShelf: false }));
     expect(await getDb().select().from(schema.catalogFeatureSettings)).toHaveLength(1);
@@ -238,6 +251,7 @@ describe("GET and PUT /api/v1/catalog/feature", () => {
     ["an unknown cocktail to pin", { featuredCocktailId: MISSING, pinFirstOnTv: true }, "featuredCocktailId"],
     ["a pin without a cocktail", { pinFirstOnTv: true }, "pinFirstOnTv"],
     ["an unknown key", { extra: 1 }, ""],
+    ["an omitted note", { featuredNote: undefined }, "featuredNote"],
     ["a missing shelf switch", { showFavouritesShelf: undefined }, "showFavouritesShelf"],
   ])("answers 422 to %s", async (_label, body, field) => {
     const result = await put(host, update(body));

@@ -408,7 +408,12 @@ async function readExport(tx: DbExecutor): Promise<CatalogExportProjection> {
       variants: photoVariants(row),
       createdAt: formatUtcIso(row.createdAt),
     })),
-    catalogFeatureSettings: { ...featureSettings, updatedAt: formatUtcIso(featureSettings.updatedAt) },
+    catalogFeatureSettings: {
+      ...featureSettings,
+      // ON DELETE SET NULL clears only the cocktail id, which leaves the note behind.
+      featuredNote: featureSettings.featuredCocktailId === null ? null : featureSettings.featuredNote,
+      updatedAt: formatUtcIso(featureSettings.updatedAt),
+    },
   };
 }
 
