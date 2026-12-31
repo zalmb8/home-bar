@@ -411,6 +411,8 @@ describe("T16 create, replace and patch Cocktails", () => {
       }
       expect(await countRows("cocktails", "name", String(body.name))).toBe(0);
     }
+    const stored = await getDb().select().from(schema.recipeItems).where(eq(schema.recipeItems.cocktailId, created.body.id));
+    expect(stored.map((row) => Number(row.quantity))).toEqual([created.body.recipeItems[0].quantity]);
   });
 
   it("stores 3-decimal amounts that floating point cannot hold exactly", async () => {

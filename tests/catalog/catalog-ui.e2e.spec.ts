@@ -935,6 +935,23 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     expect(keys[0]).toMatch(/^[\x21-\x7e]{1,128}$/);
     expect(keys[1]).toBe(keys[0]);
 
+    // So is an upload the server gave up reading, though it answers 400.
+    for (const reason of ["upload_timeout", "upload_aborted"]) {
+      provoke(400);
+      await page.route("**/photos", (route) =>
+        route.fulfill({ status: 400, json: { error: { code: "BAD_REQUEST", details: { reason } } } }),
+      );
+      const sent = keys.length;
+      await page.getByLabel("Add photos").setInputFiles(file);
+      await expect(retry).toHaveCount(1);
+      provoke(400);
+      await retry.click();
+      await expect.poll(() => keys.length).toBe(sent + 2);
+      await expect(retry).toHaveCount(1);
+      expect(keys[sent + 1]).toBe(keys[sent]);
+      await page.unroute("**/photos");
+    }
+
     // A server error is retryable too, a refusal is not, and picking the file again is a new upload.
     for (const [status, retries] of [[500, 1], [409, 0]] as const) {
       provoke(status);
@@ -944,7 +961,8 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
       await expect(retry).toHaveCount(retries);
       await page.unroute("**/photos");
     }
-    expect(new Set(keys.slice(1)).size).toBe(3);
+    // The replayed pair shares one key; every other pick has its own.
+    expect(new Set(keys).size).toBe(5);
   });
 
   coHostTest("#93 an amount with more than 3 decimals is flagged before it is sent", async ({ page, context }) => {

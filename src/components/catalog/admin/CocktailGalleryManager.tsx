@@ -31,6 +31,8 @@ const MAX_FILE_BYTES = 10_485_760;
 interface Upload {
   file: File;
   key: string;
+  /** Some send of this file may have stored it. A later refusal does not undo that. */
+  maybeStored?: boolean;
 }
 
 interface Problem {
@@ -38,8 +40,6 @@ interface Problem {
   message: string;
   /** Present when the same file can be sent again, by hand. */
   retry?: Upload;
-  /** The server may already hold this photo, and then answers a retry even if the gallery is full. */
-  maybeStored?: boolean;
 }
 
 /** Not `crypto.randomUUID`, which browsers offer only over HTTPS or on localhost. */
@@ -49,6 +49,8 @@ const newKey = () =>
 let nextProblem = 0;
 
 const BUSY_REASONS = ["image_pipeline_busy", "photo_upload_busy"];
+/** 400s for a body that did not arrive whole, which the same file may manage next time. */
+const INTERRUPTED_REASONS = ["upload_timeout", "upload_aborted"];
 
 /** A lost session or role, which a second request could not get past either. */
 const refused = (failure: Failure) => isSignedOut(failure) || failure.code === "FORBIDDEN_COHOST_REQUIRED";
@@ -149,13 +151,12 @@ export function CocktailGalleryManager({
         if (retrying) stale = true;
       } else {
         // No answer, an unreadable one, or a server error: the photo may be stored, and the key makes
-        // sending it again safe. Other 4xx refusals would only be repeated.
-        const maybeStored = result.status < 300 || result.status >= 500;
-        const retry = maybeStored || result.status === 429 ? item : undefined;
-        setProblems((list) => [
-          ...list,
-          { id: nextProblem++, message: uploadMessage(file, result), retry, maybeStored },
-        ]);
+        // sending it again safe. So would an interrupted body. Other 4xx refusals would only be repeated.
+        const unanswered = result.status < 300 || result.status >= 500;
+        item.maybeStored ||= unanswered;
+        const interrupted = INTERRUPTED_REASONS.includes(result.details.reason ?? "");
+        const retry = unanswered || interrupted || result.status === 429 ? item : undefined;
+        setProblems((list) => [...list, { id: nextProblem++, message: uploadMessage(file, result), retry }]);
         // The remaining files would be refused too, after being sent in full.
         if (refused(result)) break;
         stale = true;
@@ -268,7 +269,7 @@ export function CocktailGalleryManager({
               <p className={`${errorTextClass} break-words`}>{problem.message}</p>
               {problem.retry && (
                 <Button
-                  disabled={busy || (full && !problem.maybeStored)}
+                  disabled={busy || (full && !problem.retry.maybeStored)}
                   onClick={() => {
                     setProblems((list) => list.filter((other) => other.id !== problem.id));
                     void upload([problem.retry!], true);
