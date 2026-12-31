@@ -28,21 +28,43 @@ export const missingNames = (items: MissingRequiredItem[]) =>
   [...new Set(items.map((item) => item.pinnedBottleName ?? item.ingredientName))].join(", ");
 
 /** The panel for a drink with no photo (#295). Decorative: the name is also in the card heading. */
-function GlassPlaceholder({ name, baseSpirit }: { name: string; baseSpirit?: string | null }) {
+function GlassPlaceholder({ name, baseSpirit, compact }: { name: string | null; baseSpirit?: string | null; compact: boolean }) {
   return (
     <div
       aria-hidden="true"
       data-testid="photo-placeholder"
-      className="flex aspect-[4/3] w-full flex-col justify-end gap-1 overflow-hidden bg-linear-to-br from-accent/30 via-surface-raised to-surface p-2.5 sm:p-3"
+      className={`flex h-full w-full flex-col justify-end gap-1 overflow-hidden bg-linear-to-br from-accent/30 via-surface-raised to-surface ${compact ? "p-2" : "p-2.5 sm:p-3"}`}
     >
       {baseSpirit && <span className="mb-auto truncate text-xs font-medium text-accent-2 capitalize">{baseSpirit}</span>}
-      <span className="line-clamp-3 shrink-0 text-base leading-tight font-bold wrap-anywhere sm:text-lg">{name}</span>
+      {name !== null && (
+        <span
+          className={`shrink-0 leading-tight font-bold wrap-anywhere ${compact ? "line-clamp-2 text-sm" : "line-clamp-3 text-base sm:text-lg"}`}
+        >
+          {name}
+        </span>
+      )}
     </div>
   );
 }
 
-/** `eager` marks the above-the-fold cards, whose photo is the likely LCP element. */
-export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
+/**
+ * A card's picture, filling its parent: the hero thumb, or the tinted panel. A lazy photo waits for
+ * the page to load. `compact` fits the panel to the shelf and spotlight; `panelName` is null where
+ * the name sits right beside it.
+ */
+export function CardPhoto({
+  card,
+  eager,
+  compact = false,
+  baseSpirit = card.baseSpirit,
+  panelName = card.name,
+}: {
+  card: Card;
+  eager: boolean;
+  compact?: boolean;
+  baseSpirit?: string | null;
+  panelName?: string | null;
+}) {
   const hero = card.heroPhoto;
   const photo = hero && (
     // eslint-disable-next-line @next/next/no-img-element -- gated, pre-sized derivative (ADR-003)
@@ -57,11 +79,17 @@ export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
       className="h-full w-full object-cover"
     />
   );
+  if (!photo) return <GlassPlaceholder name={panelName} baseSpirit={baseSpirit} compact={compact} />;
+  return eager ? photo : <AfterLoad>{photo}</AfterLoad>;
+}
+
+/** `eager` marks the above-the-fold cards, whose photo is the likely LCP element. */
+export function CocktailCard({ card, eager }: { card: Card; eager: boolean }) {
   return (
     <article className="h-full min-w-0 overflow-hidden rounded-xl border border-border-subtle bg-surface">
       <CatalogCardLink href={`/cocktails/${card.id}`} className="flex h-full scroll-mt-32 flex-col rounded-xl transition-colors duration-(--duration-press) ease-standard hover:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent active:bg-surface-pressed">
         <div className="aspect-[4/3] w-full overflow-hidden bg-bg">
-          {photo ? eager ? photo : <AfterLoad>{photo}</AfterLoad> : <GlassPlaceholder name={card.name} baseSpirit={card.baseSpirit} />}
+          <CardPhoto card={card} eager={eager} />
         </div>
         <div className="min-w-0 space-y-1.5 p-2.5 break-words sm:p-3">
           <h2 className="line-clamp-2 text-sm leading-snug font-semibold wrap-anywhere sm:text-base">{card.name}</h2>
