@@ -29,11 +29,11 @@ Read the recipe first so the glass, color and garnish match it. Then write a JSO
 
 | Field | Values |
 |---|---|
-| `glass` (required) | `rocks`, `highball`, `coupe`, `martini` |
+| `glass` (required) | `rocks`, `highball`, `coupe`, `martini`, `shot` |
 | `liquid` (required) | Two hex colors: top, bottom. Make the bottom a little darker. |
 | `background` (required) | Two hex colors: center, edge. Keep both dark so the glass stands out. |
 | `ice` | `none` (default), `cubes`, `large`. Only `rocks` and `highball` take ice. |
-| `garnishes` | `lime-wheel`, `lemon-wheel`, `orange-wheel`, `grapefruit-wheel`, `orange-peel`, `lemon-peel`, `lime-peel`, `cherry`, `olives`, `mint`. Use one or two. |
+| `garnishes` | `lime-wheel`, `lemon-wheel`, `orange-wheel`, `grapefruit-wheel`, `orange-peel`, `lemon-peel`, `lime-peel`, `cherry`, `olives`, `mint`, `pineapple-wedge`, `black-olives`, `celery`, `cucumber`, `strawberry`. Use one or two. |
 | `rim` | `salt`, `sugar` |
 | `foam`, `bubbles` | `true` for egg white drinks, `true` for soda or sparkling wine |
 

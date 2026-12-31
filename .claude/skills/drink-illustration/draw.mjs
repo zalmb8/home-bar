@@ -6,7 +6,7 @@ import sharp from "sharp";
 const W = 1600;
 const H = 1200;
 
-// rim: [y, half width]; liquid: [y, half width] of the surface; stem: where the bowl ends, if it has one.
+// rim: [y, half width]; liquid: [y, half width] of the surface; stem: where the bowl ends, if it has one. shadow: its half width, when the default is too wide.
 const GLASSES = {
   rocks: {
     outline: "M580 470 L618 880 Q620 905 650 905 L950 905 Q980 905 982 880 L1020 470 Z",
@@ -29,6 +29,11 @@ const GLASSES = {
     outline: "M500 380 L786 690 Q800 704 814 690 L1100 380 Z",
     inner: "M520 380 L790 674 Q800 684 810 674 L1080 380 Z",
     rim: [380, 300], liquid: [440, 224], bottom: 680, stem: 694, peel: [830, 420],
+  },
+  shot: {
+    outline: "M675 560 L705 880 Q708 905 730 905 L870 905 Q892 905 895 880 L925 560 Z",
+    inner: "M688 560 L711 815 Q713 828 728 828 L872 828 Q887 828 889 815 L912 560 Z",
+    rim: [560, 125], liquid: [610, 107], bottom: 828, peel: [860, 600], shadow: 150,
   },
 };
 
@@ -58,19 +63,42 @@ const cherry = (glass) => {
 };
 
 /** Two olives on a pick that rests on the left of the rim. */
-const olives = (glass) => {
+const olives = (skin, pimento) => (glass) => {
   const [y] = glass.liquid;
   const start = [800 - glass.rim[1] + 30, glass.rim[0] - 45];
   const end = [840, y + 25];
   const at = (t) => [start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t];
   const olive = ([x, oy]) =>
-    `<ellipse cx="${x}" cy="${oy}" rx="42" ry="34" fill="#8a9a3a"/><ellipse cx="${x + 30}" cy="${oy + 6}" rx="10" ry="13" fill="#c8402c"/><ellipse cx="${x - 12}" cy="${oy - 13}" rx="12" ry="6" fill="#fff" fill-opacity=".45"/>`;
+    `<ellipse cx="${x}" cy="${oy}" rx="42" ry="34" fill="${skin}"/><ellipse cx="${x + 30}" cy="${oy + 6}" rx="10" ry="13" fill="${pimento}"/><ellipse cx="${x - 12}" cy="${oy - 13}" rx="12" ry="6" fill="#fff" fill-opacity=".45"/>`;
   return `<path d="M${start} L${end}" stroke="#e8d6b0" stroke-width="8" stroke-linecap="round"/>${olive(at(0.55))}${olive(at(0.84))}`;
 };
 
 const mint = (glass) => {
   const y = glass.liquid[0] - 12;
   return leaf(790, y, -38, 1, "#3f9a4b") + leaf(850, y, 36, 1, "#4fae5a") + leaf(820, y + 5, 0, 1.2, "#57ba62");
+};
+
+/** A pineapple wedge with two leaves, slotted onto the right of the rim. It shrinks on tall glasses to stay in frame. */
+const pineappleWedge = (glass) =>
+  `<g transform="translate(${800 + glass.rim[1] - 22} ${glass.rim[0] + 45}) rotate(16) scale(${Math.min(1, (glass.rim[0] + 25) / 370)})">${leaf(-28, -205, -20, 0.85, "#3f8f4a")}${leaf(22, -208, 14, 1, "#56a85c")}<path d="M0 0 L-112 -188 Q0 -252 112 -188 Z" fill="#a8742a" stroke="#a8742a" stroke-width="12" stroke-linejoin="round"/><path d="M0 -10 L-94 -176 Q0 -228 94 -176 Z" fill="#fbd64a"/><path d="M0 -10 L-30 -58 Q0 -74 30 -58 Z" fill="#fdeb9c"/><path d="M-14 -82 L-46 -178 M0 -84 V-190 M14 -82 L46 -178" stroke="#e3ac2c" stroke-width="6" stroke-linecap="round"/></g>`;
+
+/** A leafy celery stalk standing in the drink. */
+const celery = (glass) => {
+  const y = glass.liquid[0];
+  const top = Math.max(120, glass.rim[0] - 130);
+  return `<path d="M722 ${y} L694 ${top} Q716 ${top - 16} 738 ${top} L774 ${y} Q748 ${y + 14} 722 ${y} Z" fill="#a9cf6b"/><path d="M737 ${y} L709 ${top + 6} M756 ${y} L724 ${top + 6}" stroke="#7fae45" stroke-width="5" stroke-linecap="round"/>${leaf(706, top + 12, -52, 0.62, "#5f9f3c")}${leaf(728, top + 12, 48, 0.66, "#6fb048")}${leaf(716, top + 10, -4, 0.72, "#7cbd52")}`;
+};
+
+/** A cucumber slice on the left of the rim, so it can share the glass with a citrus wheel. */
+const cucumber = (glass) => {
+  const seeds = Array.from({ length: 9 }, (_, i) => `<ellipse cy="-40" rx="6" ry="15" fill="#f1f7d2" transform="rotate(${i * 40})"/>`);
+  return `<g transform="translate(${800 - glass.rim[1] + 38} ${glass.rim[0] - 20}) rotate(10)"><circle r="82" fill="#2f6b34"/><circle r="74" fill="#d9ebb0"/><circle r="58" fill="#bfdc8c"/>${seeds.join("")}</g>`;
+};
+
+/** A strawberry perched on the right of the rim. */
+const strawberry = (glass) => {
+  const seeds = [[-28, -22], [0, -26], [28, -22], [-18, 6], [14, 4], [-2, 32]].map(([x, y]) => `<ellipse cx="${x}" cy="${y}" rx="4" ry="7" fill="#f9d77a"/>`);
+  return `<g transform="translate(${800 + glass.rim[1] - 20} ${glass.rim[0] - 15}) rotate(14)"><path d="M0 78 C-46 48 -72 -8 -56 -40 C-40 -66 40 -66 56 -40 C72 -8 46 48 0 78 Z" fill="#d92b3a"/>${seeds.join("")}<path d="M0 -48 L-52 -40 L-30 -62 L-34 -88 L0 -68 L34 -88 L30 -62 L52 -40 Z" fill="#4f9a44"/></g>`;
 };
 
 const GARNISHES = {
@@ -82,8 +110,13 @@ const GARNISHES = {
   "lemon-peel": peel("#f4cf2e", "#fdf5cf"),
   "lime-peel": peel("#6bb13c", "#e6f3c8"),
   cherry,
-  olives,
+  olives: olives("#8a9a3a", "#c8402c"),
+  "black-olives": olives("#2b2230", "#0f0b12"),
   mint,
+  celery,
+  cucumber,
+  strawberry,
+  "pineapple-wedge": pineappleWedge,
 };
 
 const FIELDS = ["glass", "liquid", "background", "ice", "garnishes", "rim", "foam", "bubbles"];
@@ -106,7 +139,7 @@ function problemsIn(spec) {
   colors("background");
   if (spec.ice !== undefined) oneOf("ice", spec.ice, ["none", "cubes", "large"]);
   if (spec.rim !== undefined) oneOf("rim", spec.rim, ["salt", "sugar"]);
-  if (GLASSES[spec.glass]?.stem && (spec.ice ?? "none") !== "none") problems.push(`a ${spec.glass} glass takes no ice`);
+  if (GLASSES[spec.glass] && !GLASSES[spec.glass].cubes && (spec.ice ?? "none") !== "none") problems.push(`a ${spec.glass} glass takes no ice`);
   if (spec.garnishes !== undefined && !Array.isArray(spec.garnishes)) problems.push("garnishes must be a list");
   else for (const garnish of spec.garnishes ?? []) oneOf("garnishes", garnish, Object.keys(GARNISHES));
   return problems;
@@ -162,7 +195,7 @@ function svg(name, spec) {
 <rect width="${W}" height="${H}" fill="url(#bg)"/><g filter="url(#soft)">${lights}</g>
 <rect y="820" width="${W}" height="380" fill="url(#table)"/><rect y="820" width="${W}" height="5" fill="#fff" fill-opacity=".12"/>
 <ellipse cx="800" cy="560" rx="560" ry="460" fill="url(#glow)"/>
-<ellipse cx="825" cy="918" rx="${glass.stem ? 200 : 235}" ry="30" fill="#000" fill-opacity=".55" filter="url(#softer)"/>
+<ellipse cx="825" cy="918" rx="${glass.shadow ?? (glass.stem ? 200 : 235)}" ry="30" fill="#000" fill-opacity=".55" filter="url(#softer)"/>
 <ellipse cx="800" cy="985" rx="260" ry="34" fill="${top}" fill-opacity=".2" filter="url(#softer)"/>
 ${stem}<path d="${glass.outline}" fill="#fff" fill-opacity=".12"/>
 <g clip-path="url(#inside)"><rect x="400" y="${liquidY}" width="800" height="${glass.bottom - liquidY + 10}" fill="url(#liquid)" fill-opacity=".94"/>${ice}${loose}${fizz}${foam}</g>
