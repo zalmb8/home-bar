@@ -20,6 +20,7 @@ Target: PostgreSQL 18 with `pg_trgm` and ICU (`en-x-icu`). Schema: `src/db/schem
 - Drizzle cannot express these hand-added statements. MUST keep them if you regenerate the migration that holds them:
   - the `pg_trgm` extension and `DEFERRABLE INITIALLY DEFERRED` on `cocktail_photos_cocktail_display_order_uniq`, and re-add `DEFERRABLE INITIALLY DEFERRED` in any new migration that recreates that constraint
   - the `promotion_mode_settings` singleton seed
+  - the `catalog_feature_settings` singleton seed
 - `scripts/migrate.ts` (the pre-deploy runner) MUST keep its advisory lock and bounded timeouts, and log error codes only.
 
 ## Invariants to preserve

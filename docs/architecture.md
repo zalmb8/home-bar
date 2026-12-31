@@ -26,6 +26,7 @@ It is one Next.js server with PostgreSQL and private media storage. See [securit
 8. **Promotion Deck.** Only Makeable Cocktails with a Hero Photo. Co-Hosts can exclude one, or pin it to show first in each cycle. A pin is kept while the Cocktail is ineligible and takes effect again when it becomes eligible.
 9. **Private, guest-gated.** Catalog pages, API data, Reviews and photos need a Guest Pass, a Co-Host session, an API Token in scope, or (Promotion Mode reads only) a paired display. Rotating the House Code ends every Guest Pass, Invite Link and Rolling QR Token.
 10. **Original specs and photos.** Recipes are structured specs with household-written steps and optional attribution. Photos are household-uploaded drink imagery without people.
+11. **Featured and favourites.** Co-Hosts can set one Cocktail of the Week, with an optional short note, and switch the automatic House Favourites shelf on or off. The shelf needs at least 3 Makeable Cocktails whose visible Reviews average `>= 4.0`. Guests see only Makeable drinks there; an unmakeable Cocktail of the Week stays saved and hidden.
 
 ## Glossary
 
@@ -55,7 +56,7 @@ It is one Next.js server with PostgreSQL and private media storage. See [securit
 | Path | Responsibility |
 | :--- | :--- |
 | [`src/modules/access/`](../src/modules/access/) | Cryptography, Google OIDC, authorization middleware, rate limits, idempotency, pairing, API Tokens, guest profile purge |
-| [`src/modules/catalog/`](../src/modules/catalog/) | Cocktails, ingredients, bottles, photo gallery, Makeable computation, search |
+| [`src/modules/catalog/`](../src/modules/catalog/) | Cocktails, ingredients, bottles, photo gallery, Makeable computation, search and flavor facets, Cocktail of the Week and House Favourites |
 | [`src/modules/media/`](../src/modules/media/) | Image pipeline, avatar ingestion, gated media streaming, deletion outbox and orphan sweeper, portable export |
 | [`src/modules/promotion/`](../src/modules/promotion/) | Deck and settings services, display polling client and offline store |
 | [`src/modules/reviews/`](../src/modules/reviews/) | Reviews, retained hides, moderation |
