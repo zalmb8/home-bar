@@ -89,7 +89,7 @@ export function CocktailManager({
     setEditing(null);
     list.reload();
     // Editing or deleting the featured cocktail changes what the bar says.
-    void feature.refresh();
+    feature.refresh();
   };
 
   return (
@@ -125,7 +125,10 @@ export function CocktailManager({
             call={call}
             onSaved={(detail, keepForm) => {
               // The editor that sent the save may have been left while it was in flight.
-              if (editing.session !== session.current) return list.reload();
+              if (editing.session !== session.current) {
+                feature.refresh();
+                return list.reload();
+              }
               const revision = keepForm ? editing.revision : editing.revision + 1;
               setEditing({ detail, revision, saved: true, session: editing.session });
             }}

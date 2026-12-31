@@ -113,6 +113,42 @@ test("picks a drink with a note and pins it first on TV", async ({ page }) => {
   expect(problems).toEqual([]);
 });
 
+test("after browser Back, a shelf-only save keeps the drink and note", async ({ page }) => {
+  const id = await seedCocktail("Alpha Sour");
+  await page.goto("/admin/cocktails");
+  await openSheet(page, "Pick drink");
+  await choice(page, "Alpha Sour").click();
+  await note(page).fill("Keep me");
+  await save(page);
+
+  // Client-side, so Back renders the page from the props it was first loaded with.
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/inventory$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/admin\/cocktails$/);
+
+  await openSheet(page, "Change");
+  await shelfSwitch(page).click();
+  await save(page);
+  expect(await settings()).toEqual({ id, note: "Keep me", shelf: false });
+  expect(problems).toEqual([]);
+});
+
+test("the Sheet cannot open until the latest settings are read", async ({ page }) => {
+  await feature(await seedCocktail("Alpha Sour"));
+  await page.route("**/api/v1/catalog/feature", (route) =>
+    route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } } }),
+  );
+  await page.goto("/admin/cocktails");
+  await expect(bar(page).getByRole("alert")).toContainText("Couldn’t load the latest featured drink.");
+  await expect(bar(page).getByRole("button", { name: "Change" })).toBeDisabled();
+
+  await page.unroute("**/api/v1/catalog/feature");
+  await bar(page).getByRole("button", { name: "Try again" }).click();
+  await openSheet(page, "Change");
+  expect(problems.filter((problem) => !problem.includes("status of 503"))).toEqual([]);
+});
+
 test("a drink without a Hero Photo cannot be pinned, but can be featured", async ({ page }) => {
   await seedCocktail("Alpha Sour");
   const id = await seedCocktail("Plain Punch", { photo: false });
@@ -141,11 +177,13 @@ test("a drink without a Hero Photo cannot be pinned, but can be featured", async
 test("turning the Favourites shelf off and clearing the drink both persist", async ({ page }) => {
   const id = await seedCocktail("Alpha Sour");
   await feature(id);
+  await query("UPDATE catalog_feature_settings SET featured_note = 'Stays put'");
   await page.goto("/admin/cocktails");
 
   await openSheet(page, "Change");
   await shelfSwitch(page).click();
   await save(page);
+  expect(await settings()).toEqual({ id, note: "Stays put", shelf: false });
   await page.reload();
   await expect(bar(page)).toContainText("Alpha Sour");
   await expect(bar(page)).toContainText("Auto favourites: Off");
@@ -199,6 +237,13 @@ test("a failed save keeps the Sheet open and can be retried", async ({ page }) =
   await expect(sheet(page).getByRole("button", { name: "Save" })).toBeEnabled();
   await page.unroute("**/api/v1/catalog/feature");
 
+  // Dismissing after a failure re-reads the settings, and focus still returns to the trigger.
+  const reread = page.waitForResponse("**/api/v1/catalog/feature");
+  await page.keyboard.press("Escape");
+  await reread;
+  await expect(bar(page).getByRole("button", { name: "Pick drink" })).toBeFocused();
+  await openSheet(page, "Pick drink");
+  await choice(page, "Alpha Sour").click();
   await save(page);
   expect((await settings())!.id).toBe(id);
   // Only the refused request may have reached the console.

@@ -11,6 +11,7 @@ import {
   type FocusRef,
   inputFieldClass,
   Sheet,
+  Skeleton,
   surfaceCardClass,
   Switch,
   textClass,
@@ -30,31 +31,36 @@ const PICKER_PAGE = 100;
 export function useCatalogFeature(initial: CatalogFeatureSettings | undefined, call: Call) {
   const [feature, setFeature] = useState(initial);
   const [failed, setFailed] = useState(false);
+  // Page props can be old: Back reuses them. Editing waits for a read made by this mount.
+  const [current, setCurrent] = useState(false);
   // A read that answers after a later read or save is out of date.
   const latest = useRef(0);
 
-  const refresh = useCallback(() => {
+  const read = useCallback(() => {
     const mine = ++latest.current;
     void call<CatalogFeatureSettings>(ENDPOINT).then((result) => {
       if (mine !== latest.current) return;
       setFailed(!result.ok);
+      setCurrent(result.ok);
       if (result.ok) setFeature(result.data);
     });
   }, [call]);
 
+  const refresh = useCallback(() => {
+    setCurrent(false);
+    read();
+  }, [read]);
+
   const saved = useCallback((next: CatalogFeatureSettings) => {
     latest.current++;
     setFailed(false);
+    setCurrent(true);
     setFeature(next);
   }, []);
 
-  // Only when the server could not read the settings for the page.
-  const [missing] = useState(() => !initial);
-  useEffect(() => {
-    if (missing) refresh();
-  }, [missing, refresh]);
+  useEffect(read, [read]);
 
-  return { feature, failed, refresh, saved };
+  return { feature, failed, current, refresh, saved };
 }
 
 export function CatalogFeatureControl({
@@ -64,7 +70,7 @@ export function CatalogFeatureControl({
   state: ReturnType<typeof useCatalogFeature>;
   call: Call;
 }) {
-  const { feature, failed, refresh, saved } = state;
+  const { feature, failed, current, refresh, saved } = state;
   const hydrated = useHydrated();
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -79,8 +85,15 @@ export function CatalogFeatureControl({
         <h2 className="rounded-full border border-accent/65 bg-accent/15 px-2.5 py-0.5 text-xs font-medium text-ink">
           Featured on menu
         </h2>
+        {/* Not `disabled` while reading: a closing Sheet must still be able to give this focus. */}
         {feature && (
-          <Button ref={trigger} className="shrink-0" disabled={!hydrated} onClick={() => setOpen(true)}>
+          <Button
+            ref={trigger}
+            className="shrink-0 aria-disabled:opacity-50"
+            disabled={!hydrated}
+            aria-disabled={!current || undefined}
+            onClick={() => current && setOpen(true)}
+          >
             {featured ? "Change" : "Pick drink"}
           </Button>
         )}
@@ -91,6 +104,14 @@ export function CatalogFeatureControl({
             Couldn’t load the latest featured drink.
           </p>
           <Button onClick={refresh}>Try again</Button>
+        </div>
+      )}
+      {!feature && !failed && (
+        <div aria-busy="true">
+          <p role="status" className="sr-only">
+            Loading the featured drink…
+          </p>
+          <Skeleton className="h-5 w-3/4" />
         </div>
       )}
       {featured ? (
@@ -115,7 +136,11 @@ export function CatalogFeatureControl({
           feature={feature}
           call={call}
           returnFocusRef={trigger}
-          onClose={() => setOpen(false)}
+          onClose={(saveFailed) => {
+            setOpen(false);
+            // A save that reported failure may still have been stored.
+            if (saveFailed) refresh();
+          }}
           onSaved={(next) => {
             saved(next);
             // The dialog is above the toast, so it has to close first.
@@ -140,7 +165,7 @@ function FeatureSheet({
   feature: CatalogFeatureSettings;
   call: Call;
   returnFocusRef: FocusRef;
-  onClose: () => void;
+  onClose: (saveFailed: boolean) => void;
   onSaved: (next: CatalogFeatureSettings) => void;
 }) {
   const savedNote = feature.featuredNote ?? "";
@@ -151,6 +176,7 @@ function FeatureSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
+  const saveFailed = useRef(false);
 
   const canPin = selected?.hasHeroPhoto === true;
   const pinHelp = !canPin
@@ -180,12 +206,18 @@ function FeatureSheet({
       pinFirstOnTv: canPin && pin,
     });
     if (result.ok) return onSaved(result.data);
+    saveFailed.current = true;
     setBusy(false);
     setError(isSignedOut(result) ? "Your session expired. Close this and sign in again." : describe(result));
   }
 
   return (
-    <Sheet title="Featured on menu" onDismiss={onClose} dismissable={!busy} returnFocusRef={returnFocusRef}>
+    <Sheet
+      title="Featured on menu"
+      onDismiss={() => onClose(saveFailed.current)}
+      dismissable={!busy}
+      returnFocusRef={returnFocusRef}
+    >
       <p className="break-words text-sm">
         <span className="text-ink-muted">Cocktail of the week: </span>
         <span className="font-semibold">{selected?.name ?? "None"}</span>
