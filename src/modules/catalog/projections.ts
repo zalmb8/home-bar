@@ -4,7 +4,9 @@ import { PgTransaction } from "drizzle-orm/pg-core";
 
 import { db, guardedTransaction, type DbExecutor } from "@/db";
 import {
+  CATALOG_FEATURE_SETTINGS_SINGLETON_ID,
   canonicalIngredients,
+  catalogFeatureSettings,
   cocktailPhotos,
   cocktails,
   recipeItems,
@@ -114,6 +116,12 @@ export interface CatalogExportProjection {
     variants: { thumb: ExportMediaVariant; detail: ExportMediaVariant; display: ExportMediaVariant };
     createdAt: string;
   }>;
+  catalogFeatureSettings: {
+    featuredCocktailId: string | null;
+    featuredNote: string | null;
+    showFavouritesShelf: boolean;
+    updatedAt: string;
+  };
 }
 
 type PhotoDimensions = Pick<
@@ -359,6 +367,23 @@ async function readExport(tx: DbExecutor): Promise<CatalogExportProjection> {
     .from(cocktailPhotos)
     .orderBy(asc(cocktailPhotos.cocktailId), asc(cocktailPhotos.displayOrder), asc(cocktailPhotos.id));
 
+  const [feature] = await tx
+    .select({
+      featuredCocktailId: catalogFeatureSettings.featuredCocktailId,
+      featuredNote: catalogFeatureSettings.featuredNote,
+      showFavouritesShelf: catalogFeatureSettings.showFavouritesShelf,
+      updatedAt: catalogFeatureSettings.updatedAt,
+    })
+    .from(catalogFeatureSettings)
+    .where(eq(catalogFeatureSettings.id, CATALOG_FEATURE_SETTINGS_SINGLETON_ID));
+  // Strictly read-only (the export transaction is READ ONLY), so a missing row is defaulted, not created.
+  const featureSettings = feature ?? {
+    featuredCocktailId: null,
+    featuredNote: null,
+    showFavouritesShelf: true,
+    updatedAt: new Date(0),
+  };
+
   const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(row: T) => ({
     ...row,
     createdAt: formatUtcIso(row.createdAt),
@@ -383,10 +408,11 @@ async function readExport(tx: DbExecutor): Promise<CatalogExportProjection> {
       variants: photoVariants(row),
       createdAt: formatUtcIso(row.createdAt),
     })),
+    catalogFeatureSettings: { ...featureSettings, updatedAt: formatUtcIso(featureSettings.updatedAt) },
   };
 }
 
-/** A caller's transaction is used as is; otherwise the five reads share one read-only snapshot. */
+/** A caller's transaction is used as is; otherwise the reads share one read-only snapshot. */
 export async function getCatalogExportProjection(txOrDb: DbExecutor = db): Promise<CatalogExportProjection> {
   if (is(txOrDb, PgTransaction)) return readExport(txOrDb);
   return guardedTransaction(readExport, { isolationLevel: "repeatable read", accessMode: "read only" }, txOrDb);

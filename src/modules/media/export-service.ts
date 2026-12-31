@@ -157,6 +157,12 @@ function buildData(snapshot: Snapshot) {
       hiddenByUserId: row.hiddenByUserId,
       reason: row.reason,
     })),
+    catalogFeatureSettings: {
+      featuredCocktailId: snapshot.catalogFeatureSettings.featuredCocktailId,
+      featuredNote: snapshot.catalogFeatureSettings.featuredNote,
+      showFavouritesShelf: snapshot.catalogFeatureSettings.showFavouritesShelf,
+      updatedAt: snapshot.catalogFeatureSettings.updatedAt,
+    },
     promotionModeSettings: {
       slideDurationSeconds: snapshot.promotionModeSettings.slideDurationSeconds,
       rotateCommentsWithinSlide: snapshot.promotionModeSettings.rotateCommentsWithinSlide,

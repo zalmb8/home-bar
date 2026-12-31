@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Layer-2 offline raw backup (STR-005). Archives the 10 restorable tables, taken from one database
+# Layer-2 offline raw backup (STR-005). Archives the 11 restorable tables, taken from one database
 # snapshot, plus cocktail photos and avatars. Secret and operational tables are never exported.
 # Must run on macOS Bash 3.2 and on the Debian runner image (no python3).
 set -euo pipefail
@@ -317,6 +317,7 @@ pg_dump "$DB_URL" \
   --table=public.reviews \
   --table=public.promotion_mode_settings \
   --table=public.promotion_cocktail_overrides \
+  --table=public.catalog_feature_settings \
   >"$STAGING/sql/02-domain-tables.sql" 2>"$ERRLOG" 3>&- || fail_db "pg_dump failed"
 
 # hidden_by_api_token_id points at the excluded api_tokens table, so it is exported as NULL.
@@ -346,6 +347,7 @@ cat >"$STAGING/sql/restore.sql" <<'SQL'
 BEGIN;
 SET client_encoding = 'UTF8';
 DELETE FROM public.promotion_mode_settings;
+DELETE FROM public.catalog_feature_settings;
 \ir 01-user-profiles.sql
 \ir 02-domain-tables.sql
 \ir 03-review-hides.sql
@@ -403,7 +405,7 @@ fi
 awk '
   BEGIN {
     FS = "\t"
-    n = split("user_profiles canonical_ingredients stocked_bottles cocktails recipe_items cocktail_photos reviews review_hides promotion_mode_settings promotion_cocktail_overrides", names, " ")
+    n = split("user_profiles canonical_ingredients stocked_bottles cocktails recipe_items cocktail_photos reviews review_hides promotion_mode_settings promotion_cocktail_overrides catalog_feature_settings", names, " ")
     for (i = 1; i <= n; i++) allowed[names[i]] = 1
   }
   function fail(reason) {

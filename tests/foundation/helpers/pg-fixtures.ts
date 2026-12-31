@@ -122,6 +122,7 @@ export const RESTORABLE_TABLES = [
   "review_hides",
   "promotion_mode_settings",
   "promotion_cocktail_overrides",
+  "catalog_feature_settings",
 ] as const;
 
 export const EXCLUDED_TABLES = [

@@ -6,7 +6,9 @@ import type { z } from "zod";
 
 import { db, guardedTransaction, type DbExecutor } from "@/db";
 import {
+  CATALOG_FEATURE_SETTINGS_SINGLETON_ID,
   canonicalIngredients,
+  catalogFeatureSettings,
   cocktailPhotos,
   cocktails,
   INGREDIENT_CATEGORIES,
@@ -127,7 +129,7 @@ export function setReviewProjectionsForTest(overrides: Partial<ReviewProjections
 const SQLSTATE = /^(?=.*[0-9])[0-9A-Z]{5}$/;
 
 /** A transient failure or any PostgreSQL error. Drizzle wraps the driver error, so the causes are searched. */
-function isDatabaseFailure(error: unknown): boolean {
+export function isDatabaseFailure(error: unknown): boolean {
   if (isTransientDbError(error)) return true;
   let current = error;
   for (let depth = 0; current instanceof Error && depth < 4; depth++) {
@@ -527,6 +529,67 @@ export async function listCocktails(query: CocktailListQuery, txOrDb: DbExecutor
   return onSnapshot(txOrDb, async (tx) => {
     const { rows, ratingOf, total } = await pageOfCocktails(query, tx, requestId);
     return buildPaginatedResponse(await hydrateCards(rows, ratingOf, query, tx), total, query);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Guest catalog discovery: Cocktail of the Week spotlight and House Favourites shelf
+// ---------------------------------------------------------------------------
+
+export const FAVOURITES_MIN_COUNT = 3;
+export const FAVOURITES_MIN_RATING = 4.0;
+export const FAVOURITES_MAX_CARDS = 8;
+
+export interface CatalogDiscovery {
+  mode: "none" | "spotlight" | "shelf";
+  featuredCocktailId: string | null;
+  featuredNote: string | null;
+  cards: CocktailCard[];
+}
+
+/** Only Makeable drinks appear; a featured drink that is not one stays saved but hidden. */
+export async function getCatalogDiscovery(txOrDb: DbExecutor = db, requestId?: string): Promise<CatalogDiscovery> {
+  return onSnapshot(txOrDb, async (tx) => {
+    const [stored] = await tx
+      .select()
+      .from(catalogFeatureSettings)
+      .where(eq(catalogFeatureSettings.id, CATALOG_FEATURE_SETTINGS_SINGLETON_ID));
+    const settings = stored ?? { featuredCocktailId: null, featuredNote: null, showFavouritesShelf: true };
+    // Name order, which the stable sort below keeps among equal ratings.
+    const rows = await tx
+      .select()
+      .from(cocktails)
+      .where(cocktailIsMakeableSql(cocktails.id))
+      .orderBy(COCKTAIL_ORDER.name, asc(cocktails.id));
+    const ratingOf = await ratingsFor(rows.map((row) => row.id), tx, requestId);
+    const featured = rows.find((row) => row.id === settings.featuredCocktailId) ?? null;
+
+    const average = (id: string) => ratingOf(id).averageRating ?? 0;
+    const favourites = settings.showFavouritesShelf
+      ? rows
+          .filter((row) => ratingOf(row.id).reviewCount > 0 && average(row.id) >= FAVOURITES_MIN_RATING)
+          .sort((a, b) => average(b.id) - average(a.id) || ratingOf(b.id).reviewCount - ratingOf(a.id).reviewCount)
+      : [];
+
+    let mode: CatalogDiscovery["mode"];
+    let chosen: typeof rows;
+    if (favourites.length >= FAVOURITES_MIN_COUNT) {
+      mode = "shelf";
+      const others = favourites.filter((row) => row.id !== featured?.id);
+      chosen = (featured ? [featured, ...others] : others).slice(0, FAVOURITES_MAX_CARDS);
+    } else if (featured) {
+      mode = "spotlight";
+      chosen = [featured];
+    } else {
+      return { mode: "none", featuredCocktailId: null, featuredNote: null, cards: [] };
+    }
+
+    return {
+      mode,
+      featuredCocktailId: featured?.id ?? null,
+      featuredNote: featured ? settings.featuredNote : null,
+      cards: await hydrateCards(chosen, ratingOf, null, tx),
+    };
   });
 }
 

@@ -342,8 +342,15 @@ describe("T11: export projection", () => {
     });
     expect(await projections.getCatalogExportProjection(db)).toEqual(data);
 
+    const { catalogFeatureSettings, ...tables } = data;
+    expect(Object.keys(catalogFeatureSettings).sort()).toEqual([
+      "featuredCocktailId",
+      "featuredNote",
+      "showFavouritesShelf",
+      "updatedAt",
+    ]);
     const keys = Object.fromEntries(
-      Object.entries(data).map(([name, rows]) => [name, Object.keys(rows[0]!).sort()]),
+      Object.entries(tables).map(([name, rows]) => [name, Object.keys(rows[0]!).sort()]),
     );
     expect(keys).toEqual({
       canonicalIngredients: ["category", "createdAt", "directInStock", "id", "name", "updatedAt"],

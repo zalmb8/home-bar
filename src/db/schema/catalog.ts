@@ -34,6 +34,9 @@ export type IngredientCategory = (typeof INGREDIENT_CATEGORIES)[number];
 export const UNMEASURED_UNITS = ["top", "rinse", "to taste", "garnish"] as const;
 export type UnmeasuredUnit = (typeof UNMEASURED_UNITS)[number];
 
+export const CATALOG_FEATURE_SETTINGS_SINGLETON_ID = 1;
+export const MAX_FEATURED_NOTE_LENGTH = 120;
+
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true });
 
 // DDL cannot take bind parameters, so constants are inlined with sql.raw. None contains a quote.
@@ -224,6 +227,26 @@ export const cocktailPhotos = pgTable(
       table.createdAt.asc(),
       table.id.asc(),
     ),
+  ],
+);
+
+/** Singleton guest catalog settings. The migration hand-appends the seed row; keep it when regenerating. */
+export const catalogFeatureSettings = pgTable(
+  "catalog_feature_settings",
+  {
+    id: integer("id").primaryKey().default(CATALOG_FEATURE_SETTINGS_SINGLETON_ID),
+    featuredCocktailId: uuid("featured_cocktail_id").references(() => cocktails.id, { onDelete: "set null" }),
+    featuredNote: text("featured_note"),
+    showFavouritesShelf: boolean("show_favourites_shelf").notNull().default(true),
+    updatedAt: timestamptz("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    check("chk_catalog_feature_settings_singleton", sql`${table.id} = ${sql.raw(String(CATALOG_FEATURE_SETTINGS_SINGLETON_ID))}`),
+    check(
+      "chk_catalog_feature_settings_note_length",
+      optionalTrimmedLength(table.featuredNote, MAX_FEATURED_NOTE_LENGTH),
+    ),
+    index("idx_catalog_feature_settings_featured_cocktail").on(table.featuredCocktailId),
   ],
 );
 
