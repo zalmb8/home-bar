@@ -772,6 +772,10 @@ describe("T15 ingredients, bottles and authentication", () => {
     expect(await found("inStock=false")).toEqual(["Tonic"]);
     expect(await found("inStock=true&category=spirit&sort=-name")).toEqual(["Vodka", "Rum", "Gin"]);
     expect((await found("sort=category"))[0]).toBe("Lime Juice");
+    const shelf = ["Gin", "Rum", "Vodka", "Campari", "Tonic", "Lime Juice"];
+    expect(await found("sort=shelf")).toEqual(shelf);
+    const pages = [0, 2, 4].map((offset) => found(`sort=shelf&limit=2&offset=${offset}`));
+    expect((await Promise.all(pages)).flat()).toEqual(shelf);
     expect(await found("sort=-updatedAt")).toEqual([...INGREDIENTS_BY_UPDATED].reverse());
     expect((await ingredientList("sort=-updatedAt&limit=2")).body.pagination).toMatchObject({
       total: 6,

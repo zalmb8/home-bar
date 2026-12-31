@@ -2,7 +2,7 @@
 import { countPhrase } from "@/components/access/format";
 import type { IngredientResource, StockedBottleSummary } from "@/modules/catalog/read-service";
 
-/** Bar-shelf order, which is not the API's alphabetical `sort=category`. */
+/** Bar-shelf order, as the API's `sort=shelf` pages it; `sort=category` is alphabetical. */
 export const SHELVES = [
   ["spirit", "Spirits"],
   ["liqueur", "Liqueurs"],

@@ -924,10 +924,17 @@ async function hydrateIngredients(
   });
 }
 
+// `INGREDIENT_CATEGORIES` is listed in bar-shelf order; an unknown value sorts last.
+const shelfRank = sql`CASE ${canonicalIngredients.category} ${sql.join(
+  INGREDIENT_CATEGORIES.map((category, rank) => sql`WHEN ${category} THEN ${sql.raw(String(rank))}`),
+  sql` `,
+)} ELSE ${sql.raw(String(INGREDIENT_CATEGORIES.length))} END`;
+
 const INGREDIENT_ORDER: Record<IngredientSort, SQL> = {
   name: asc(byName(canonicalIngredients.name)),
   "-name": desc(byName(canonicalIngredients.name)),
   category: asc(canonicalIngredients.category),
+  shelf: asc(shelfRank),
   "-updatedAt": desc(canonicalIngredients.updatedAt),
 };
 
@@ -954,7 +961,7 @@ export async function listIngredients(query: IngredientListQuery, txOrDb: DbExec
       .orderBy(
         INGREDIENT_ORDER[sort],
         // Within a category, by name, so a bar shelf reads alphabetically across pages.
-        ...(sort === "category" ? [asc(byName(canonicalIngredients.name))] : []),
+        ...(sort === "category" || sort === "shelf" ? [asc(byName(canonicalIngredients.name))] : []),
         asc(canonicalIngredients.id),
       )
       .limit(limit)

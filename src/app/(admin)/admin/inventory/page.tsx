@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 async function readFirstPage() {
   const requestId = getRequestId(new Request("http://page.invalid", { headers: await headers() }));
   try {
-    const query = new URLSearchParams("includeBottles=true&limit=50&sort=category");
+    const query = new URLSearchParams("includeBottles=true&limit=50&sort=shelf");
     const page = await listIngredients(parseIngredientListQuery(query));
     return { page, counts: await getInventoryHeaderCounts() };
   } catch (error) {

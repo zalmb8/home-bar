@@ -53,7 +53,7 @@ export function InventoryManager({
   const { call, expired, forbidden } = useCatalogApi();
   const list = useCatalogList<IngredientResource>(
     "/api/v1/ingredients",
-    { includeBottles: "true", sort: "category" },
+    { includeBottles: "true", sort: "shelf" },
     initial,
     call,
   );
