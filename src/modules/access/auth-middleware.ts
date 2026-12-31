@@ -111,6 +111,10 @@ function browserQuota(attempt: Attempt, auth: AuthContext): AuthContext {
     const pollSecret = attempt.cookies.get(COOKIE_PAIR_POLL);
     if (pollSecret) keys.push(`poll:${sha256Bytes(pollSecret).toString("hex").slice(0, 16)}`);
     auth.rateLimitHeaders = enforceQuota(bucket, keys);
+  } else if (bucket === "gate_preview_media") {
+    // Every admitted browser principal: the route is open to anonymous callers.
+    const ip = extractClientIp(attempt.request.headers, attempt.requestId);
+    auth.rateLimitHeaders = enforceQuota(bucket, [`ip:${ip}`]);
   }
   return auth;
 }

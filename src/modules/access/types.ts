@@ -26,7 +26,7 @@ interface RoutePolicyBase {
   hardBanReason?: string;
   isPromotionRoute: boolean;
   isCoHostOnly?: boolean;
-  rateLimitBucket?: "api_read" | "api_mutation" | "photo_upload" | "promotion_checkin" | "pairing_claim";
+  rateLimitBucket?: "api_read" | "api_mutation" | "photo_upload" | "promotion_checkin" | "pairing_claim" | "gate_preview_media";
   isCheckIn?: boolean;
   failureMode: "api_json" | "html_gate_redirect" | "promotion_pairing_screen";
 }

@@ -25,6 +25,7 @@ paths:
 - Gated media MUST send `Cache-Control: private`, `X-Robots-Tag: noindex, nofollow` and `X-Content-Type-Options: nosniff` (`buildGatedMediaHeaders`).
 - Display sessions MUST get only eligible Hero Photos (`display` variant; Makeable, not excluded) and avatars of High-Rater comment authors in the deck.
 - Revoked or expired display: `401`. Healthy display asking for anything else: `403 FORBIDDEN_SCOPE`, the same whether or not it exists.
+- `gate-preview/[photoId]` is the only route serving media without a credential. It MUST serve only the `thumb` of a Hero Photo in the current gate teaser (`getGatePreviewMediaEligibility`), answer every other id (malformed too) with the same `404` before any `304` or blob read, send `max-age=60`, and return `503` on a database or storage failure or a missing object. MUST NOT widen it or the other media routes' policies.
 
 ## Google avatars (`avatar-ingest.ts`)
 - MUST stay SSRF-safe: HTTPS to `lh[3-6].googleusercontent.com` only, every resolved IP public and pinned, redirects revalidated, size and time bounded.

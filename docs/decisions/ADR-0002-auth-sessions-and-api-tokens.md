@@ -29,6 +29,9 @@ Four kinds of caller (Google user, unlocked guest, paired display, script) need 
 - Rotation MUST update the code and increment the access epoch in one transaction.
 - Guest Pass: 24 hours. Invite Link: 1 hour to 7 days, default 24 hours. Rolling QR Token: 45 minutes, bound to the epoch and the minting display; redemption MUST also confirm that display is still active.
 
+**Gate teaser (the one unauthenticated catalog exception)**
+- `/gate` and `GET /api/v1/media/gate-preview/[photoId]` MAY show a visitor without a credential at most the top 3 Makeable Cocktails of the featured and favourites selection: name, base spirit, rating, review count, featured flag and the Hero Photo `thumb`. The projection MUST be a strict allowlist; descriptions, notes, recipes, stock and review text stay gated.
+
 **Displays**
 - Pairing uses a single-use 8-character code (31-character alphabet, 10 minutes) plus a secret `hb_pair_poll` cookie, so only the requesting browser can claim the session.
 - A display session MUST be read-only, expire after 30 days without a Check-In, and be the only credential that renders Promotion Mode or mints Rolling QR Tokens.

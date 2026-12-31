@@ -38,6 +38,12 @@ Phone photos, often HEIC with location metadata, must become small web images se
 - Responses use `Cache-Control: private, max-age=900, must-revalidate` and a strong `ETag`, and stream without buffering.
 - Clients MUST NOT depend on `Content-Length`: Next.js 15 drops it from route-handler responses and sends them chunked, so `HEAD` reports no length.
 
+**Gate preview** (`GET /api/v1/media/gate-preview/[photoId]`, the one route that serves media without a credential)
+- MUST serve only the `thumb` of a Hero Photo now in the [gate teaser](ADR-0002-auth-sessions-and-api-tokens.md#decision), judged on one database snapshot.
+- Every other id, malformed ones included, MUST get the same `404`, before any `304` or storage read.
+- Responses use `Cache-Control: private, max-age=60, must-revalidate` and are rate limited per IP. An unreadable database or store, including a missing object, is `503`.
+- API Tokens and Promotion Display Sessions are refused. The other media routes stay authenticated.
+
 **Deletion**
 - Deleting rows MUST enqueue their object keys in `media_deletion_outbox` in the same transaction; deletes run after commit and are retried with backoff.
 - An avatar MUST NOT be deleted while its profile references it.

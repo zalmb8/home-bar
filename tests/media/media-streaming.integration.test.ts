@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, t
 
 import { GET as avatarRoute } from "@/app/api/v1/media/avatars/[userId]/[avatarHash16]/route";
 import { GET as photoRoute } from "@/app/api/v1/media/cocktails/[photoId]/[variant]/route";
+import { GET as gatePreviewRoute } from "@/app/api/v1/media/gate-preview/[photoId]/route";
 import { closeDb, getDb } from "@/db";
 import * as schema from "@/db/schema";
 import { resetEnvForTest } from "@/env";
@@ -20,6 +21,7 @@ import * as limits from "@/modules/access/rate-limit";
 import {
   handleAvatarMediaRequest,
   handleCocktailPhotoMediaRequest,
+  handleGatePreviewMediaRequest,
   matchesIfNoneMatch,
   type MediaStreamingDeps,
 } from "@/modules/media/media-streaming";
@@ -700,8 +702,166 @@ describe("client abort", () => {
   });
 });
 
+// Last of the route suites: it adds reviews and features a drink.
+describe("gate preview (#385)", () => {
+  let third: Photo;
+  let fourth: Photo;
+
+  async function preview(photoId: string, options: Options = {}) {
+    const request = requestFor(`/api/v1/media/gate-preview/${photoId}`, options);
+    const params = { photoId };
+    const response = options.deps
+      ? await handleGatePreviewMediaRequest(request, params, options.deps)
+      : await gatePreviewRoute(request, { params: Promise.resolve(params) });
+    return read(request, response);
+  }
+
+  const feature = (featuredCocktailId: string, showFavouritesShelf: boolean) =>
+    getDb()
+      .insert(schema.catalogFeatureSettings)
+      .values({ id: 1, featuredCocktailId, showFavouritesShelf })
+      .onConflictDoUpdate({
+        target: schema.catalogFeatureSettings.id,
+        set: { featuredCocktailId, showFavouritesShelf },
+      });
+
+  async function rated(name: string, ratingHalfStars: number): Promise<Photo> {
+    const cocktailId = await addCocktail(name, gin);
+    await getDb()
+      .insert(schema.reviews)
+      .values({ id: uuidv7(), cocktailId, authorUserId: ids.rater, ratingHalfStars });
+    return addPhoto(cocktailId, true, 0);
+  }
+
+  beforeAll(async () => {
+    // Shelf order: Negroni (featured), Martini and Third (4.5), then Fourth (4.0), outside the teaser.
+    third = await rated("Third", 9);
+    fourth = await rated("Fourth", 8);
+    await feature(eligible.cocktailId, true);
+  });
+
+  it("serves a teaser hero thumb to every browser principal, then 304 and HEAD without storage", async () => {
+    const etag = `"gp-${eligible.photoId}-thumb"`;
+    const body = bytesOf(photoKey(eligible, "thumb"));
+    const callers: string[][] = [[], [await session(ids.rater)], [await guestPass()], [await session(ids.host)]];
+    callers.push([await session(ids.rater), await guestPass()], [await guestPass(1)]);
+    for (const cookie of callers) {
+      const res = await preview(eligible.photoId, { cookie });
+      expect([res.status, res.text]).toEqual([200, body]);
+      expect(Object.fromEntries(res.headers)).toMatchObject({
+        "cache-control": "private, max-age=60, must-revalidate",
+        "content-type": "image/webp",
+        "content-length": String(body.length),
+        etag,
+        vary: "Cookie, Authorization",
+        "x-content-type-options": "nosniff",
+        "x-robots-tag": "noindex, nofollow",
+        "x-ratelimit-limit": "60",
+      });
+    }
+    expect((await preview(third.photoId)).status).toBe(200);
+    expect((await preview(eligible.photoId.toUpperCase())).headers.get("etag")).toBe(etag);
+    getStream.mockClear();
+    const cached = await preview(eligible.photoId, { ifNoneMatch: etag });
+    expect([cached.status, cached.text, cached.headers.get("cache-control")]).toEqual([
+      304,
+      "",
+      "private, max-age=60, must-revalidate",
+    ]);
+    expect((await preview(eligible.photoId, { method: "HEAD" })).status).toBe(200);
+    expectNoStorageReads();
+  });
+
+  it("answers the same 404, before 304 and storage, to everything outside the teaser", async () => {
+    for (const photoId of [
+      nonHero.photoId,
+      fourth.photoId,
+      unmakeable.photoId,
+      uuidv7(),
+      "not-a-uuid",
+      "01930000-0000-4000-8000-000000000001",
+    ]) {
+      const res = await preview(photoId, { ifNoneMatch: "*" });
+      expect([res.status, res.code]).toEqual([404, "NOT_FOUND"]);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.has("x-ratelimit-limit")).toBe(true);
+    }
+    expectNoStorageReads();
+  });
+
+  it("serves only the featured drink in spotlight mode, and nothing for an unmakeable one", async () => {
+    await feature(third.cocktailId, false);
+    expect((await preview(third.photoId)).status).toBe(200);
+    for (const photoId of [eligible.photoId, fourth.photoId]) {
+      expect((await preview(photoId)).status).toBe(404);
+    }
+    await feature(unmakeable.cocktailId, false);
+    getStream.mockClear();
+    expect((await preview(unmakeable.photoId, { ifNoneMatch: "*" })).status).toBe(404);
+    expectNoStorageReads();
+    await feature(eligible.cocktailId, true);
+  });
+
+  it("leaves the cocktail photo route closed to callers without access", async () => {
+    for (const cookie of [[], [await session(ids.rater)]]) {
+      const res = await photo(eligible.photoId, "thumb", { cookie, ifNoneMatch: "*" });
+      expect([res.status, res.code]).toEqual([401, "AUTH_REQUIRED"]);
+    }
+    expectNoStorageReads();
+  });
+
+  it("refuses displays and API Tokens without cookie fallback", async () => {
+    const callers: [Options, number, string][] = [
+      [{ cookie: [await displayCookie()] }, 403, "FORBIDDEN_SCOPE"],
+      [{ cookie: [await displayCookie({ revokedAt: ago(1000) })] }, 401, "DISPLAY_SESSION_REVOKED"],
+      [{ authorization: await bearer("admin") }, 403, "API_TOKEN_ACTION_FORBIDDEN"],
+      [{ authorization: "Bearer invalid", cookie: [await guestPass()] }, 401, "API_TOKEN_INVALID"],
+    ];
+    for (const [options, status, code] of callers) {
+      const res = await preview(eligible.photoId, { ...options, ifNoneMatch: "*" });
+      expect([res.status, res.code]).toEqual([status, code]);
+    }
+    expectNoStorageReads();
+  });
+
+  it("fails closed with 503 on unreadable data, a storage error or a missing object", async () => {
+    const failures: Partial<MediaStreamingDeps>[] = [
+      {
+        getGatePreviewMediaEligibility: async () => {
+          throw new Error("connection lost");
+        },
+      },
+      {
+        blobStore: {
+          ...getMediaBlobStore(),
+          getStream: async () => Promise.reject(new Error("https://acct.r2.cloudflarestorage.com")),
+        },
+      },
+      { blobStore: { ...getMediaBlobStore(), getStream: async () => null } },
+    ];
+    for (const deps of failures) {
+      const res = await preview(eligible.photoId, { deps });
+      expect([res.status, res.code, res.retryable]).toEqual([503, "SERVICE_UNAVAILABLE", true]);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(audit.logs.join("\n")).not.toContain("r2.cloudflarestorage.com");
+  });
+
+  it("limits each address to a burst of 30", async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i += 1) statuses.push((await preview(eligible.photoId, { ifNoneMatch: "*" })).status);
+    expect(statuses.slice(0, 30)).toEqual(Array(30).fill(304));
+    expect(statuses[30]).toBe(429);
+    expect((await preview(uuidv7())).code).toBe("RATE_LIMITED");
+  });
+});
+
 describe("OpenAPI single-owner boundary", () => {
-  it("registers both media routes and one set of cocktail photo management routes", () => {
+  it("registers the media routes and one set of cocktail photo management routes", () => {
+    const gate = buildOpenApiDocument().paths!["/api/v1/media/gate-preview/{photoId}"]!.get!;
+    expect(Object.keys(gate.responses!).sort()).toEqual(["200", "304", "401", "403", "404", "429", "503"]);
+    expect(gate.responses!["200"]).toHaveProperty(["content", "image/webp"]);
+    expect(gate.security).toEqual([{}, { GuestPassCookie: [] }, { CoHostCookie: [] }]);
     const paths = buildOpenApiDocument().paths!;
     for (const route of [
       "/api/v1/media/cocktails/{photoId}/{variant}",

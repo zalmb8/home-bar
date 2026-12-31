@@ -16,6 +16,7 @@ import { authenticateRequest } from "@/modules/access/auth-middleware";
 import { getUserProfilePublic } from "@/modules/access/projections";
 import type { AuthContext, RoutePolicy } from "@/modules/access/types";
 import { getMediaEligibility, listMakeableCocktailsWithHeroAndKeyIngredients } from "@/modules/catalog/projections";
+import { getGatePreviewMediaEligibility } from "@/modules/catalog/read-service";
 import { getExcludedCocktailIds, isCocktailExcludedFromPromotion } from "@/modules/promotion/projections";
 import { getAvatarReviewVisibility } from "@/modules/reviews/projections";
 
@@ -30,6 +31,15 @@ export const MEDIA_ROUTE_POLICY = {
   failureMode: "api_json",
 } satisfies RoutePolicy;
 
+/** The House Code gate's teaser images (ADR-0003). Displays and API Tokens are not admitted. */
+export const GATE_PREVIEW_MEDIA_ROUTE_POLICY = {
+  allowedPrincipals: ["ANONYMOUS", "BAR_GUEST_AUTH_LOCKED", "GUEST_PASS", "BAR_GUEST_AUTH_UNLOCKED", "COHOST_BROWSER"],
+  isPromotionRoute: false,
+  isCheckIn: false,
+  rateLimitBucket: "gate_preview_media",
+  failureMode: "api_json",
+} satisfies RoutePolicy;
+
 export interface MediaStreamingDeps {
   getMediaEligibility: typeof getMediaEligibility;
   isCocktailExcludedFromPromotion: typeof isCocktailExcludedFromPromotion;
@@ -37,6 +47,7 @@ export interface MediaStreamingDeps {
   listMakeableCocktailsWithHeroAndKeyIngredients: typeof listMakeableCocktailsWithHeroAndKeyIngredients;
   getUserProfilePublic: typeof getUserProfilePublic;
   getAvatarReviewVisibility: typeof getAvatarReviewVisibility;
+  getGatePreviewMediaEligibility: typeof getGatePreviewMediaEligibility;
   /** Defaults to the configured store, resolved only when bytes are needed. */
   blobStore?: MediaBlobStore;
 }
@@ -48,6 +59,7 @@ const LIVE_DEPS: MediaStreamingDeps = {
   listMakeableCocktailsWithHeroAndKeyIngredients,
   getUserProfilePublic,
   getAvatarReviewVisibility,
+  getGatePreviewMediaEligibility,
 };
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -69,6 +81,9 @@ interface MediaObject {
   key: string;
   etag: string;
   byteSize?: number;
+  maxAgeSeconds?: number;
+  /** A missing object is a 503, not a 404. */
+  missingIsUnavailable?: boolean;
 }
 
 function logStorage(event: string, requestId: string, key: string, error?: unknown): void {
@@ -113,6 +128,7 @@ async function deliver(
   const headersFor = (opts: { byteSize?: number; is304?: boolean }) => {
     const headers = buildGatedMediaHeaders(auth.requestId, object.etag, {
       ...opts,
+      maxAgeSeconds: object.maxAgeSeconds,
       rateLimitHeaders: auth.rateLimitHeaders,
     });
     for (const value of auth.setCookieHeaders) headers.append("set-cookie", value);
@@ -138,15 +154,19 @@ async function deliver(
   if (stored === null) {
     logStorage("object_missing", auth.requestId, object.key);
     // A display must back off, not treat the gap as a reason to drop its cached deck.
-    throw auth.principalType === "DISPLAY_SESSION" ? serviceUnavailable() : notFound();
+    throw object.missingIsUnavailable || auth.principalType === "DISPLAY_SESSION" ? serviceUnavailable() : notFound();
   }
   const headers = headersFor({ byteSize: stored.contentLength ?? object.byteSize });
   return new Response(streamBody(stored.stream, request.signal), { status: 200, headers });
 }
 
 /** Authenticates first, then turns every later failure into an envelope that keeps the auth headers. */
-async function gated(request: Request, run: (auth: AuthContext) => Promise<Response>): Promise<Response> {
-  const result = await authenticateRequest(request, MEDIA_ROUTE_POLICY);
+async function gated(
+  request: Request,
+  run: (auth: AuthContext) => Promise<Response>,
+  policy: RoutePolicy = MEDIA_ROUTE_POLICY,
+): Promise<Response> {
+  const result = await authenticateRequest(request, policy);
   if (!result.ok) return result.response;
   const { auth } = result;
   try {
@@ -231,4 +251,26 @@ export function handleAvatarMediaRequest(
     const key = `avatars/${userId}/${avatarHash16}.webp`;
     return deliver(request, auth, { key, etag: `"a-${avatarHash16}"` }, deps);
   });
+}
+
+/** Every refusal is the same 404, decided before any `304` or storage read, so nothing can be probed. */
+export function handleGatePreviewMediaRequest(
+  request: Request,
+  params: { photoId: string },
+  overrides: Partial<MediaStreamingDeps> = {},
+): Promise<Response> {
+  const deps = { ...LIVE_DEPS, ...overrides };
+  return gated(
+    request,
+    async (auth) => {
+      if (!UUID_V7.test(params.photoId)) throw notFound();
+      const photoId = params.photoId.toLowerCase();
+      const photo = await deps.getGatePreviewMediaEligibility(photoId, undefined, auth.requestId);
+      if (!photo) throw notFound();
+      const { key, byteSize } = photo;
+      const etag = `"gp-${photoId}-thumb"`;
+      return deliver(request, auth, { key, byteSize, etag, maxAgeSeconds: 60, missingIsUnavailable: true }, deps);
+    },
+    GATE_PREVIEW_MEDIA_ROUTE_POLICY,
+  );
 }

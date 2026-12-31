@@ -15,6 +15,10 @@ Home Bar is private by default. Design rationale is in [ADR-0002](decisions/ADR-
 
 A non-allowlisted Google user without a Guest Pass stays locked out, signed in or not.
 
+## Gate Teaser
+
+The one catalog data open to a visitor with no credential is the teaser for the House Code gate: at most the top 3 Makeable Cocktails of the featured and favourites selection (1 in spotlight mode), with name, base spirit, rating, review count, featured flag and Hero Photo `thumb`. No descriptions, Co-Host notes, recipes, bottles, review text or reviewer identities. `GET /api/v1/media/gate-preview/[photoId]` serves those thumbnails only; every other id is the same `404`. Paired displays get `403` and API Tokens `403`. A browser may reuse a thumbnail for up to 60 seconds after its drink leaves the teaser.
+
 ## Co-Host Allowlist
 
 `COHOST_ALLOWLIST` is a comma-separated list of emails in deployment configuration, read-only at runtime; no page or API edits it. Only an email Google reports as verified can match, and the match is made on **every request**, so removing an account takes effect once the new configuration is live. That account's API Tokens stay active, marked as created by a former Co-Host, until revoked or expired. Displays they paired and Invite Links they created also stay active, and they still know the House Code. To cut them off fully, revoke those tokens and displays, then rotate the House Code.
@@ -60,8 +64,9 @@ Failed-guess limits are stored in PostgreSQL, so restarts do not reset them, and
 | Portable export, per Co-Host | 2 per 15 min |
 | Deck polls, per display | 10 per minute |
 | Pairing claim polls, per IP and per pairing browser | 30 per minute |
+| Gate preview images, per IP | 60 per minute, burst 30 |
 
-The last seven rows are in memory and reset on restart. At most three House Code checks run at once; further attempts get `503`.
+The last eight rows are in memory and reset on restart. At most three House Code checks run at once; further attempts get `503`.
 
 ### Google sign-in routes
 
