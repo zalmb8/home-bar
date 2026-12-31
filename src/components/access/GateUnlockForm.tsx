@@ -4,14 +4,16 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { clearDrafts } from "@/components/shell/AppHeader";
-import { Button, errorTextClass, inputFieldClass } from "@/components/ui";
+import { Button, CheckIcon, errorTextClass, inputFieldClass } from "@/components/ui";
 
 import { apiFetch, describeFailure, isAlreadySignedOut } from "./api";
+import { useGateTransition } from "./GateTransitionProvider";
 import { useHydrated } from "./ui";
 
 export function GateUnlockForm() {
   const router = useRouter();
   const hydrated = useHydrated();
+  const { unlockWithTransition, isValidated, isGathering } = useGateTransition();
   const [houseCode, setHouseCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [wait, setWait] = useState(0);
@@ -35,7 +37,7 @@ export function GateUnlockForm() {
     setBusy(true);
     setError(null);
     const result = await apiFetch("/api/v1/auth/house-code", "POST", { houseCode });
-    if (result.ok) return router.replace("/");
+    if (result.ok) return unlockWithTransition(() => router.replace("/"));
     setBusy(false);
     if (result.code === "HOUSE_CODE_INVALID") return setError("Incorrect House Code. Please try again.");
     if (result.code === "RATE_LIMITED") {
@@ -48,21 +50,28 @@ export function GateUnlockForm() {
 
   return (
     // method="post" keeps the code out of the URL should a submit ever bypass the handler.
-    <form method="post" onSubmit={unlock} className="space-y-3">
+    <form
+      method="post"
+      onSubmit={unlock}
+      className={`space-y-3 transition-opacity duration-(--duration-overlay) ${isGathering ? "opacity-0" : ""}`}
+    >
       <label className="block text-left text-sm">
         House Code
-        <input
-          name="houseCode"
-          value={houseCode}
-          onChange={(event) => setHouseCode(event.target.value)}
-          disabled={!hydrated}
-          required
-          maxLength={128}
-          autoCapitalize="characters"
-          autoComplete="off"
-          spellCheck={false}
-          className={inputFieldClass}
-        />
+        <span className="relative block">
+          <input
+            name="houseCode"
+            value={houseCode}
+            onChange={(event) => setHouseCode(event.target.value)}
+            disabled={!hydrated}
+            required
+            maxLength={128}
+            autoCapitalize="characters"
+            autoComplete="off"
+            spellCheck={false}
+            className={`${inputFieldClass} ${isValidated ? "border-ready-border! bg-ready-tint! pr-10" : ""}`}
+          />
+          {isValidated && <CheckIcon className="absolute top-1/2 right-3 size-5 -translate-y-1/2 text-ready" />}
+        </span>
       </label>
       <Button type="submit" variant="primary" className="w-full" disabled={!hydrated || wait > 0} pending={busy}>
         Unlock

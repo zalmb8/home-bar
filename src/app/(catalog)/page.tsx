@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { GateLandingMiss, GateLandingRest } from "@/components/access/GateTransitionProvider";
 import { AuthErrorNotice } from "@/components/catalog/AuthErrorNotice";
 import { CatalogEmptyState } from "@/components/catalog/CatalogEmptyState";
 import { CatalogFilterBar } from "@/components/catalog/CatalogFilterBar";
@@ -132,46 +133,49 @@ export default async function CatalogPage({ searchParams }: { searchParams: Sear
           <QuickMoodChips facets={facets} selected={selected} sort={sort} />
         )}
         {discovery && discovery.mode !== "none" && <FavouritesShelf discovery={discovery} />}
-        {items.length === 0 ? (
-          <CatalogEmptyState
-            filtered={filtered}
-            makeableOnly={makeableOnly}
-            clearHref={makeableOnly ? "/" : "/?makeableOnly=false"}
-            showAllHref={hrefWith("/", showAll)}
-          />
-        ) : (
-          <>
-            {mode !== "none" && <h2 className={textClass.heading}>All ready to make</h2>}
-            <ul aria-label="Drinks" className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
-              {items.map((card, index) => (
-                <li key={card.id} className="min-w-0">
-                  <CocktailCard card={card} eager={index < eagerInGrid} />
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-        {(offset > 0 || pagination.hasMore) && (
-          <nav aria-label="Pagination" className="flex flex-wrap items-center justify-between gap-2">
-            {offset > 0 ? (
-              <Link href={pageHref(Math.max(0, offset - PAGE_SIZE))} prefetch={false} className={buttonClasses()}>
-                Previous
-              </Link>
-            ) : (
-              <span />
-            )}
-            <span className="text-sm text-ink-muted tabular-nums">
-              {offset + 1}–{offset + items.length} of {pagination.total}
-            </span>
-            {pagination.hasMore ? (
-              <Link href={pageHref(offset + PAGE_SIZE)} prefetch={false} className={buttonClasses()}>
-                Next
-              </Link>
-            ) : (
-              <span />
-            )}
-          </nav>
-        )}
+        {mode === "none" && <GateLandingMiss />}
+        <GateLandingRest>
+          {items.length === 0 ? (
+            <CatalogEmptyState
+              filtered={filtered}
+              makeableOnly={makeableOnly}
+              clearHref={makeableOnly ? "/" : "/?makeableOnly=false"}
+              showAllHref={hrefWith("/", showAll)}
+            />
+          ) : (
+            <>
+              {mode !== "none" && <h2 className={textClass.heading}>All ready to make</h2>}
+              <ul aria-label="Drinks" className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
+                {items.map((card, index) => (
+                  <li key={card.id} className="min-w-0">
+                    <CocktailCard card={card} eager={index < eagerInGrid} />
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {(offset > 0 || pagination.hasMore) && (
+            <nav aria-label="Pagination" className="flex flex-wrap items-center justify-between gap-2">
+              {offset > 0 ? (
+                <Link href={pageHref(Math.max(0, offset - PAGE_SIZE))} prefetch={false} className={buttonClasses()}>
+                  Previous
+                </Link>
+              ) : (
+                <span />
+              )}
+              <span className="text-sm text-ink-muted tabular-nums">
+                {offset + 1}–{offset + items.length} of {pagination.total}
+              </span>
+              {pagination.hasMore ? (
+                <Link href={pageHref(offset + PAGE_SIZE)} prefetch={false} className={buttonClasses()}>
+                  Next
+                </Link>
+              ) : (
+                <span />
+              )}
+            </nav>
+          )}
+        </GateLandingRest>
       </main>
     </>
   );

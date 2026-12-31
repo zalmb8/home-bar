@@ -28,7 +28,7 @@ export const missingNames = (items: MissingRequiredItem[]) =>
   [...new Set(items.map((item) => item.pinnedBottleName ?? item.ingredientName))].join(", ");
 
 /** The panel for a drink with no photo (#295). Decorative: the name is also in the card heading. */
-function GlassPlaceholder({ name, baseSpirit, compact }: { name: string | null; baseSpirit?: string | null; compact: boolean }) {
+export function GlassPlaceholder({ name, baseSpirit, compact }: { name: string | null; baseSpirit?: string | null; compact: boolean }) {
   return (
     <div
       aria-hidden="true"

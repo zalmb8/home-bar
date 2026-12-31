@@ -1,11 +1,15 @@
-// The locked gate. It reads and serializes no household data (NFR-001).
+// The locked gate. Its one household read is the bounded teaser of at most three featured drinks
+// (ADR-0002, ADR-0003): names, ratings and preview photos. Nothing else is read or serialized (NFR-001).
 import { redirect } from "next/navigation";
 
 import { initialsOf, signInHref } from "@/components/access/format";
+import { GateFanShowcase } from "@/components/access/GateFanShowcase";
 import { GatePostButton, GateUnlockForm } from "@/components/access/GateUnlockForm";
+import type { GateTeaser } from "@/components/catalog/types";
 import { buttonClasses, surfaceCardClass, textClass } from "@/components/ui";
 import { authenticatePage } from "@/modules/access/page-auth";
 import type { RoutePolicy } from "@/modules/access/types";
+import { getGateTeaser } from "@/modules/catalog/read-service";
 
 const policy = {
   allowedPrincipals: ["ANONYMOUS", "GUEST_PASS", "BAR_GUEST_AUTH_LOCKED", "BAR_GUEST_AUTH_UNLOCKED", "COHOST_BROWSER"],
@@ -23,6 +27,25 @@ const AUTH_NOTICES = new Map([
 const ENTRY_NOTICE =
   "That link or QR code has expired or is no longer valid. Enter the House Code or ask a host for a fresh invite.";
 
+/** The House Code form never waits longer than this on the teaser. */
+const TEASER_DEADLINE_MS = 800;
+const NO_TEASER: GateTeaser = { mode: "none", cards: [] };
+
+async function teaserWithinDeadline(requestId: string | undefined): Promise<GateTeaser> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<GateTeaser>((resolve) => {
+    timer = setTimeout(() => resolve(NO_TEASER), TEASER_DEADLINE_MS);
+  });
+  const teaser = getGateTeaser(undefined, requestId);
+  // A read that loses the race may still fail later.
+  teaser.catch(() => {});
+  try {
+    return await Promise.race([teaser, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 export default async function GatePage({ searchParams }: { searchParams: SearchParams }) {
@@ -38,9 +61,11 @@ export default async function GatePage({ searchParams }: { searchParams: SearchP
   // Only an active paired display is refused by scope; an unhealthy one gets the normal gate.
   const pairedDisplay = !result.ok && result.code === "FORBIDDEN_SCOPE";
   const lockedName = auth?.principalType === "BAR_GUEST_AUTH_LOCKED" ? auth.displayName : null;
+  const teaser = pairedDisplay ? NO_TEASER : await teaserWithinDeadline(auth?.requestId);
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-4 px-4 py-8 text-center">
+      {teaser.mode !== "none" && <GateFanShowcase teaser={teaser} />}
       <h1 className={textClass.title}>Home Bar — Private Access</h1>
       {notices.map((notice) => (
         <p key={notice} role="status" className="rounded-xl border border-warn-border bg-warn-tint p-3 text-sm">
