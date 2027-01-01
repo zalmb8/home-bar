@@ -716,15 +716,72 @@ describe("T20 pairing, claim race and revocation", () => {
     expect((await revoke(uuidv7(), [host.cookie])).code).toBe("NOT_FOUND");
   });
 
-  it("lets an admin API Token approve under its label", async () => {
-    const admin = await apiToken("admin");
+  it.each(["read", "write", "admin"] as const)("refuses a %s API Token at pairing approval", async (scope) => {
+    const token = await apiToken(scope);
     const pairing = await newPairing();
-    const res = await approveWith(pairing.pairingCode, { headers: admin.headers });
-    expect(await displayRow(res.body.displaySessionId)).toMatchObject({
-      pairedByActorType: "api_token",
-      pairedByActorId: admin.id,
-      pairedByLabel: "admin script",
-    });
+    const res = await approveWith(pairing.pairingCode, { headers: token.headers });
+    expect([res.status, res.code]).toEqual([403, "API_TOKEN_ACTION_FORBIDDEN"]);
+    expect(res.body.error.details).toEqual({ reason: "PROMOTION_MODE_FORBIDDEN" });
+    expect(await pairingRow(pairing.pairingId)).toMatchObject({ status: "pending", displaySessionId: null });
+
+    const host = await session(hostId);
+    expect((await approveWith(pairing.pairingCode, { cookie: [host.cookie] })).status).toBe(201);
+  });
+});
+
+describe("approval re-checks the Co-Host session before writing", () => {
+  type SessionChange = Partial<typeof schema.userSessions.$inferInsert>;
+
+  it.each([
+    ["revoked", (): SessionChange => ({ revokedAt: new Date() })],
+    ["expired", (): SessionChange => ({ expiresAt: ago(1000) })],
+    ["from an older deployment generation", (): SessionChange => ({ deploymentGen: "0" })],
+  ])("refuses the write when the session is %s after admission", async (_name, change) => {
+    const host = await session(hostId);
+    const pairing = await newPairing();
+    const displays = async () => (await getDb().select().from(schema.promotionDisplaySessions)).length;
+    const before = await displays();
+    // Pulled only when the handler reads the body, which is after authentication has passed.
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          await getDb().update(schema.userSessions).set(change()).where(eq(schema.userSessions.id, host.id));
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ pairingCode: pairing.pairingCode })));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const res = await approve(
+      new Request(`${ORIGIN}/api/v1/promotion/pairings/approve`, {
+        method: "POST",
+        headers: { "x-forwarded-for": nextIp(), cookie: host.cookie, origin: ORIGIN },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+
+    expect([res.status, (await res.json()).error.code]).toEqual([401, "COHOST_SESSION_EXPIRED"]);
+    expect(await pairingRow(pairing.pairingId)).toMatchObject({ status: "pending", displaySessionId: null });
+    expect(await displays()).toBe(before);
+  });
+});
+
+describe("display session maximum lifetime", () => {
+  it.each([
+    [364, "active", "/"],
+    [366, "idle_expired", "/gate?error=entry_invalid"],
+  ])("treats a recently seen display paired %i days ago as %s", async (days, status, location) => {
+    const host = await session(hostId);
+    const tv = await display({ createdAt: ago(days * DAY), lastCheckInAt: ago(DAY) });
+    expect((await enter("qr", await qr(tv.id))).headers.get("location")).toBe(location);
+    for (const filter of ["active", "idle_expired"]) {
+      const res = await send(listDisplays, `/api/v1/promotion/displays?status=${filter}&limit=100`, {
+        cookie: [host.cookie],
+      });
+      const item = (res.body.items as { id: string; status: string }[]).find((entry) => entry.id === tv.id);
+      expect(item?.status).toBe(filter === status ? status : undefined);
+    }
   });
 });
 
@@ -925,12 +982,11 @@ describe("T29 pairing rate limits", () => {
 
   it("pair_approve_ip follows the IP across callers", async () => {
     const ip = nextIp();
-    for (let i = 0; i < 10; i++) {
-      const token = await apiToken("admin");
-      expect((await approveWith("ABCD-EFGH", { headers: token.headers, ip })).code).toBe("PAIRING_CODE_INVALID");
-    }
-    const token = await apiToken("admin");
-    exhausted(await approveWith("ABCD-EFGH", { headers: token.headers, ip }), "pair_approve_ip", "10");
+    // Two Co-Hosts, so neither actor bucket fills.
+    const hosts = [await session(hostId), await session(longHostId)];
+    const attempt = (i: number) => approveWith("ABCD-EFGH", { cookie: [hosts[i % 2]!.cookie], ip });
+    for (let i = 0; i < 10; i++) expect((await attempt(i)).code).toBe("PAIRING_CODE_INVALID");
+    exhausted(await attempt(0), "pair_approve_ip", "10");
   });
 
   it("does not let a concurrent burst overshoot the approval limit", async () => {

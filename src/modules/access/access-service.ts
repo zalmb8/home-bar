@@ -31,7 +31,7 @@ import {
 import { buildApiJsonHeaders, buildEntryRedirectHeaders, toIsoUtcSeconds } from "@/lib/http/headers";
 import { buildPaginatedResponse } from "@/lib/http/pagination";
 import { cocktailExists } from "@/modules/catalog/projections";
-import { authenticateRequest } from "./auth-middleware";
+import { authenticateRequest, isUserSessionLive } from "./auth-middleware";
 import {
   canonicalizeHouseCode,
   CryptoDecryptionError,
@@ -51,6 +51,7 @@ import {
   verifyRollingQrToken,
   type GuestPassPayload,
 } from "./crypto";
+import { DISPLAY_IDLE_MS, DISPLAY_MAX_MS, isDisplayExpired } from "./display-lifetime";
 import { HOUSE_CODE_LENGTH } from "./house-code";
 import { guardedTransaction, withIdempotencyKey } from "./idempotency";
 import {
@@ -64,7 +65,6 @@ import {
 } from "./rate-limit";
 import type { AuthContext, RoutePolicy } from "./types";
 
-const DISPLAY_IDLE_MS = 30 * 86_400_000;
 const PAIRING_TTL_MS = 600_000;
 const PAIRING_RETENTION_MS = 86_400_000;
 const WINDOW_SECONDS = 900;
@@ -531,6 +531,15 @@ export function claimPairing(pollSecret: string, requestId: string): Promise<Pai
 export const displayCookie = (token: string) =>
   serializeSetCookie(COOKIE_DISPLAY, token, COOKIE_DISPLAY_TTL_SECONDS, getEnv());
 
+/**
+ * Admission was checked before this transaction began. The share lock makes a concurrent revocation
+ * either visible here or wait until the write has committed.
+ */
+async function assertSessionStillLive(tx: DbTransaction, auth: AuthContext): Promise<void> {
+  const [session] = await tx.select().from(userSessions).where(eq(userSessions.id, auth.userSessionId!)).for("share");
+  if (!session || !isUserSessionLive(session, new Date())) throw unauthorized("COHOST_SESSION_EXPIRED");
+}
+
 async function approveInTransaction(tx: DbTransaction, auth: AuthContext, pairingCode: string, label: string | null) {
   const now = new Date();
   const [pairing] = await tx
@@ -545,6 +554,7 @@ async function approveInTransaction(tx: DbTransaction, auth: AuthContext, pairin
     )
     .for("update");
   if (!pairing) throw invalidPairingCode();
+  await assertSessionStillLive(tx, auth);
 
   const id = uuidv7();
   const displayToken = generateOpaqueToken();
@@ -634,8 +644,8 @@ function deriveDisplayStatus(
   now: Date,
 ): DisplayStatus {
   if (display.revokedAt !== null) return "revoked";
-  const seen = display.lastCheckInAt ?? display.createdAt;
-  return now.getTime() - seen.getTime() > DISPLAY_IDLE_MS ? "idle_expired" : "active";
+  // "idle_expired" also covers a display past its maximum lifetime: the wire values are unchanged.
+  return isDisplayExpired(display, now) ? "idle_expired" : "active";
 }
 
 export async function listDisplays(params: { limit: number; offset: number; status: DisplayStatus | "all" }) {
@@ -644,9 +654,10 @@ export async function listDisplays(params: { limit: number; offset: number; stat
   const table = promotionDisplaySessions;
   const cutoff = sql`${new Date(now.getTime() - DISPLAY_IDLE_MS).toISOString()}::timestamptz`;
   const seen = sql`COALESCE(${table.lastCheckInAt}, ${table.createdAt})`;
+  const oldest = sql`${new Date(now.getTime() - DISPLAY_MAX_MS).toISOString()}::timestamptz`;
   const filters: Record<DisplayStatus | "all", SQL | undefined> = {
-    active: and(isNull(table.revokedAt), sql`${seen} >= ${cutoff}`),
-    idle_expired: and(isNull(table.revokedAt), sql`${seen} < ${cutoff}`),
+    active: and(isNull(table.revokedAt), sql`${seen} >= ${cutoff}`, sql`${table.createdAt} >= ${oldest}`),
+    idle_expired: and(isNull(table.revokedAt), sql`(${seen} < ${cutoff} OR ${table.createdAt} < ${oldest})`),
     revoked: isNotNull(table.revokedAt),
     all: undefined,
   };

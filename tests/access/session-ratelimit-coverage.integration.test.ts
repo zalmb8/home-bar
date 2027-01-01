@@ -36,6 +36,7 @@ const GUEST_EMAIL = "guest@example.com";
 const DAY = 86_400_000;
 const hostId = "01930000-0000-7000-8000-000000000001";
 const guestId = "01930000-0000-7000-8000-000000000002";
+const secondHostId = "01930000-0000-7000-8000-000000000003";
 
 let database: EphemeralDb;
 let logs: string[];
@@ -368,10 +369,16 @@ describe("T29 quotas and client IP", () => {
 
   it("pair_approve_ip refuses the 11th failure from one IP across actors", async () => {
     const ip = nextIp();
-    const attempt = async () => approveUnknown({ headers: (await apiToken()).headers, ip });
+    // Two Co-Hosts, so neither actor bucket fills.
+    await getDb()
+      .insert(schema.userProfiles)
+      .values({ id: secondHostId, googleSub: "sub-host-2", displayName: "Host 2", verifiedEmail: HOST_EMAIL });
+    const hosts = [await session(hostId), await session(secondHostId)];
+    let turn = 0;
+    const attempt = () => approveUnknown({ cookie: [hosts[turn++ % 2]!.cookie], ip });
     for (let i = 0; i < 10; i++) {
       const res = await attempt();
-      expect([res.code, res.headers.has("x-ratelimit-remaining")]).toEqual(["PAIRING_CODE_INVALID", true]);
+      expect(res.code).toBe("PAIRING_CODE_INVALID");
     }
     expectRefused(await attempt(), "pair_approve_ip", 10);
   });

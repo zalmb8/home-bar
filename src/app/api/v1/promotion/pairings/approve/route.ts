@@ -1,10 +1,8 @@
 import { accessRoute, approvePairing, parseBody, readBodyText } from "@/modules/access/access-service";
-import { adminPolicy, approveBody } from "@/modules/access/openapi-access";
-
-const policy = adminPolicy("admin");
+import { approveBody, PAIRING_APPROVE_POLICY } from "@/modules/access/openapi-access";
 
 export const POST = (request: Request): Promise<Response> =>
-  accessRoute(request, policy, async (auth) => {
+  accessRoute(request, PAIRING_APPROVE_POLICY, async (auth) => {
     const outcome = await approvePairing({
       auth,
       headers: request.headers,
