@@ -36,8 +36,11 @@ type Format = "jpeg" | "png" | "webp" | "heif";
 const MAX_INPUT_BYTES = 10_485_760;
 const MAX_EDGE_PX = 10_000;
 const MAX_PIXELS = 40_000_000;
-/** Progressive and interlaced images above this buffer too much memory to decode two at once. */
-const EXCLUSIVE_INTERLACED_PIXELS = 12_000_000;
+/**
+ * Above this, progressive, interlaced, and lossless or alpha WebP images buffer too much memory to
+ * decode two at once.
+ */
+const EXCLUSIVE_PIXELS = 12_000_000;
 /** Per sharp pipeline; libvips counts whole seconds. */
 const SHARP_TIMEOUT_SECONDS = 15;
 const TIMEOUT_RETRY_AFTER_SECONDS = 5;
@@ -55,6 +58,8 @@ const VARIANT_SPECS: { name: Variant; maxEdge: number; maxBytes: number; qualiti
 const HEIF_BRANDS = new Set(["heic", "heix", "mif1", "msf1", "hevc"]);
 const MIN_FTYP_BYTES = 16;
 const MAX_FTYP_BYTES = 4096;
+/** HEIF item types holding pixels in a codec other than HEVC. libheif picks its decoder by these. */
+const NON_HEVC_ITEM_TYPES = new Set(["av01", "avc1", "vvc1", "evc1", "jpeg", "j2k1", "unci"]);
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export function buildCocktailPhotoKeys(
@@ -123,6 +128,59 @@ function isAnimatedWebp(buf: Buffer): boolean {
     offset += 8 + size + (size % 2);
   }
   return false;
+}
+
+function isLosslessWebp(buf: Buffer): boolean {
+  for (let offset = 12; offset + 8 <= buf.length; ) {
+    if (buf.toString("latin1", offset, offset + 4) === "VP8L") return true;
+    const size = buf.readUInt32LE(offset + 4);
+    offset += 8 + size + (size % 2);
+  }
+  return false;
+}
+
+/** The ISO BMFF boxes laid end to end in `buf`; throws on a size that does not fit. */
+function* boxes(buf: Buffer): Generator<{ type: string; body: Buffer }> {
+  for (let offset = 0; offset + 8 <= buf.length; ) {
+    let size = buf.readUInt32BE(offset);
+    let header = 8;
+    if (size === 1) {
+      if (offset + 16 > buf.length) throw corruptImage();
+      size = Number(buf.readBigUInt64BE(offset + 8));
+      header = 16;
+    } else if (size === 0) {
+      size = buf.length - offset;
+    }
+    if (size < header || size > buf.length - offset) throw corruptImage();
+    const type = buf.toString("latin1", offset + 4, offset + 8);
+    yield { type, body: buf.subarray(offset + header, offset + size) };
+    offset += size;
+  }
+}
+
+/** The first box of a type, which is the one libheif reads. Later bytes are not parsed. */
+function findBox(buf: Buffer, type: string): Buffer {
+  for (const box of boxes(buf)) if (box.type === type) return box.body;
+  throw corruptImage();
+}
+
+/**
+ * Brands are only a label, so a HEIF file must also hold HEVC and no other image codec. Read from
+ * the item list because sharp's `compression` is itself derived from the major brand.
+ */
+function assertHevcOnly(buf: Buffer): void {
+  // `meta` and `iinf` are full boxes: 4 bytes of version and flags, then for `iinf` an entry count.
+  const iinf = findBox(findBox(buf, "meta").subarray(4), "iinf");
+  let hevc = false;
+  for (const { type, body } of boxes(iinf.subarray(iinf[0] === 0 ? 6 : 8))) {
+    // Only versions 2 and 3 carry an item type, after a 2- or 4-byte ID and a 2-byte protection index.
+    if (type !== "infe" || (body[0] !== 2 && body[0] !== 3)) continue;
+    const at = body[0] === 2 ? 8 : 10;
+    const itemType = body.toString("latin1", at, at + 4);
+    if (NON_HEVC_ITEM_TYPES.has(itemType)) throw unsupported();
+    hevc ||= itemType === "hvc1";
+  }
+  if (!hevc) throw unsupported();
 }
 
 function heifBrands(buf: Buffer): string[] {
@@ -237,9 +295,13 @@ async function readAndTransform(fileStream: Readable, seconds: number) {
   if (format === "jpeg" && countJpegScans(input, MAX_JPEG_SCANS) > MAX_JPEG_SCANS) {
     throw invalidFile("excessive_jpeg_scans", "JPEG exceeds maximum scan count");
   }
+  // Before libheif sees the file, so no other decoder is ever handed it.
+  if (format === "heif") assertHevcOnly(input);
   // Header only, so it runs before a slot is taken and decides how many to take.
-  const { width, height, depth, isProgressive } = await inspect(input, format);
-  const exclusive = isProgressive === true && width! * height! > EXCLUSIVE_INTERLACED_PIXELS;
+  const { width, height, depth, isProgressive, hasAlpha } = await inspect(input, format);
+  const memoryHeavy =
+    isProgressive === true || (format === "webp" && (hasAlpha === true || isLosslessWebp(input)));
+  const exclusive = memoryHeavy && width! * height! > EXCLUSIVE_PIXELS;
   return withSharpSlot(() => transform(input, depth !== "uchar", seconds), { exclusive });
 }
 
