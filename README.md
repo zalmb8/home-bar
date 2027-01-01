@@ -7,7 +7,7 @@ Every route is private-by-default (`X-Robots-Tag: noindex, nofollow`), protectin
 - **Bar Guests:** Unlock via a household **House Code** (`/gate`), a time-bounded **Invite Link** (`/enter/invite`), or a rotating **Rolling QR Code** (`/enter/qr`) minted by a paired display. Optionally sign in with **Google OIDC (PKCE `S256`)** to leave cocktail reviews without exposing email addresses.
 - **Household Co-Hosts:** Allowlisted Google accounts (`COHOST_ALLOWLIST`) with admin screens for Guest Access (`/admin/access`), Paired Displays (`/admin/displays`), and Co-Host API Tokens (`/admin/tokens`).
 - **Paired Displays:** Unattended TV/tablet displays paired via short-lived `XXXX-XXXX` codes (`/admin/displays/pair?code=...`) with isolated `hb_display` sessions that survive House Code rotations.
-- **API Tokens:** Scoped Bearer tokens (`hb_tok_*`, `read` / `write` / `admin`) for automation and backup tooling, with strict hard bans (no API token self-management, no Promotion Mode / Rolling QR minting, no review authorship).
+- **API Tokens:** Scoped Bearer tokens (`hb_tok_*`, `read` / `write` / `admin`) for automation and backup tooling, with strict hard bans (no API token self-management, no Promotion Mode / Rolling QR minting, no review authorship, no printed guest codes).
 
 ---
 

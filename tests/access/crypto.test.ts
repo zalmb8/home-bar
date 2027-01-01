@@ -59,11 +59,11 @@ function flip(token: string, segment: number, index: number): string {
 }
 
 describe("T4: HKDF subkeys and compact tokens", () => {
-  it("derives 6 distinct 32-byte subkeys and rejects a short secret", () => {
+  it("derives 7 distinct 32-byte subkeys and rejects a short secret", () => {
     const subkeys = Object.values(crypto.deriveSubkeys());
-    expect(subkeys).toHaveLength(6);
+    expect(subkeys).toHaveLength(7);
     expect(subkeys.every((key) => key.length === 32)).toBe(true);
-    expect(new Set(subkeys.map((key) => key.toString("hex"))).size).toBe(6);
+    expect(new Set(subkeys.map((key) => key.toString("hex"))).size).toBe(7);
     expect(() => crypto.deriveSubkeys(Buffer.alloc(31))).toThrow(/32 bytes/);
   });
 
@@ -80,6 +80,7 @@ describe("T4: HKDF subkeys and compact tokens", () => {
     ["inv1", "invite-link"],
     ["qr1", "rolling-qr"],
     ["otx1", "oidc-tx"],
+    ["pq1", "printed-code"],
   ];
 
   it.each(signed)("rejects a %s token under every other subkey", (prefix, purpose) => {

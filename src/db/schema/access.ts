@@ -127,6 +127,30 @@ export const promotionDisplaySessions = pgTable(
   ],
 );
 
+// A printed guest code (#396). Its token is derived from the row, so no token or hash is stored.
+export const printedGuestCodes = pgTable(
+  "printed_guest_codes",
+  {
+    id: uuid("id").primaryKey(),
+    label: varchar("label", { length: 80 }).notNull(),
+    accessEpoch: bigint("access_epoch", { mode: "number" }).notNull(),
+    // SET NULL keeps the code's history when a profile is purged.
+    createdByUserId: uuid("created_by_user_id").references(() => userProfiles.id, { onDelete: "set null" }),
+    createdByLabel: varchar("created_by_label", { length: 80 }).notNull(),
+    createdAt: timestamptz("created_at").notNull().defaultNow(),
+    lastScannedAt: timestamptz("last_scanned_at"),
+    revokedAt: timestamptz("revoked_at"),
+  },
+  (table) => [
+    check("printed_guest_codes_label_check", sql`char_length(${table.label}) BETWEEN 1 AND 80`),
+    check("printed_guest_codes_access_epoch_check", sql`${table.accessEpoch} >= 1`),
+    index("idx_printed_guest_codes_sort").on(table.createdAt.desc().nullsFirst(), table.id.desc().nullsFirst()),
+    index("idx_printed_guest_codes_unrevoked")
+      .on(table.createdAt.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .where(sql`${table.revokedAt} IS NULL`),
+  ],
+);
+
 export const displayPairingCodes = pgTable(
   "display_pairing_codes",
   {
@@ -239,6 +263,8 @@ export type GuestAccessPolicyRow = typeof guestAccessPolicy.$inferSelect;
 export type NewGuestAccessPolicyRow = typeof guestAccessPolicy.$inferInsert;
 export type PromotionDisplaySessionRow = typeof promotionDisplaySessions.$inferSelect;
 export type NewPromotionDisplaySessionRow = typeof promotionDisplaySessions.$inferInsert;
+export type PrintedGuestCodeRow = typeof printedGuestCodes.$inferSelect;
+export type NewPrintedGuestCodeRow = typeof printedGuestCodes.$inferInsert;
 export type DisplayPairingCodeRow = typeof displayPairingCodes.$inferSelect;
 export type NewDisplayPairingCodeRow = typeof displayPairingCodes.$inferInsert;
 export type ApiTokenRow = typeof apiTokens.$inferSelect;

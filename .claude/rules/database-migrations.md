@@ -32,7 +32,7 @@ Target: PostgreSQL 18 with `pg_trgm` and ICU (`en-x-icu`). Schema: `src/db/schem
 
 ## Exports and backups
 - Portable exports (`scripts/backup-raw.sh`, `src/modules/media/export-service.ts`) MUST NOT select `user_profiles.verified_email`.
-- They MUST NOT include credential, secret or operational tables: `user_sessions`, `guest_access_policy`, `promotion_display_sessions`, `display_pairing_codes`, `api_tokens`, `rate_limit_buckets`, `idempotency_keys`, `media_deletion_outbox`.
+- They MUST NOT include credential, secret or operational tables: `user_sessions`, `guest_access_policy`, `promotion_display_sessions`, `display_pairing_codes`, `api_tokens`, `rate_limit_buckets`, `idempotency_keys`, `media_deletion_outbox`, `printed_guest_codes`.
 - `review_hides.hidden_by_api_token_id` MUST be `NULL` in `backup-raw.sh` and omitted from the portable export (`export-service.ts`).
 - A new or changed table MUST be checked against both export paths.
 

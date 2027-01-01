@@ -37,6 +37,7 @@ const ACCESS_TABLES = [
   "display_pairing_codes",
   "guest_access_policy",
   "idempotency_keys",
+  "printed_guest_codes",
   "promotion_display_sessions",
   "rate_limit_buckets",
   "user_profiles",
@@ -100,6 +101,13 @@ const apiToken = (extra: Partial<schema.NewApiTokenRow> = {}) => ({
   expiresAt: later(),
   ...extra,
 });
+const printed = (extra: Partial<schema.NewPrintedGuestCodeRow> = {}) => ({
+  id: randomUUID(),
+  label: "Bar sign",
+  accessEpoch: 1,
+  createdByLabel: "Host",
+  ...extra,
+});
 const bucket = (count: number) => ({ bucketKey: randomUUID(), count, windowStart: new Date() });
 const idempotency = (extra: Partial<schema.NewIdempotencyKeyRow> = {}) => ({
   actorKey: "actor",
@@ -134,7 +142,7 @@ afterEach(async () => {
 });
 
 describe("T1: access and identity migration", () => {
-  it("creates all 8 tables", async () => {
+  it("creates all 9 tables", async () => {
     const { rows } = await pool.query(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY 1",
       [ACCESS_TABLES],
@@ -153,6 +161,8 @@ describe("T1: access and identity migration", () => {
       idx_promotion_display_sessions_sort: "(created_at DESC, id DESC)",
       idx_promotion_display_sessions_unrevoked: "(created_at DESC, id DESC) WHERE (revoked_at IS NULL)",
       idx_display_pairing_codes_status_expires: "(status, expires_at)",
+      idx_printed_guest_codes_sort: "(created_at DESC, id DESC)",
+      idx_printed_guest_codes_unrevoked: "(created_at DESC, id DESC) WHERE (revoked_at IS NULL)",
       idx_api_tokens_sort: "(created_at DESC, id DESC)",
       idx_api_tokens_creator: "(created_by_user_id)",
       idx_api_tokens_unrevoked_gen: "(deployment_gen) WHERE (revoked_at IS NULL)",
@@ -178,6 +188,7 @@ describe("T1: access and identity migration", () => {
       pairing({ status: "approved", handoffCiphertext: randomBytes(32), handoffNonce: randomBytes(12) }),
     );
     await db.insert(schema.apiTokens).values(apiToken({ createdByUserId: user!.id }));
+    await db.insert(schema.printedGuestCodes).values(printed({ createdByUserId: user!.id }));
     await db.insert(schema.rateLimitBuckets).values(bucket(0));
     await db.insert(schema.idempotencyKeys).values(idempotency());
   });
@@ -214,6 +225,8 @@ describe("T1: access and identity migration", () => {
     ["api_tokens_token_hash_check", () => db.insert(schema.apiTokens).values(apiToken({ tokenHash: randomBytes(16) }))],
     ["api_tokens_scope_check", () => db.insert(schema.apiTokens).values(apiToken({ scope: "owner" }))],
     ["api_tokens_revoked_reason_check", () => db.insert(schema.apiTokens).values(apiToken({ revokedReason: "expired" }))],
+    ["printed_guest_codes_label_check", () => db.insert(schema.printedGuestCodes).values(printed({ label: "" }))],
+    ["printed_guest_codes_access_epoch_check", () => db.insert(schema.printedGuestCodes).values(printed({ accessEpoch: 0 }))],
     ["rate_limit_buckets_count_check", () => db.insert(schema.rateLimitBuckets).values(bucket(-1))],
     ["idempotency_keys_request_sha256_check", () => db.insert(schema.idempotencyKeys).values(idempotency({ requestSha256: randomBytes(16) }))],
   ];

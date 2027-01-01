@@ -134,4 +134,5 @@ export const EXCLUDED_TABLES = [
   "rate_limit_buckets",
   "idempotency_keys",
   "media_deletion_outbox",
+  "printed_guest_codes",
 ] as const;

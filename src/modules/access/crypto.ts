@@ -24,6 +24,7 @@ export const SUBKEY_PURPOSES = [
   "rolling-qr",
   "house-code-aead",
   "pairing-handoff",
+  "printed-code",
 ] as const;
 export type SubkeyPurpose = (typeof SUBKEY_PURPOSES)[number];
 
@@ -213,7 +214,7 @@ export function isValidApiTokenFormat(raw: string): boolean {
 
 // Compact signed tokens: <prefix>.<base64url(JSON)>.<base64url(HMAC-SHA256("<prefix>.<payload>"))>
 
-export type TokenPrefix = "otx1" | "gp1" | "inv1" | "qr1";
+export type TokenPrefix = "otx1" | "gp1" | "inv1" | "qr1" | "pq1";
 export type TokenFailureReason = "invalid_signature" | "invalid_payload" | "expired" | "epoch_mismatch";
 /** `payload` is present on `expired` and `epoch_mismatch`, where the token itself is authentic. */
 export type TokenVerification<T> =
@@ -238,7 +239,7 @@ const guestPassSchema = z.strictObject({
   ep: epoch,
   iat: unixSeconds,
   exp: unixSeconds,
-  src: z.enum(["qr", "invite", "code"]),
+  src: z.enum(["qr", "invite", "code", "print"]),
 });
 const inviteLinkSchema = z.strictObject({ v: z.literal(1), ep: epoch, iat: unixSeconds, exp: unixSeconds });
 const rollingQrSchema = z.strictObject({
@@ -249,11 +250,14 @@ const rollingQrSchema = z.strictObject({
   exp: unixSeconds,
   cid: nonEmpty.nullable(),
 });
+// No `iat` or `exp`: a printed code works until it is revoked or the access epoch moves.
+const printedCodeSchema = z.strictObject({ v: z.literal(1), id: z.uuid(), ep: epoch });
 
 export type OidcTxPayload = z.infer<typeof oidcTxSchema>;
 export type GuestPassPayload = z.infer<typeof guestPassSchema>;
 export type InviteLinkPayload = z.infer<typeof inviteLinkSchema>;
 export type RollingQrPayload = z.infer<typeof rollingQrSchema>;
+export type PrintedCodePayload = z.infer<typeof printedCodeSchema>;
 
 const mac = (signingInput: string, purpose: SubkeyPurpose) =>
   createHmac("sha256", deriveSubkeys()[purpose]).update(signingInput, "utf8").digest("base64url");
@@ -362,6 +366,22 @@ export function verifyRollingQrToken(
     nowUnix,
     currentAccessEpoch,
   });
+}
+
+/** Deterministic: the payload is rebuilt in one key order, so a code row always yields the same token. */
+export const signPrintedCodeToken = ({ id, ep }: Omit<PrintedCodePayload, "v">) =>
+  signCompactToken("pq1", { v: 1, id, ep }, "printed-code");
+
+/** No time limits. The caller must also check that the code's row exists and is not revoked. */
+export function verifyPrintedCodeToken(
+  token: string,
+  currentAccessEpoch: number,
+): TokenVerification<PrintedCodePayload> {
+  const result = verifyCompactToken(token, "pq1", "printed-code", printedCodeSchema);
+  if (result.valid && result.payload.ep !== currentAccessEpoch) {
+    return { valid: false, reason: "epoch_mismatch", payload: result.payload };
+  }
+  return result;
 }
 
 const ROLLING_QR_BUCKET_SECONDS = 1350;
