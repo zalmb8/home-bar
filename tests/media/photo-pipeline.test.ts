@@ -49,6 +49,8 @@ const run = (buf: Buffer, blobStore: MediaBlobStore = new MemoryStore()) =>
 
 const canvas = (width: number, height: number, channels: 3 | 4 = 3) =>
   sharp({ create: { width, height, channels, background: { r: 180, g: 40, b: 60, alpha: 1 } } });
+const translucent = (width: number, height: number) =>
+  sharp({ create: { width, height, channels: 4, background: { r: 180, g: 40, b: 60, alpha: 0.5 } } });
 const smallJpeg = () => canvas(64, 48).jpeg().toBuffer();
 const noise = (width: number, height: number) =>
   sharp(randomBytes(width * height * 3), { raw: { width, height, channels: 3 } });
@@ -82,6 +84,33 @@ function ftyp(major: string, ...compatible: string[]): Buffer {
   head.writeUInt32BE(16 + compatible.length * 4);
   head.write("ftyp", 4, "latin1");
   return Buffer.concat([head, Buffer.from(`${major}\0\0\0\0${compatible.join("")}`, "latin1")]);
+}
+
+const box = (type: string, ...parts: Buffer[]) => {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(8 + parts.reduce((total, part) => total + part.length, 0));
+  head.write(type, 4, "latin1");
+  return Buffer.concat([head, ...parts]);
+};
+
+/** A HEIF container with an item list of these types and no picture data. */
+function heif(major: string, ...itemTypes: string[]): Buffer {
+  const infe = itemTypes.map((type, i) =>
+    box("infe", Buffer.from([2, 0, 0, 0, 0, i + 1, 0, 0]), Buffer.from(`${type}\0`, "latin1")),
+  );
+  const iinf = box("iinf", Buffer.from([0, 0, 0, 0, 0, infe.length]), ...infe);
+  return Buffer.concat([ftyp(major, "mif1"), box("meta", Buffer.alloc(4), iinf)]);
+}
+
+/** A real AVIF with every `avif` brand rewritten, so its label claims to be plain HEIF. */
+async function relabelledAvif(major: string): Promise<Buffer> {
+  const buf = await canvas(32, 32).avif().toBuffer();
+  const end = buf.readUInt32BE(0);
+  for (let offset = 8; offset < end; offset += 4) {
+    if (buf.toString("latin1", offset, offset + 4) === "avif") buf.write("mif1", offset, "latin1");
+  }
+  buf.write(major, 8, "latin1");
+  return buf;
 }
 
 /** Fakes only the timer pair, so sharp's threads and the stream plumbing keep running. */
@@ -213,6 +242,29 @@ describe("disallowed formats (T3)", () => {
 
   it("rejects a real AVIF", async () => {
     await expectRejection(await canvas(32, 32).avif().toBuffer(), 415);
+  });
+
+  it.each(["mif1", "heic"])("rejects a real AVIF relabelled %s without opening it", async (major) => {
+    const avif = await relabelledAvif(major);
+    const toBuffer = vi.spyOn(Object.getPrototypeOf(sharp()) as sharp.Sharp, "toBuffer");
+    const metadata = vi.spyOn(Object.getPrototypeOf(sharp()) as sharp.Sharp, "metadata");
+    await expectRejection(avif, 415);
+    expect(metadata).not.toHaveBeenCalled();
+    expect(toBuffer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["AV1 beside HEVC", ["hvc1", "av01"]],
+    ["a grid of AV1 tiles", ["grid", "av01"]],
+    ["a JPEG-coded item", ["jpeg"]],
+    ["no HEVC item", ["grid", "Exif"]],
+  ])("rejects a HEIF holding %s", async (_name, types) => {
+    await expectRejection(heif("heic", ...types), 415);
+  });
+
+  it("lets an HEVC item list through to the decoder", async () => {
+    // No picture data, so the decoder is what refuses it.
+    await expectRejection(heif("mif1", "grid", "hvc1", "Exif"), 422, "corrupt_image");
   });
 
   it("rejects SVG posing as a HEIF ftyp box", async () => {
@@ -465,7 +517,7 @@ describe("semaphore (T7)", () => {
   });
 });
 
-describe("large progressive and interlaced input (#22)", () => {
+describe("large memory-heavy input (#22)", () => {
   /** Runs the pipeline with one slot already held and reports whether it could start beside it. */
   async function runsBesideAnotherJob(buf: Buffer) {
     let done!: () => void;
@@ -494,6 +546,11 @@ describe("large progressive and interlaced input (#22)", () => {
     ["interlaced PNG", () => canvas(4000, 3100).png({ progressive: true }).toBuffer(), false],
     ["small progressive JPEG", () => canvas(4000, 3000).jpeg({ progressive: true }).toBuffer(), true],
     ["large baseline JPEG", () => canvas(4000, 3100).jpeg().toBuffer(), true],
+    ["large lossless WebP", () => canvas(4000, 3100).webp({ lossless: true }).toBuffer(), false],
+    ["large lossless WebP with alpha", () => canvas(4000, 3100, 4).webp({ lossless: true }).toBuffer(), false],
+    ["large lossy WebP with alpha", () => translucent(4000, 3100).webp().toBuffer(), false],
+    ["large opaque lossy WebP", () => canvas(4000, 3100).webp().toBuffer(), true],
+    ["small lossless WebP with alpha", () => canvas(4000, 3000, 4).webp({ lossless: true }).toBuffer(), true],
   ])("%s", async (_name, make, beside) => {
     expect(await runsBesideAnotherJob(await make())).toBe(beside);
   });

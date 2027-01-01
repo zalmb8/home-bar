@@ -14,9 +14,9 @@ Phone photos, often HEIC with location metadata, must become small web images se
 - Raw uploads MUST NOT be stored.
 
 **Upload processing** (synchronous, in process)
-- Uploads MUST be `<= 10 MB`, identified by magic bytes: still JPEG, PNG, WebP or HEIC/HEIF. SVG, AVIF, animations and everything else MUST be rejected.
+- Uploads MUST be `<= 10 MB`, identified by magic bytes: still JPEG, PNG, WebP or HEIC/HEIF. SVG, AVIF, animations and everything else MUST be rejected. HEIC/HEIF MUST be judged by the codec of its coded items (HEVC only), not by its `ftyp` brands.
 - Images over 10,000 px on an edge or 40 MP MUST be rejected before decoding.
-- `sharp` runs with at most two transforms at once. The image builds it against `libheif`, and startup and `/api/health` check that HEIC decodes.
+- `sharp` runs with at most two transforms at once. Progressive, interlaced, and lossless or alpha WebP images over 12 MP run alone. The image builds it against `libheif`, and startup and `/api/health` check that HEIC decodes.
 - Output MUST be upright sRGB WebP with all metadata removed:
 
 | Variant | Box | Size target |
