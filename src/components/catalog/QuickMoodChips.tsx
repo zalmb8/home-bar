@@ -42,7 +42,7 @@ export function QuickMoodChips({
     <nav
       aria-label={group === "tag" ? "Quick tags" : "Quick flavors"}
       data-testid="quick-mood-chips"
-      className="-mx-4 -mt-1 flex scroll-px-4 gap-2 overflow-x-auto px-4 py-1"
+      className="scroll-fade-x -mx-4 -mt-1 flex scroll-px-4 gap-2 overflow-x-auto px-4 pt-1"
     >
       {values.map(({ value }) => (
         <ChipLink

@@ -38,7 +38,11 @@ function ShelfCard({ card, featured }: { card: Card; featured: boolean }) {
     <article
       className={`h-full overflow-hidden rounded-xl border bg-surface ${featured ? "border-accent/65" : "border-border-subtle"}`}
     >
-      <CatalogCardLink href={`/cocktails/${card.id}`} className={`flex flex-col ${linkClasses}`}>
+      {/* The photo panel paints over the link's inset outline, so the ring is drawn again above it. */}
+      <CatalogCardLink
+        href={`/cocktails/${card.id}`}
+        className={`relative flex flex-col focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:rounded-xl focus-visible:after:border-2 focus-visible:after:border-accent ${linkClasses}`}
+      >
         <div className="relative aspect-[16/10] w-full overflow-hidden bg-bg">
           {/* The pill takes the panel's top line, so the featured panel leaves the spirit out. */}
           <CardPhoto card={card} eager={false} compact baseSpirit={featured ? null : card.baseSpirit} />
@@ -74,7 +78,7 @@ export function FavouritesShelf({ discovery }: { discovery: CatalogDiscovery }) 
         {featuredCocktailId === null ? "House favourites" : "Featured & favourites"}
       </h2>
       {/* Bleeds to the screen edges, so a cut-off card shows there is more to scroll. */}
-      <ul data-testid="favourites-shelf" className="-mx-4 flex snap-x snap-proximity scroll-px-4 gap-2.5 overflow-x-auto px-4 pb-1">
+      <ul data-testid="favourites-shelf" className="scroll-fade-x -mx-4 flex snap-x snap-proximity scroll-px-4 gap-2.5 overflow-x-auto px-4">
         {/* `relative` keeps each card's screen-reader text inside the rail, or it widens the page. */}
         {cards.map((card) => (
           <GateLandingSlot key={card.id} cardId={card.id} as="li" className="relative w-[148px] shrink-0 snap-start">
