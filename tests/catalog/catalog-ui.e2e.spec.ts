@@ -856,7 +856,7 @@ test.describe("#399 the scroll-aware edge fade on horizontal strips", () => {
     await expect.poll(topEdge).toEqual([255, 154, 92]);
   });
 
-  /** Focuses the link at `index` by keyboard. Waits for hydration, which the focus scroll needs. */
+  /** Focuses the link at `index` by keyboard. Load with `networkidle` first: the focus scroll needs hydration. */
   async function tabTo(page: Page, links: Locator, index: number) {
     await links.nth(1).focus();
     await page.keyboard.press("Shift+Tab");
