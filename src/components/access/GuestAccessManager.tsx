@@ -2,6 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 
+import { QrCodeSvg } from "@/components/promotion/QrCodeSvg";
 import {
   Button,
   Chip,
@@ -9,6 +10,7 @@ import {
   errorTextClass,
   inputFieldClass,
   surfaceCardClass,
+  textClass,
   useToast,
 } from "@/components/ui";
 import { HOUSE_CODE_LENGTH } from "@/modules/access/house-code";
@@ -190,6 +192,12 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
         {inviteError && <p role="alert" className={errorTextClass}>{inviteError}</p>}
         {invite && (
           <div className="space-y-2">
+            <QrCodeSvg
+              value={invite.inviteUrl}
+              label="QR code for the new Invite Link"
+              className="mx-auto block aspect-square w-full max-w-72"
+            />
+            <p className={`text-center ${textClass.body}`}>Ask your guest to scan this code.</p>
             <p data-testid="invite-url" className="break-all font-mono text-sm">
               {invite.inviteUrl}
             </p>
