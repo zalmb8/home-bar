@@ -583,7 +583,7 @@ test.describe("#351 featured drink, house favourites and quick flavor chips", ()
       await screenshotPixel(link, (_, height) => [1, Math.floor(height / 2)]),
       await screenshotPixel(link, () => [50, 1]),
     ];
-    // --color-accent; polled because the ring's colour transitions in.
+    // --color-accent; polled until the ring is painted.
     await expect.poll(edges).toEqual([
       [255, 154, 92],
       [255, 154, 92],
@@ -878,7 +878,7 @@ test.describe("#399 the scroll-aware edge fade on horizontal strips", () => {
     await expect(link).toBeFocused();
     /** The colour 1px inside the card's top edge, where the photo panel is. */
     const topEdge = () => screenshotPixel(link, (width) => [Math.floor(width / 2), 1]);
-    // --color-accent; polled because the ring's colour transitions in.
+    // --color-accent; polled until the ring is painted.
     await expect.poll(topEdge).toEqual([255, 154, 92]);
   });
 
