@@ -172,7 +172,7 @@ export function PrintedCodesManager({
             {
               header: "Actions",
               cell: (code) => (
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-2 md:flex-nowrap">
                   <Button onClick={() => show(code.id, "view")}>View</Button>
                   <Button variant="danger" onClick={() => show(code.id, "revoke")}>
                     Revoke
