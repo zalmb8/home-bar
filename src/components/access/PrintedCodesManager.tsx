@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent, type RefObject } from "react";
+import { Fragment, useRef, useState, type FormEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 import { QrCodeSvg } from "@/components/promotion/QrCodeSvg";
@@ -20,6 +20,7 @@ import { LocalTime, Pager, ResponsiveTable, useAdminApi, useAdminList, useHydrat
 
 const ENDPOINT = "/api/v1/access/printed-codes";
 const LABEL_MAX = 80;
+const MAYBE_REVOKED = "The code may have been revoked. Check the list.";
 
 // A sign gets smudged and scratched. Q restores up to a quarter of the code; H would restore a little
 // more, but its extra modules are smaller at the same printed size and so harder to scan.
@@ -45,7 +46,10 @@ export function PrintedCodesManager({
 }) {
   const hydrated = useHydrated();
   const toast = useToast();
-  const list = useAdminList<PrintedCode>(ENDPOINT, call, rotations);
+  // Counts revocations that went through or may have. With the rotations, each one hides the rows at
+  // once, so a dead code cannot be viewed or printed while the list is read again, or if that fails.
+  const [revocations, setRevocations] = useState(0);
+  const list = useAdminList<PrintedCode>(ENDPOINT, call, rotations + revocations);
   const heading = useRef<HTMLHeadingElement>(null);
   // Set when a revocation goes through: the triggering row leaves with the reload.
   const afterRevoke = useRef<HTMLElement | null>(null);
@@ -62,6 +66,8 @@ export function PrintedCodesManager({
   const length = Array.from(label.trim()).length;
   // Read from the list each time, so the Sheet closes as soon as its code leaves it.
   const item = list.page?.items.find((code) => code.id === open?.id);
+  // Forgotten too, or the Sheet would reopen by itself if the row came back.
+  if (open && !item) setOpen(null);
 
   async function create(event: FormEvent) {
     event.preventDefault();
@@ -71,8 +77,8 @@ export function PrintedCodesManager({
     const startedAt = latestRotation.current;
     const result = await call<PrintedCode>(ENDPOINT, "POST", { label });
     setCreating(false);
-    // Newest first, so the new code is on the first page.
-    if (list.page && list.page.pagination.offset > 0) list.setStatus("active");
+    // Newest first, so the new code is on the first page. Hidden rows may be from a later one.
+    if (!list.page || list.page.pagination.offset > 0) list.setStatus("active");
     else list.reload();
     // The House Code rotated meanwhile, so this code may already be dead. The list says which.
     if (startedAt !== latestRotation.current) return;
@@ -96,16 +102,23 @@ export function PrintedCodesManager({
     toast.dismiss();
     setRevoking(true);
     setRevokeError(null);
+    setCreated(null);
     const result = await call(`${ENDPOINT}/${id}`, "DELETE");
     setRevoking(false);
-    // A revocation that may have applied must not leave the code on screen either.
-    if (result.ok || mayHaveApplied(result)) afterRevoke.current = heading.current;
+    const maybe = !result.ok && mayHaveApplied(result);
     setOpen(null);
-    list.reload();
+    // A revocation that may have applied must not leave the code on screen either.
+    if (result.ok || maybe) {
+      afterRevoke.current = heading.current;
+      setRevocations((count) => count + 1);
+    } else list.reload();
     if (result.ok) return;
-    const detail = describeFailure(result);
+    const detail = maybe ? MAYBE_REVOKED : describeFailure(result);
     setRevokeError(detail);
-    toast.show({ message: describeActionError("revoke the printed code", detail), tone: "error" });
+    toast.show({
+      message: maybe ? MAYBE_REVOKED : describeActionError("revoke the printed code", detail),
+      tone: "error",
+    });
   }
 
   return (
@@ -198,8 +211,9 @@ export function PrintedCodesManager({
               : undefined
           }
         >
+          {/* Keyed, so that each step mounts its own buttons and `autoFocus` runs. */}
           {open.step === "view" ? (
-            <>
+            <Fragment key="view">
               <QrCodeSvg
                 value={item.entryUrl}
                 ecc={SIGN_ECC}
@@ -218,9 +232,9 @@ export function PrintedCodesManager({
                 </Button>
               </div>
               <PrintSign url={item.entryUrl} />
-            </>
+            </Fragment>
           ) : (
-            <>
+            <Fragment key="revoke">
               <p>This sign stops working at the next scan.</p>
               <p>
                 Guest Passes already issued from it last up to 24 hours. Rotating the House Code ends them at once.
@@ -233,7 +247,7 @@ export function PrintedCodesManager({
                   Revoke code
                 </Button>
               </div>
-            </>
+            </Fragment>
           )}
         </Sheet>
       )}

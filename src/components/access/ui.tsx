@@ -128,13 +128,15 @@ export function useAdminList<T>(endpoint: string, call: ReturnType<typeof useAdm
   const [query, setQuery] = useState({ status: "active", offset: 0, version: 0 });
   const [loaded, setPage] = useState<{ generation: number; data: Page<T> } | null>(null);
   const page = loaded?.generation === generation ? loaded.data : null;
-  const [error, setError] = useState<string | null>(null);
+  // Kept with its generation, so that an error from before does not stand in for the new read.
+  const [failed, setError] = useState<{ generation: number; message: string } | null>(null);
+  const error = failed?.generation === generation ? failed.message : null;
 
   useEffect(() => {
     let stale = false;
     void call<Page<T>>(`${endpoint}?status=${query.status}&limit=${PAGE_SIZE}&offset=${query.offset}`).then((result) => {
       if (stale) return;
-      if (!result.ok) return setError(describeFailure(result));
+      if (!result.ok) return setError({ generation, message: describeFailure(result) });
       setError(null);
       // A revocation can empty the last page.
       if (result.data.items.length === 0 && query.offset > 0) {

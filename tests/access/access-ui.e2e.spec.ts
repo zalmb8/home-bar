@@ -27,6 +27,13 @@ const COCKTAIL = "Zyxwv Sentinel Negroni";
 const REVIEW = "Qponm sentinel review text";
 const EPOCH = 987_654;
 const LABEL_FIELD = "Label (only Co-Hosts see it)";
+// The privacy headers every API response is checked for.
+const STUB_HEADERS = {
+  "cache-control": "no-store",
+  vary: "Authorization, Cookie",
+  "x-request-id": "req_stub",
+  "x-robots-tag": "noindex, nofollow",
+};
 const ENTRY_NOTICE = "That link or QR code has expired or is no longer valid.";
 
 interface Problems {
@@ -939,6 +946,7 @@ test.describe("printed guest codes", () => {
     await assertLayout(page);
     await dialog.getByRole("button", { name: "Back" }).click();
     await expect(screenQr(page)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Print sign" })).toBeFocused();
     await dialog.getByRole("button", { name: "Revoke", exact: true }).click();
     expect(sent("DELETE", /^\/api\/v1\/access\/printed-codes\//)).toHaveLength(0);
     await dialog.getByRole("button", { name: "Revoke code" }).click();
@@ -1066,15 +1074,111 @@ test.describe("printed guest codes", () => {
       route.fulfill({
         status: 503,
         json: { error: { code: "SERVICE_UNAVAILABLE" } },
-        headers: {
-          "cache-control": "no-store",
-          vary: "Authorization, Cookie",
-          "x-request-id": "req_stub",
-          "x-robots-tag": "noindex, nofollow",
-        },
+        headers: STUB_HEADERS,
       }),
     );
     await page.reload({ waitUntil: "networkidle" });
     await expect(page.getByRole("alert").filter({ hasText: "Something went wrong." })).toBeVisible();
+  });
+
+  const MAYBE_REVOKED = "The code may have been revoked. Check the list.";
+
+  for (const { name, lost, read } of [
+    { name: "a revoke followed by a failed list read", lost: false, read: "fails" },
+    { name: "a lost revoke response followed by a failed list read", lost: true, read: "fails" },
+    { name: "a revoke followed by a slow list read", lost: false, read: "is slow" },
+  ]) {
+    test(`${name} leaves nothing to view or print`, async ({ page, context, problems }) => {
+      await signInCoHost(context);
+      await page.goto("/admin/access", { waitUntil: "networkidle" });
+      await createCode(page, "Shelf sign");
+      const [row] = await query<{ id: string }>("SELECT id FROM printed_guest_codes");
+      const remove = `${codes}/${row!.id}`;
+      if (lost) {
+        problems.expectAbort(remove);
+        await page.route(`**${remove}`, async (route) => {
+          await route.fetch();
+          await route.abort();
+        });
+      }
+      let release = () => {};
+      const released = new Promise<void>((resolve) => (release = resolve));
+      if (read === "fails") problems.expectHttp(503, codes);
+      await page.route(`**${codes}?*`, async (route) => {
+        if (read === "fails") {
+          return route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } }, headers: STUB_HEADERS });
+        }
+        await released;
+        await route.continue();
+      });
+
+      await view(page).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Revoke", exact: true }).click();
+      await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await dialog.getByRole("button", { name: "Revoke code" }).click();
+      await expect(dialog).toHaveCount(0);
+
+      await expect(view(page)).toHaveCount(0);
+      await expect(page.getByTestId("print-sign")).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Shelf sign" })).toHaveCount(0);
+      await expect(page.getByText("Printed code created.")).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Printed QR codes", level: 2 })).toBeFocused();
+      // Once inline and once in the toast.
+      await expect(page.getByText(MAYBE_REVOKED)).toHaveCount(lost ? 2 : 0);
+      if (read === "fails") {
+        await expect(page.getByRole("alert").filter({ hasText: "Something went wrong." })).toBeVisible();
+        await expect(page.getByText("Loading printed codes…")).toHaveCount(0);
+      } else {
+        await expect(page.getByText("Loading printed codes…")).toHaveCount(1);
+        release();
+        await expect(page.getByText("No printed codes yet.")).toBeVisible();
+      }
+      await assertLayout(page);
+    });
+  }
+
+  test("a refused revocation keeps the rows", async ({ page, context, problems }) => {
+    await signInCoHost(context);
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await createCode(page, "Shelf sign");
+    const [row] = await query<{ id: string }>("SELECT id FROM printed_guest_codes");
+    const remove = `${codes}/${row!.id}`;
+    problems.expectHttp(404, remove);
+    await page.route(`**${remove}`, (route) =>
+      route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } }, headers: STUB_HEADERS }),
+    );
+    await page.getByRole("button", { name: "Revoke", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Revoke code" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(view(page)).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "revoke the printed code" })).toBeVisible();
+  });
+
+  test("a Sheet whose row left the page stays closed when the row comes back", async ({ page, context }) => {
+    await signInCoHost(context);
+    await query(
+      `INSERT INTO printed_guest_codes (id, label, access_epoch, created_by_label, created_at)
+       SELECT gen_random_uuid(), 'Sign ' || n, (SELECT access_epoch FROM guest_access_policy WHERE id = 1),
+         'Casey Host', now() - n * interval '1 minute' FROM generate_series(1, 20) AS n`,
+    );
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(`**${codes}`, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await released;
+      await route.continue();
+    });
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await page.getByLabel(LABEL_FIELD).fill("Newest sign");
+    await page.getByRole("button", { name: "Create printed code" }).click();
+    // The oldest row, which the new code pushes onto the second page.
+    await view(page).last().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    release();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByRole("button", { name: "Next" }).click();
+    await expect(page.getByRole("heading", { name: "Sign 20", level: 3 })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 });
