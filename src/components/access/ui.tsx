@@ -120,10 +120,14 @@ interface Page<T> {
   pagination: { total: number; offset: number; hasMore: boolean };
 }
 
-/** A status-filtered, paginated admin list. */
-export function useAdminList<T>(endpoint: string, call: ReturnType<typeof useAdminApi>["call"]) {
+/**
+ * A status-filtered, paginated admin list. Changing `generation` hides the rows on screen in the same
+ * render and reads them again, for when something has made them all stale.
+ */
+export function useAdminList<T>(endpoint: string, call: ReturnType<typeof useAdminApi>["call"], generation = 0) {
   const [query, setQuery] = useState({ status: "active", offset: 0, version: 0 });
-  const [page, setPage] = useState<Page<T> | null>(null);
+  const [loaded, setPage] = useState<{ generation: number; data: Page<T> } | null>(null);
+  const page = loaded?.generation === generation ? loaded.data : null;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -135,12 +139,12 @@ export function useAdminList<T>(endpoint: string, call: ReturnType<typeof useAdm
       // A revocation can empty the last page.
       if (result.data.items.length === 0 && query.offset > 0) {
         setQuery((current) => ({ ...current, offset: Math.max(0, current.offset - PAGE_SIZE) }));
-      } else setPage(result.data);
+      } else setPage({ generation, data: result.data });
     });
     return () => {
       stale = true;
     };
-  }, [endpoint, call, query]);
+  }, [endpoint, call, query, generation]);
 
   return {
     page,
