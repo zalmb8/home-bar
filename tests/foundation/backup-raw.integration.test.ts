@@ -94,6 +94,11 @@ async function seed(client: pg.Client): Promise<void> {
      VALUES ($1, 'abcd1234', $2, 'moderator', 'admin', '1', $3, 'Casey', now() + interval '30 days')`,
     [id.token, hash("api-token"), id.cohost],
   );
+  await run(
+    `INSERT INTO printed_guest_codes (id, label, access_epoch, created_by_user_id, created_by_label)
+     VALUES ($1, 'printed-code-sentinel', 4, $2, 'Casey')`,
+    [randomUUID(), id.cohost],
+  );
   await run("INSERT INTO rate_limit_buckets (bucket_key, count, window_start) VALUES ('entry:192.0.2.1', 1, now())");
   await run(
     `INSERT INTO idempotency_keys (actor_key, idempotency_key, method, path, request_sha256, status_code,
@@ -449,7 +454,7 @@ describe("T17: fresh-database restore", () => {
     });
   });
 
-  it("leaves all 8 excluded tables empty", async () => {
+  it("leaves all 9 excluded tables empty", async () => {
     await withClient(restored!.url, async (client) => {
       for (const table of EXCLUDED_TABLES) {
         const { rows } = await client.query(`SELECT count(*)::int AS n FROM public.${table}`);

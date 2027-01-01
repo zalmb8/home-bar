@@ -1,12 +1,19 @@
 // CMP-001 access, House Code, Invite Link and Display Pairing services (CTR-002, DOM-002, STR-010),
 // plus the small HTTP helpers their route handlers share.
 import { createHmac, hkdfSync } from "node:crypto";
-import { and, count, desc, eq, gt, inArray, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { v7 as uuidv7 } from "uuid";
 import type { z } from "zod";
 
 import { getDb, type DbExecutor, type DbTransaction } from "@/db";
-import { displayPairingCodes, guestAccessPolicy, promotionDisplaySessions, userSessions } from "@/db/schema/access";
+import {
+  displayPairingCodes,
+  guestAccessPolicy,
+  printedGuestCodes,
+  promotionDisplaySessions,
+  userSessions,
+  type PrintedGuestCodeRow,
+} from "@/db/schema/access";
 import { getEnv } from "@/env";
 import {
   COOKIE_DISPLAY_TTL_SECONDS,
@@ -46,8 +53,10 @@ import {
   sha256Bytes,
   signGuestPassToken,
   signInviteLinkToken,
+  signPrintedCodeToken,
   verifyHouseCode,
   verifyInviteLinkToken,
+  verifyPrintedCodeToken,
   verifyRollingQrToken,
   type GuestPassPayload,
 } from "./crypto";
@@ -226,7 +235,11 @@ export function issueGuestPass(accessEpoch: number, src: GuestPassPayload["src"]
   };
 }
 
-export type EntryRedemption = { ok: false } | { ok: true; accessEpoch: number; cocktailId: string | null };
+export type EntryRedemption =
+  // `genuine`: we signed this token, so refusing it is not a guess and is not counted as one.
+  | { ok: false; genuine?: boolean }
+  // `admitted` runs once the visitor is let in; it must not reject.
+  | { ok: true; accessEpoch: number; cocktailId: string | null; admitted?: () => Promise<void> };
 
 export async function redeemRollingQr(token: string, requestId?: string): Promise<EntryRedemption> {
   const accessEpoch = await readAccessEpoch(getDb(), requestId);
@@ -245,6 +258,41 @@ export async function redeemInviteLink(token: string, requestId?: string): Promi
   return verifyInviteLinkToken(token, accessEpoch).valid
     ? { ok: true, accessEpoch, cocktailId: null }
     : { ok: false };
+}
+
+const SCAN_WRITE_INTERVAL_MS = 60_000;
+
+/** Best effort and at most once a minute per code: recording a scan never refuses a guest. */
+async function recordPrintedCodeScan(id: string, requestId?: string): Promise<void> {
+  const now = new Date();
+  const table = printedGuestCodes;
+  try {
+    await getDb()
+      .update(table)
+      .set({ lastScannedAt: now })
+      .where(
+        and(
+          eq(table.id, id),
+          isNull(table.revokedAt),
+          or(isNull(table.lastScannedAt), lt(table.lastScannedAt, new Date(now.getTime() - SCAN_WRITE_INTERVAL_MS))),
+        ),
+      );
+  } catch (error) {
+    logDbWarning("printed_code_scan_write_failed", error, requestId);
+  }
+}
+
+export async function redeemPrintedCode(token: string, requestId?: string): Promise<EntryRedemption> {
+  const accessEpoch = await readAccessEpoch(getDb(), requestId);
+  const result = verifyPrintedCodeToken(token, accessEpoch);
+  if (!result.valid) return { ok: false, genuine: result.reason === "epoch_mismatch" };
+  const { id, ep } = result.payload;
+  const [row] = await getDb().select().from(printedGuestCodes).where(eq(printedGuestCodes.id, id));
+  if (!row || row.accessEpoch !== ep || row.revokedAt !== null) return { ok: false, genuine: true };
+  // Skips an UPDATE that would match nothing. Its own condition still settles concurrent scans.
+  const scanDue = row.lastScannedAt === null || Date.now() - row.lastScannedAt.getTime() > SCAN_WRITE_INTERVAL_MS;
+  const admitted = scanDue ? () => recordPrintedCodeScan(id, requestId) : undefined;
+  return { ok: true, accessEpoch, cocktailId: null, admitted };
 }
 
 /** Takes the caller's transaction: a second pool connection inside one could exhaust the pool. */
@@ -718,6 +766,130 @@ export async function revokeAllDisplays() {
 }
 
 // ---------------------------------------------------------------------------
+// Printed guest codes
+// ---------------------------------------------------------------------------
+
+export type PrintedCodeStatus = "active" | "revoked" | "ended";
+
+/** The only place a code becomes JSON. Only an active code has a URL. */
+function printedCodeItem(row: PrintedGuestCodeRow, accessEpoch: number) {
+  const status: PrintedCodeStatus =
+    row.revokedAt !== null ? "revoked" : row.accessEpoch !== accessEpoch ? "ended" : "active";
+  return {
+    id: row.id,
+    label: row.label,
+    status,
+    entryUrl:
+      status === "active"
+        ? `${getEnv().APP_ORIGIN}/enter/print?t=${signPrintedCodeToken({ id: row.id, ep: row.accessEpoch })}`
+        : null,
+    createdAt: toIsoUtcSeconds(row.createdAt),
+    createdByLabel: row.createdByLabel,
+    lastScannedAt: row.lastScannedAt && toIsoUtcSeconds(row.lastScannedAt),
+    revokedAt: row.revokedAt && toIsoUtcSeconds(row.revokedAt),
+  };
+}
+
+async function insertPrintedCode(tx: DbTransaction, auth: AuthContext, label: string) {
+  await assertSessionStillLive(tx, auth);
+  // The share lock holds off a House Code rotation until this code has committed with the current epoch.
+  const [policy] = await tx
+    .select({ accessEpoch: guestAccessPolicy.accessEpoch })
+    .from(guestAccessPolicy)
+    .where(eq(guestAccessPolicy.id, 1))
+    .for("share");
+  if (!policy) throw failClosed("GUEST_ACCESS_POLICY_MISSING", auth.requestId);
+  const [row] = await tx
+    .insert(printedGuestCodes)
+    .values({
+      id: uuidv7(),
+      label,
+      accessEpoch: policy.accessEpoch,
+      createdByUserId: auth.userProfileId,
+      createdByLabel: actorLabel(auth),
+      createdAt: new Date(),
+    })
+    .returning();
+  return printedCodeItem(row!, policy.accessEpoch);
+}
+
+async function readPrintedCode(id: string, requestId: string) {
+  const accessEpoch = await readAccessEpoch(getDb(), requestId);
+  const [row] = await getDb().select().from(printedGuestCodes).where(eq(printedGuestCodes.id, id));
+  if (!row) throw notFound();
+  return printedCodeItem(row, accessEpoch);
+}
+
+/**
+ * The entry URL is never stored, so the cached response holds `null` and a replay rebuilds the item
+ * from the row, as it is now.
+ */
+export async function createPrintedCode(input: {
+  auth: AuthContext;
+  idempotencyKey: string | null;
+  path: string;
+  rawBody: string;
+  label: string;
+}) {
+  const outcome = await withIdempotencyKey({
+    actorKey: actorOf(input.auth).key,
+    idempotencyKey: input.idempotencyKey,
+    method: "POST",
+    path: input.path,
+    requestFingerprint: input.rawBody,
+    requestId: input.auth.requestId,
+    sanitizeForCache: (item: ReturnType<typeof printedCodeItem>) => ({ ...item, entryUrl: null }),
+    execute: async (tx) => ({ statusCode: 201, body: await insertPrintedCode(tx, input.auth, input.label) }),
+  });
+  if (!outcome.replayed) return { status: outcome.statusCode, body: outcome.body };
+  const { id } = outcome.body as { id: string };
+  return { status: outcome.statusCode, body: await readPrintedCode(id, input.auth.requestId) };
+}
+
+export async function listPrintedCodes(
+  params: { limit: number; offset: number; status: PrintedCodeStatus | "all" },
+  requestId: string,
+) {
+  const accessEpoch = await readAccessEpoch(getDb(), requestId);
+  const table = printedGuestCodes;
+  const filters: Record<PrintedCodeStatus | "all", SQL | undefined> = {
+    active: and(isNull(table.revokedAt), eq(table.accessEpoch, accessEpoch)),
+    ended: and(isNull(table.revokedAt), ne(table.accessEpoch, accessEpoch)),
+    revoked: isNotNull(table.revokedAt),
+    all: undefined,
+  };
+  const where = filters[params.status];
+  const rows = await getDb()
+    .select()
+    .from(table)
+    .where(where)
+    .orderBy(desc(table.createdAt), desc(table.id))
+    .limit(params.limit)
+    .offset(params.offset);
+  const [total] = await getDb().select({ value: count() }).from(table).where(where);
+  const items = rows.map((row) => printedCodeItem(row, accessEpoch));
+  return buildPaginatedResponse(items, total!.value, params);
+}
+
+export async function revokePrintedCode(id: string) {
+  if (!UUID_V7.test(id)) throw badRequest("The printed code id is malformed.", { reason: "invalid_id" });
+  const table = printedGuestCodes;
+  const [revoked] = await getDb()
+    .update(table)
+    .set({ revokedAt: new Date() })
+    .where(and(eq(table.id, id), isNull(table.revokedAt)))
+    .returning({ revokedAt: table.revokedAt });
+  const [row] = revoked ? [revoked] : await getDb().select({ revokedAt: table.revokedAt }).from(table).where(eq(table.id, id));
+  if (!row) throw notFound();
+  return {
+    id: id.toLowerCase(),
+    status: "revoked",
+    alreadyRevoked: !revoked,
+    revokedAt: toIsoUtcSeconds(row.revokedAt!),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Entry redirects
 // ---------------------------------------------------------------------------
 
@@ -757,8 +929,10 @@ function seeOther(location: string, requestId: string, cookies: string[] = []) {
   return new Response(null, { status: 303, headers });
 }
 
-/** `GET /enter/{qr,invite}`: redeems `?t=` and always redirects the token out of the URL bar. */
-export async function handleEntry(request: Request, source: "qr" | "invite"): Promise<Response> {
+const REDEEMERS = { qr: redeemRollingQr, invite: redeemInviteLink, print: redeemPrintedCode };
+
+/** `GET /enter/{qr,invite,print}`: redeems `?t=` and always redirects the token out of the URL bar. */
+export async function handleEntry(request: Request, source: keyof typeof REDEEMERS): Promise<Response> {
   const requestId = getRequestId(request);
   try {
     const key = `entry:${extractClientIp(request.headers, requestId)}`;
@@ -770,10 +944,9 @@ export async function handleEntry(request: Request, source: "qr" | "invite"): Pr
     }
 
     const token = new URL(request.url).searchParams.get("t") ?? "";
-    const redeem = source === "qr" ? redeemRollingQr : redeemInviteLink;
-    const redemption = await redeem(token, requestId);
+    const redemption = await REDEEMERS[source](token, requestId);
     if (!redemption.ok) {
-      await recordDbBucketFailure(key, ENTRY_LIMIT, WINDOW_SECONDS);
+      if (!redemption.genuine) await recordDbBucketFailure(key, ENTRY_LIMIT, WINDOW_SECONDS);
       return seeOther("/gate?error=entry_invalid", requestId);
     }
 
@@ -784,6 +957,7 @@ export async function handleEntry(request: Request, source: "qr" | "invite"): Pr
     if (!result.ok || result.auth.principalType !== "COHOST_BROWSER") {
       cookies.push(issueGuestPass(redemption.accessEpoch, source).cookie);
     }
+    await redemption.admitted?.();
 
     const { cocktailId } = redemption;
     const location =

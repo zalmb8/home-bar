@@ -40,6 +40,7 @@ describe("proxy headers", () => {
     ["/api/v1/cocktails", "strict-origin-when-cross-origin"],
     ["/enter/qr", "no-referrer"],
     ["/enter/invite", "no-referrer"],
+    ["/enter/print", "no-referrer"],
     ["/auth/google/callback", "no-referrer"],
   ])("sets the Referrer-Policy for %s", (pathname, policy) => {
     expect(run(pathname).headers.get("referrer-policy")).toBe(policy);
@@ -54,6 +55,7 @@ describe("proxy headers", () => {
     "/api/v1/cocktails",
     "/enter/qr",
     "/enter/invite",
+    "/enter/print",
     "/auth/google/callback",
     "/promotion-sw.js",
   ])("forbids framing and sends the Content-Security-Policy on %s", (pathname) => {
@@ -94,6 +96,7 @@ describe("proxy matcher", () => {
     "/admin/tokens",
     "/enter/qr",
     "/enter/invite",
+    "/enter/print",
     "/auth/google/callback",
     "/api/v1/cocktails",
     "/api/v1/cocktails/abc",
