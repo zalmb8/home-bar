@@ -56,6 +56,7 @@ export async function resetAccessState(): Promise<void> {
     "user_sessions",
     "rate_limit_buckets",
     "idempotency_keys",
+    "printed_guest_codes",
   ];
   for (const table of tables) await query(`DELETE FROM ${table}`);
   await query("DELETE FROM user_profiles WHERE google_sub LIKE 'e2e-%'");

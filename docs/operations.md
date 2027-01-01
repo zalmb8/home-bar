@@ -149,7 +149,7 @@ From [`outbox.ts`](../src/modules/media/outbox.ts):
 
 ## Backups
 
-There are two formats. Both are private data (household names, Google account IDs, reviews, photos); neither contains emails or secrets.
+There are two formats. Both are private data (household names, Google account IDs, reviews, photos); neither contains emails or secrets. Neither holds credential tables such as sessions, API Tokens or printed guest codes.
 
 - **Application export:** a signed-in Co-Host downloads a `.tar.gz` from `/admin/export`. It needs the app running. It is for portability: the repository has no importer. For a restorable backup, use the raw backup.
 - **Raw backup:** [`scripts/backup-raw.sh`](../scripts/backup-raw.sh), below. It works when the app is down.

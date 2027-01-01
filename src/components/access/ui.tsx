@@ -120,27 +120,33 @@ interface Page<T> {
   pagination: { total: number; offset: number; hasMore: boolean };
 }
 
-/** A status-filtered, paginated admin list. */
-export function useAdminList<T>(endpoint: string, call: ReturnType<typeof useAdminApi>["call"]) {
+/**
+ * A status-filtered, paginated admin list. Changing `generation` hides the rows on screen in the same
+ * render and reads them again, for when something has made them all stale.
+ */
+export function useAdminList<T>(endpoint: string, call: ReturnType<typeof useAdminApi>["call"], generation = 0) {
   const [query, setQuery] = useState({ status: "active", offset: 0, version: 0 });
-  const [page, setPage] = useState<Page<T> | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loaded, setPage] = useState<{ generation: number; data: Page<T> } | null>(null);
+  const page = loaded?.generation === generation ? loaded.data : null;
+  // Kept with its generation, so that an error from before does not stand in for the new read.
+  const [failed, setError] = useState<{ generation: number; message: string } | null>(null);
+  const error = failed?.generation === generation ? failed.message : null;
 
   useEffect(() => {
     let stale = false;
     void call<Page<T>>(`${endpoint}?status=${query.status}&limit=${PAGE_SIZE}&offset=${query.offset}`).then((result) => {
       if (stale) return;
-      if (!result.ok) return setError(describeFailure(result));
+      if (!result.ok) return setError({ generation, message: describeFailure(result) });
       setError(null);
       // A revocation can empty the last page.
       if (result.data.items.length === 0 && query.offset > 0) {
         setQuery((current) => ({ ...current, offset: Math.max(0, current.offset - PAGE_SIZE) }));
-      } else setPage(result.data);
+      } else setPage({ generation, data: result.data });
     });
     return () => {
       stale = true;
     };
-  }, [endpoint, call, query]);
+  }, [endpoint, call, query, generation]);
 
   return {
     page,

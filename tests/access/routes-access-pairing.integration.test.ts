@@ -342,6 +342,9 @@ describe("T18 House Code", () => {
       const res = await rotateWith({ cookie, body });
       expect([res.status, res.code]).toEqual([409, "CONFIRMATION_REQUIRED"]);
       expect(res.body.error.details.requiredField).toBe("confirmEpochRotation");
+      expect(res.body.error.details.impact).toBe(
+        "invalidates_guest_passes_invite_links_rolling_qr_tokens_and_printed_guest_codes",
+      );
     }
     for (const houseCode of ["   ", "abcde", `  ${"x".repeat(11)}  `, "x".repeat(65)]) {
       const res = await rotateWith({ cookie, body: { houseCode, confirmEpochRotation: true } });

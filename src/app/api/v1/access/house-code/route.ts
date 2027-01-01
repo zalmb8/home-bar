@@ -21,7 +21,7 @@ export const POST = (request: Request): Promise<Response> =>
     if (input.confirmEpochRotation !== true) {
       throw conflict("CONFIRMATION_REQUIRED", "Rotating the House Code must be confirmed.", {
         requiredField: "confirmEpochRotation",
-        impact: "invalidates_guest_passes_invite_links_and_rolling_qr_tokens",
+        impact: "invalidates_guest_passes_invite_links_rolling_qr_tokens_and_printed_guest_codes",
       });
     }
     const outcome = await rotateHouseCodeIdempotent({

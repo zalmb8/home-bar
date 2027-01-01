@@ -4,9 +4,19 @@ import { encode } from "uqr";
 const QUIET_ZONE = 4;
 
 /** A QR code drawn locally as one SVG path, dark on light. No canvas, no image service. */
-export function QrCodeSvg({ value, label, className }: { value: string; label: string; className?: string }) {
+export function QrCodeSvg({
+  value,
+  label,
+  className,
   // A screen is never smudged or torn, so the lowest error correction buys the largest modules.
-  const { data, size } = encode(value, { ecc: "L", border: QUIET_ZONE });
+  ecc = "L",
+}: {
+  value: string;
+  label: string;
+  className?: string;
+  ecc?: "L" | "M" | "Q" | "H";
+}) {
+  const { data, size } = encode(value, { ecc, border: QUIET_ZONE });
   let path = "";
   data.forEach((row, y) => {
     for (let x = 0; x < row.length; x += 1) {
