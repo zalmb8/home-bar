@@ -188,6 +188,14 @@ test.afterAll(async () => {
   for (const directory of mediaDirectories) await rm(directory, { recursive: true, force: true });
 });
 
+/** The colour of the pixel that `point` picks in a screenshot of `target`, given the image's size. */
+async function screenshotPixel(target: Locator, point: (width: number, height: number) => [x: number, y: number]) {
+  const { data, info } = await sharp(await target.screenshot()).raw().toBuffer({ resolveWithObject: true });
+  const [x, y] = point(info.width, info.height);
+  const start = (y * info.width + x) * info.channels;
+  return [...data.subarray(start, start + 3)];
+}
+
 test.describe("T27 viewer and detail", () => {
   const ids = { negroni: "", goose: "", mule: "" };
 
@@ -561,6 +569,27 @@ test.describe("#351 featured drink, house favourites and quick flavor chips", ()
     }
   });
 
+  test("draws the spotlight card's focus ring over its photo panel", async ({ page }) => {
+    await feature(await drink("Alpha"));
+    await page.goto("/");
+    const link = spotlight(page).getByRole("link");
+    // Tabbing away and back makes the focus a keyboard one, so `:focus-visible` applies.
+    await link.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(link).toBeFocused();
+    // The photo panel is on the left: 1px inside the left edge, and 1px inside the top edge above it.
+    const edges = async () => [
+      await screenshotPixel(link, (_, height) => [1, Math.floor(height / 2)]),
+      await screenshotPixel(link, () => [50, 1]),
+    ];
+    // --color-accent; polled because the ring's colour transitions in.
+    await expect.poll(edges).toEqual([
+      [255, 154, 92],
+      [255, 154, 92],
+    ]);
+  });
+
   test("spotlights the featured drink with its note as plain text", async ({ page }) => {
     const problems = watchProblems(page);
     await photo(await drink("Alpha"), await heavyPhoto());
@@ -848,10 +877,7 @@ test.describe("#399 the scroll-aware edge fade on horizontal strips", () => {
     await page.keyboard.press("Shift+Tab");
     await expect(link).toBeFocused();
     /** The colour 1px inside the card's top edge, where the photo panel is. */
-    const topEdge = async () => {
-      const { data, info } = await sharp(await link.screenshot()).raw().toBuffer({ resolveWithObject: true });
-      return [...data.subarray((info.width + Math.floor(info.width / 2)) * info.channels).subarray(0, 3)];
-    };
+    const topEdge = () => screenshotPixel(link, (width) => [Math.floor(width / 2), 1]);
     // --color-accent; polled because the ring's colour transitions in.
     await expect.poll(topEdge).toEqual([255, 154, 92]);
   });

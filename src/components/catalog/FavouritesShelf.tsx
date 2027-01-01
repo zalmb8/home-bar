@@ -7,8 +7,9 @@ import { CardPhoto, RatingSummary } from "./CocktailCard";
 import { ScrollFadeStrip } from "./ScrollFadeStrip";
 import type { CatalogDiscovery, CocktailCard as Card } from "./types";
 
+// Both cards' photo panels paint over the link's inset outline, so the `::after` draws the ring again above them.
 const linkClasses =
-  "h-full scroll-mt-32 rounded-xl transition-colors duration-(--duration-press) ease-standard hover:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent active:bg-surface-pressed";
+  "relative h-full scroll-mt-32 rounded-xl transition-colors duration-(--duration-press) ease-standard hover:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent active:bg-surface-pressed focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:rounded-xl focus-visible:after:border-2 focus-visible:after:border-accent";
 
 /** The note is Co-Host text, so it is only ever rendered as a text node. */
 function Spotlight({ card, note }: { card: Card; note: string | null }) {
@@ -39,11 +40,7 @@ function ShelfCard({ card, featured }: { card: Card; featured: boolean }) {
     <article
       className={`h-full overflow-hidden rounded-xl border bg-surface ${featured ? "border-accent/65" : "border-border-subtle"}`}
     >
-      {/* The photo panel paints over the link's inset outline, so the ring is drawn again above it. */}
-      <CatalogCardLink
-        href={`/cocktails/${card.id}`}
-        className={`relative flex flex-col focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:rounded-xl focus-visible:after:border-2 focus-visible:after:border-accent ${linkClasses}`}
-      >
+      <CatalogCardLink href={`/cocktails/${card.id}`} className={`flex flex-col ${linkClasses}`}>
         <div className="relative aspect-[16/10] w-full overflow-hidden bg-bg">
           {/* The pill takes the panel's top line, so the featured panel leaves the spirit out. */}
           <CardPhoto card={card} eager={false} compact baseSpirit={featured ? null : card.baseSpirit} />
