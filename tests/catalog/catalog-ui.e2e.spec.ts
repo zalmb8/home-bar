@@ -731,6 +731,205 @@ test.describe("#351 featured drink, house favourites and quick flavor chips", ()
   });
 });
 
+test.describe("#399 the scroll-aware edge fade on horizontal strips", () => {
+  const chipStrip = (page: Page) => page.getByTestId("quick-mood-chips");
+  const shelfStrip = (page: Page) => page.getByTestId("favourites-shelf");
+
+  /** Both strips overflow a 360px screen with this seed; the chips alone fit when there are only two. */
+  async function seed(flavors = ["sour", "sweet", "bitter", "herbaceous", "smoky", "tropical"]) {
+    await resetCatalog();
+    await query("UPDATE catalog_feature_settings SET featured_cocktail_id = NULL, featured_note = NULL");
+    const gin = await ingredient("Gin");
+    const author = await seedProfile("Fade Rater", "e2e-fade-rater@example.com");
+    for (const [index, flavor] of flavors.entries()) {
+      const id = await cocktail(`Fade Drink ${index}`, [{ ingredientId: gin }], { flavors: [flavor] });
+      if (index < 5) {
+        await query("INSERT INTO reviews (id, cocktail_id, author_user_id, rating_half_stars) VALUES ($1, $2, $3, 10)", [
+          uuidv7(),
+          id,
+          author,
+        ]);
+      }
+    }
+  }
+
+  /** The two fade widths as computed, and whether a mask is applied at all. */
+  const fade = (strip: Locator) =>
+    strip.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        start: style.getPropertyValue("--scroll-fade-start"),
+        end: style.getPropertyValue("--scroll-fade-end"),
+        masked: style.maskImage.startsWith("linear-gradient"),
+      };
+    });
+
+  const scrollTo = (strip: Locator, fraction: number) =>
+    strip.evaluate((element, at) => {
+      element.scrollLeft = (element.scrollWidth - element.clientWidth) * at;
+    }, fraction);
+
+  const overflow = (strip: Locator) => strip.evaluate((element) => element.scrollWidth - element.clientWidth);
+
+  async function expectFadesByPosition(strip: Locator) {
+    expect(await overflow(strip)).toBeGreaterThan(80);
+    for (const [fraction, start, end] of [
+      [0, "0px", "32px"],
+      [0.5, "32px", "32px"],
+      [1, "32px", "0px"],
+      [0, "0px", "32px"],
+    ] as const) {
+      await scrollTo(strip, fraction);
+      await expect.poll(() => fade(strip), `at ${fraction}`).toEqual({ start, end, masked: true });
+    }
+  }
+
+  test.beforeEach(async ({ context }) => {
+    await resetCatalog();
+    await guest(context);
+  });
+
+  for (const reducedMotion of ["no-preference", "reduce"] as const) {
+    test(`fades only the edges with more beyond them (motion: ${reducedMotion})`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion });
+      await seed();
+      await page.goto("/");
+      await expectFadesByPosition(chipStrip(page));
+      await expectFadesByPosition(shelfStrip(page));
+      await fitsPhone(page);
+    });
+  }
+
+  test("fades nothing when everything fits", async ({ page }) => {
+    await seed(["sour", "sweet"]);
+    await page.goto("/");
+    expect(await overflow(chipStrip(page))).toBe(0);
+    await expect.poll(() => fade(chipStrip(page))).toMatchObject({ start: "0px", end: "0px" });
+
+    await seed();
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.goto("/");
+    for (const strip of [chipStrip(page), shelfStrip(page)]) {
+      expect(await overflow(strip)).toBe(0);
+      await expect.poll(() => fade(strip)).toMatchObject({ start: "0px", end: "0px" });
+    }
+  });
+
+  test("hides the scrollbar on a touch screen", async ({ page }) => {
+    await seed();
+    await page.goto("/");
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    for (const strip of [chipStrip(page), shelfStrip(page)]) {
+      await expect(strip).toHaveCSS("scrollbar-width", "none");
+      await expect(strip).toHaveCSS("padding-bottom", "4px");
+    }
+  });
+
+  test("keeps a thin scrollbar clear of the content for a mouse", async ({ browser, context: signedIn }) => {
+    await seed();
+    const context = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: false, isMobile: false });
+    // Signing in again would reset the access state under the reviews just seeded.
+    await context.addCookies(await signedIn.cookies());
+    const page = await context.newPage();
+    await page.goto(`${ORIGIN}/`);
+    for (const strip of [chipStrip(page), shelfStrip(page)]) {
+      await expect(strip).toHaveCSS("scrollbar-width", "thin");
+      await expect(strip).toHaveCSS("padding-bottom", "10px");
+    }
+    await expectFadesByPosition(chipStrip(page));
+    await context.close();
+  });
+
+  test("draws a shelf card's focus ring over its photo panel", async ({ page }) => {
+    await seed();
+    await page.goto("/");
+    const link = shelfStrip(page).getByRole("link").first();
+    await shelfStrip(page).getByRole("link").nth(1).focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(link).toBeFocused();
+    /** The colour 1px inside the card's top edge, where the photo panel is. */
+    const topEdge = async () => {
+      const { data, info } = await sharp(await link.screenshot()).raw().toBuffer({ resolveWithObject: true });
+      return [...data.subarray((info.width + Math.floor(info.width / 2)) * info.channels).subarray(0, 3)];
+    };
+    // --color-accent; polled because the ring's colour transitions in.
+    await expect.poll(topEdge).toEqual([255, 154, 92]);
+  });
+
+  /** Focuses the link at `index` by keyboard. Load with `networkidle` first: the focus scroll needs hydration. */
+  async function tabTo(page: Page, links: Locator, index: number) {
+    await links.nth(1).focus();
+    await page.keyboard.press("Shift+Tab");
+    for (let step = 0; step < index; step++) await page.keyboard.press("Tab");
+    await expect(links.nth(index)).toBeFocused();
+  }
+
+  test("still scrolls by wheel while an item has keyboard focus", async ({ page }) => {
+    await seed();
+    await page.goto("/", { waitUntil: "networkidle" });
+    for (const strip of [chipStrip(page), shelfStrip(page)]) {
+      await tabTo(page, strip.getByRole("link"), 0);
+      const box = (await strip.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(150, 0);
+      const position = () => strip.evaluate((element) => element.scrollLeft);
+      await expect.poll(position).toBeGreaterThan(50);
+      // A snap back would come after the wheel settles.
+      await page.waitForTimeout(500);
+      expect(await position()).toBeGreaterThan(50);
+    }
+  });
+
+  test("opens a cut-off card clicked after keyboard focus", async ({ page }) => {
+    await seed();
+    await page.goto("/", { waitUntil: "networkidle" });
+    const links = shelfStrip(page).getByRole("link");
+    await tabTo(page, links, 3);
+    // The card before the focused one that the left edge cuts through.
+    let cut: { link: Locator; y: number; right: number } | undefined;
+    for (const link of (await links.all()).slice(0, 3)) {
+      const box = (await link.boundingBox())!;
+      if (box.x < 0 && box.x + box.width > 4) cut = { link, y: box.y + box.height / 2, right: box.x + box.width };
+    }
+    expect(cut, "a card is cut off on the left").toBeDefined();
+    const href = (await cut!.link.getAttribute("href"))!;
+    await page.mouse.click(cut!.right / 2, cut!.y);
+    await expect(page).toHaveURL(`${ORIGIN}${href}`);
+  });
+
+  test("never fades or clips a keyboard-focused item", async ({ page }) => {
+    await seed();
+    await page.goto("/", { waitUntil: "networkidle" });
+    for (const strip of [chipStrip(page), shelfStrip(page)]) {
+      const links = strip.getByRole("link");
+      const count = await links.count();
+      // Reach the first link by keyboard, so focus is visible from the start.
+      await links.nth(1).focus();
+      await page.keyboard.press("Shift+Tab");
+      for (const [key, order] of [
+        ["Tab", [...Array(count).keys()]],
+        ["Shift+Tab", [...Array(count).keys()].reverse()],
+      ] as const) {
+        for (const [step, index] of order.entries()) {
+          if (step > 0) await page.keyboard.press(key);
+          const link = links.nth(index);
+          await expect(link).toBeFocused();
+          await expect(strip).toHaveCSS("mask-image", "none");
+          // The nearer edge's margin; 4px is the chips' focus ring, outside the link.
+          await expect
+            .poll(async () => {
+              const [box, frame] = await Promise.all([link.boundingBox(), strip.boundingBox()]);
+              return Math.min(box!.x - frame!.x, frame!.x + frame!.width - (box!.x + box!.width));
+            }, `${key} ${index}`)
+            .toBeGreaterThanOrEqual(4);
+        }
+      }
+      await links.first().blur();
+      await expect.poll(() => fade(strip)).toMatchObject({ masked: true });
+    }
+  });
+});
+
 /** Loads `/` three times on throttled 4G: median LCP under 2s and no layout shift to speak of. */
 async function measurePaint(browser: Browser, label: string, shelfCount: number) {
   const paints: number[] = [];

@@ -92,6 +92,81 @@
 }
 
 /*
+ * The edge fade on a horizontal strip (#399): an edge fades only while there is more beyond it. The
+ * widths stay 0 when everything fits, because the scroll timeline is then inactive.
+ */
+@property --scroll-fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --scroll-fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes scroll-fade-start {
+  from {
+    --scroll-fade-start: 0px;
+  }
+  to {
+    --scroll-fade-start: 32px;
+  }
+}
+
+@keyframes scroll-fade-end {
+  from {
+    --scroll-fade-end: 32px;
+  }
+  to {
+    --scroll-fade-end: 0px;
+  }
+}
+
+/* Room for the thin scrollbar under the content. */
+.scroll-fade-x {
+  padding-bottom: 10px;
+}
+
+@supports (animation-timeline: scroll()) and (animation-range: 0% 100%) {
+  /*
+   * A position indicator, not motion: `!important` keeps it running under the reduced-motion rule
+   * below. Longhands only, as the `animation` shorthand resets the timeline and range.
+   */
+  .scroll-fade-x {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--scroll-fade-start),
+      #000 calc(100% - var(--scroll-fade-end)),
+      transparent
+    );
+    animation-name: scroll-fade-start, scroll-fade-end !important;
+    animation-duration: auto !important;
+    animation-timing-function: linear !important;
+    animation-fill-mode: both !important;
+    animation-timeline: scroll(self inline), scroll(self inline) !important;
+    animation-range:
+      0px 24px,
+      calc(100% - 24px) 100% !important;
+  }
+
+  /* Never fade a keyboard-focused item or its focus ring. */
+  .scroll-fade-x:has(:focus-visible) {
+    mask-image: none;
+  }
+
+  @media (pointer: coarse) {
+    .scroll-fade-x {
+      scrollbar-width: none;
+      padding-bottom: 4px;
+    }
+  }
+}
+
+/*
  * The printed guest sign (`PrintSign`) is a direct child of <body>. While one is mounted, printing
  * outputs it alone, black on white. Every rule is scoped to it, so other pages print as before.
  */
