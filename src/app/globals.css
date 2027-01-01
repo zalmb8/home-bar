@@ -130,23 +130,6 @@
   padding-bottom: 10px;
 }
 
-/*
- * A browser leaves a partly visible item where it is when it takes focus. Making the focused item the
- * only snap point brings it fully into view.
- */
-.scroll-fade-x:has(:focus-visible) {
-  scroll-snap-type: x mandatory;
-}
-
-.scroll-fade-x:has(:focus-visible) > * {
-  scroll-snap-align: none;
-}
-
-.scroll-fade-x > :focus-visible,
-.scroll-fade-x > :has(:focus-visible) {
-  scroll-snap-align: center;
-}
-
 @supports (animation-timeline: scroll()) and (animation-range: 0% 100%) {
   /*
    * A position indicator, not motion: `!important` keeps it running under the reduced-motion rule

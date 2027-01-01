@@ -856,9 +856,50 @@ test.describe("#399 the scroll-aware edge fade on horizontal strips", () => {
     await expect.poll(topEdge).toEqual([255, 154, 92]);
   });
 
+  /** Focuses the link at `index` by keyboard. Waits for hydration, which the focus scroll needs. */
+  async function tabTo(page: Page, links: Locator, index: number) {
+    await links.nth(1).focus();
+    await page.keyboard.press("Shift+Tab");
+    for (let step = 0; step < index; step++) await page.keyboard.press("Tab");
+    await expect(links.nth(index)).toBeFocused();
+  }
+
+  test("still scrolls by wheel while an item has keyboard focus", async ({ page }) => {
+    await seed();
+    await page.goto("/", { waitUntil: "networkidle" });
+    for (const strip of [chipStrip(page), shelfStrip(page)]) {
+      await tabTo(page, strip.getByRole("link"), 0);
+      const box = (await strip.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(150, 0);
+      const position = () => strip.evaluate((element) => element.scrollLeft);
+      await expect.poll(position).toBeGreaterThan(50);
+      // A snap back would come after the wheel settles.
+      await page.waitForTimeout(500);
+      expect(await position()).toBeGreaterThan(50);
+    }
+  });
+
+  test("opens a cut-off card clicked after keyboard focus", async ({ page }) => {
+    await seed();
+    await page.goto("/", { waitUntil: "networkidle" });
+    const links = shelfStrip(page).getByRole("link");
+    await tabTo(page, links, 3);
+    // The card before the focused one that the left edge cuts through.
+    let cut: { link: Locator; y: number; right: number } | undefined;
+    for (const link of (await links.all()).slice(0, 3)) {
+      const box = (await link.boundingBox())!;
+      if (box.x < 0 && box.x + box.width > 4) cut = { link, y: box.y + box.height / 2, right: box.x + box.width };
+    }
+    expect(cut, "a card is cut off on the left").toBeDefined();
+    const href = (await cut!.link.getAttribute("href"))!;
+    await page.mouse.click(cut!.right / 2, cut!.y);
+    await expect(page).toHaveURL(`${ORIGIN}${href}`);
+  });
+
   test("never fades or clips a keyboard-focused item", async ({ page }) => {
     await seed();
-    await page.goto("/");
+    await page.goto("/", { waitUntil: "networkidle" });
     for (const strip of [chipStrip(page), shelfStrip(page)]) {
       const links = strip.getByRole("link");
       const count = await links.count();
@@ -874,12 +915,13 @@ test.describe("#399 the scroll-aware edge fade on horizontal strips", () => {
           const link = links.nth(index);
           await expect(link).toBeFocused();
           await expect(strip).toHaveCSS("mask-image", "none");
-          const [box, frame] = [(await link.boundingBox())!, (await strip.boundingBox())!];
-          // 4px is the chips' focus ring, outside the link.
+          // The nearer edge's margin; 4px is the chips' focus ring, outside the link.
           await expect
-            .poll(async () => (await link.boundingBox())!.x - frame.x, `${key} ${index} left`)
+            .poll(async () => {
+              const [box, frame] = await Promise.all([link.boundingBox(), strip.boundingBox()]);
+              return Math.min(box!.x - frame!.x, frame!.x + frame!.width - (box!.x + box!.width));
+            }, `${key} ${index}`)
             .toBeGreaterThanOrEqual(4);
-          expect(box.x + box.width, `${key} ${index} right`).toBeLessThanOrEqual(frame.x + frame.width - 4);
         }
       }
       await links.first().blur();

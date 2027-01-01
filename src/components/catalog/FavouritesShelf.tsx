@@ -4,6 +4,7 @@ import { badgeClasses, textClass } from "@/components/ui";
 
 import { CatalogCardLink } from "./CatalogCardLink";
 import { CardPhoto, RatingSummary } from "./CocktailCard";
+import { ScrollFadeStrip } from "./ScrollFadeStrip";
 import type { CatalogDiscovery, CocktailCard as Card } from "./types";
 
 const linkClasses =
@@ -78,14 +79,14 @@ export function FavouritesShelf({ discovery }: { discovery: CatalogDiscovery }) 
         {featuredCocktailId === null ? "House favourites" : "Featured & favourites"}
       </h2>
       {/* Bleeds to the screen edges, so a cut-off card shows there is more to scroll. */}
-      <ul data-testid="favourites-shelf" className="scroll-fade-x -mx-4 flex snap-x snap-proximity scroll-px-4 gap-2.5 overflow-x-auto px-4">
+      <ScrollFadeStrip as="ul" data-testid="favourites-shelf" className="-mx-4 flex snap-x snap-proximity scroll-px-4 gap-2.5 overflow-x-auto px-4">
         {/* `relative` keeps each card's screen-reader text inside the rail, or it widens the page. */}
         {cards.map((card) => (
           <GateLandingSlot key={card.id} cardId={card.id} as="li" className="relative w-[148px] shrink-0 snap-start">
             <ShelfCard card={card} featured={card.id === featuredCocktailId} />
           </GateLandingSlot>
         ))}
-      </ul>
+      </ScrollFadeStrip>
     </section>
   );
 }

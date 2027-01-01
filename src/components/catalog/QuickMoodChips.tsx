@@ -2,6 +2,7 @@
 import { ChipLink } from "@/components/ui";
 
 import { hrefWith } from "./page-guard";
+import { ScrollFadeStrip } from "./ScrollFadeStrip";
 import type { CatalogFacets, CocktailSort } from "./types";
 
 type Group = "flavorProfile" | "tag";
@@ -39,10 +40,11 @@ export function QuickMoodChips({
 
   return (
     // The vertical padding keeps the focus ring inside the scrolling box.
-    <nav
+    <ScrollFadeStrip
+      as="nav"
       aria-label={group === "tag" ? "Quick tags" : "Quick flavors"}
       data-testid="quick-mood-chips"
-      className="scroll-fade-x -mx-4 -mt-1 flex scroll-px-4 gap-2 overflow-x-auto px-4 pt-1"
+      className="-mx-4 -mt-1 flex scroll-px-4 gap-2 overflow-x-auto px-4 pt-1"
     >
       {values.map(({ value }) => (
         <ChipLink
@@ -57,6 +59,6 @@ export function QuickMoodChips({
           {value}
         </ChipLink>
       ))}
-    </nav>
+    </ScrollFadeStrip>
   );
 }
