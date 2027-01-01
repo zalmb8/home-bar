@@ -25,6 +25,7 @@ import {
 } from "@/lib/http/errors";
 import { buildEntryRedirectHeaders, toIsoUtcSeconds } from "@/lib/http/headers";
 import { isValidApiTokenFormat, sha256Bytes, verifyGuestPassToken } from "./crypto";
+import { isDisplayExpired } from "./display-lifetime";
 import {
   checkDbBucket,
   consumeLruQuota,
@@ -45,7 +46,6 @@ import type { ApiTokenScope, AuthContext, AuthResult, PrincipalType, RoutePolicy
 const DAY_MS = 86_400_000;
 const SESSION_MAX_MS = 14 * DAY_MS;
 const SESSION_IDLE_MS = 7 * DAY_MS;
-const DISPLAY_IDLE_MS = 30 * DAY_MS;
 const TOK401_LIMIT = 20;
 const TOK401_WINDOW_SECONDS = 900;
 const SCOPE_RANK: Record<ApiTokenScope, number> = { read: 1, write: 2, admin: 3 };
@@ -203,7 +203,7 @@ async function readDisplaySession(attempt: Attempt, raw: string) {
     ? "DISPLAY_SESSION_INVALID"
     : display.revokedAt !== null
       ? "DISPLAY_SESSION_REVOKED"
-      : attempt.now.getTime() - (display.lastCheckInAt ?? display.createdAt).getTime() > DISPLAY_IDLE_MS
+      : isDisplayExpired(display, attempt.now)
         ? "DISPLAY_SESSION_EXPIRED"
         : null;
   if (code) {
@@ -222,6 +222,21 @@ function acceptDisplay(attempt: Attempt, display: Awaited<ReturnType<typeof read
   return auth;
 }
 
+/** Whether a stored sign-in session still counts. Writes that re-check a session use this too. */
+export function isUserSessionLive(
+  session: Pick<typeof userSessions.$inferSelect, "revokedAt" | "expiresAt" | "createdAt" | "lastSeenAt" | "deploymentGen">,
+  now: Date,
+): boolean {
+  const time = now.getTime();
+  return (
+    session.revokedAt === null &&
+    time < session.expiresAt.getTime() &&
+    time - session.createdAt.getTime() < SESSION_MAX_MS &&
+    time - session.lastSeenAt.getTime() <= SESSION_IDLE_MS &&
+    session.deploymentGen === getEnv().COHOST_SESSION_GENERATION
+  );
+}
+
 async function readIdentity(attempt: Attempt, raw: string) {
   const [row] = await getDb()
     .select({
@@ -238,15 +253,7 @@ async function readIdentity(attempt: Attempt, raw: string) {
     .from(userSessions)
     .innerJoin(userProfiles, eq(userProfiles.id, userSessions.userProfileId))
     .where(eq(userSessions.tokenHash, sha256Bytes(raw)));
-  const now = attempt.now.getTime();
-  const valid =
-    row !== undefined &&
-    row.revokedAt === null &&
-    now < row.expiresAt.getTime() &&
-    now - row.createdAt.getTime() < SESSION_MAX_MS &&
-    now - row.lastSeenAt.getTime() <= SESSION_IDLE_MS &&
-    row.deploymentGen === getEnv().COHOST_SESSION_GENERATION;
-  if (!valid) return null;
+  if (row === undefined || !isUserSessionLive(row, attempt.now)) return null;
   void touchUserSessionLastSeen(row.sessionId, row.lastSeenAt, attempt.now, attempt.requestId);
   return {
     sessionId: row.sessionId,

@@ -34,6 +34,15 @@ export const adminPolicy = (scope: ApiTokenScope) =>
     failureMode: "api_json",
   }) satisfies RoutePolicy;
 
+/** A paired display runs Promotion Mode, so approving one is closed to API Tokens of every scope. */
+export const PAIRING_APPROVE_POLICY = {
+  allowedPrincipals: ["COHOST_BROWSER"],
+  hardBanReason: "PROMOTION_MODE_FORBIDDEN",
+  isCoHostOnly: true,
+  isPromotionRoute: false,
+  failureMode: "api_json",
+} satisfies RoutePolicy;
+
 export const INVITE_TTL = { default: 86_400, min: 3600, max: 604_800 } as const;
 
 export const emptyBody = z.object({});
@@ -220,8 +229,8 @@ const ROUTES: Route[] = [
   {
     method: "post",
     path: "/api/v1/promotion/pairings/approve",
-    summary: "Approve a Pairing Code. Co-Host or admin scope.",
-    security: ADMIN,
+    summary: "Approve a Pairing Code. Co-Host only." + BROWSER_ONLY,
+    security: [coHost],
     status: 201,
     body: z.object({ pairingCode: z.string(), label: z.string().min(1).max(80).nullable().optional() }),
     bodyRequired: true,

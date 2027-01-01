@@ -35,7 +35,7 @@ Read `src/modules/access/auth-middleware.ts` first: it is the default-deny entry
 ## API Token hard bans
 API Tokens MUST NOT, whatever their scope:
 1. Manage API tokens (`openapi-tokens.ts`).
-2. Use Promotion Mode or mint Rolling QR Tokens (`src/modules/promotion/openapi-promotion.ts`).
+2. Use Promotion Mode, approve a display pairing or mint Rolling QR Tokens (`src/modules/promotion/openapi-promotion.ts`, `openapi-access.ts`).
 3. Author reviews (`src/modules/reviews/openapi-reviews.ts`).
 
 Express a ban with `hardBanReason` in the route policy. Keep the existing ones (also admin export and browser-only auth, pairing and entry routes).

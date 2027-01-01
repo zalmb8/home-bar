@@ -284,6 +284,7 @@ describe("T13 auth before scope for displays", () => {
     ["revoked", { revokedAt: ago(1000) }, "DISPLAY_SESSION_REVOKED"],
     ["never checked in for 31 days", { createdAt: ago(31 * DAY) }, "DISPLAY_SESSION_EXPIRED"],
     ["idle for 31 days", { createdAt: ago(60 * DAY), lastCheckInAt: ago(31 * DAY) }, "DISPLAY_SESSION_EXPIRED"],
+    ["paired 366 days ago, seen yesterday", { createdAt: ago(366 * DAY), lastCheckInAt: ago(DAY) }, "DISPLAY_SESSION_EXPIRED"],
   ])("rejects a %s display before any scope decision", async (_name, extra, code) => {
     const tv = await display(extra);
     for (const policy of ["houseCodeView", "deck", "media"] as const) {
@@ -298,6 +299,12 @@ describe("T13 auth before scope for displays", () => {
       const res = await call(policy, { cookie: [tv.cookie] });
       expect([res.status, res.code, res.cleared]).toEqual([403, "FORBIDDEN_SCOPE", []]);
     }
+  });
+
+  it("accepts a recently seen display paired 364 days ago", async () => {
+    const tv = await display({ createdAt: ago(364 * DAY), lastCheckInAt: ago(DAY) });
+    const res = await call("media", { cookie: [tv.cookie] });
+    expect([res.status, res.auth?.principalType]).toEqual([200, "DISPLAY_SESSION"]);
   });
 
   it("requires a paired display on the deck", async () => {

@@ -28,16 +28,16 @@ The one catalog data open to a visitor with no credential is the teaser for the 
 Three hard bans apply to every scope, including `admin`:
 
 1. No API Token management (create, list, revoke). Tokens are created only in a signed-in Co-Host browser.
-2. No Promotion Mode and no Rolling QR Token minting.
+2. No Promotion Mode, no display pairing approval and no Rolling QR Token minting.
 3. No Review authorship (submit, edit, author delete).
 
 | Scope | Adds |
 | :--- | :--- |
 | `read` | Catalog, photos, visible Reviews, Promotion Mode settings, OpenAPI |
 | `write` | Cocktail and photo curation, ingredients, bottles and stock, Promotion Mode settings, Invite Links |
-| `admin` | Cocktail deletion, Review moderation and hidden Reviews, guest profile purge, House Code view and rotation, display pairing and revocation |
+| `admin` | Cocktail deletion, Review moderation and hidden Reviews, guest profile purge, House Code view and rotation, display revocation |
 
-The portable export (`POST /api/v1/admin/export`) accepts only a Co-Host browser.
+The portable export (`POST /api/v1/admin/export`) and display pairing approval (`POST /api/v1/promotion/pairings/approve`) accept only a Co-Host browser. Approval re-checks the Co-Host session inside its database transaction, so a sign-out that lands mid-request stops the write.
 
 ## House Code
 
