@@ -2,6 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 
+import { QrCodeSvg } from "@/components/promotion/QrCodeSvg";
 import {
   Button,
   Chip,
@@ -9,10 +10,12 @@ import {
   errorTextClass,
   inputFieldClass,
   surfaceCardClass,
+  textClass,
   useToast,
 } from "@/components/ui";
 import { HOUSE_CODE_LENGTH } from "@/modules/access/house-code";
 import { describeFailure, mayHaveApplied } from "./api";
+import { PrintedCodesManager } from "./PrintedCodesManager";
 import {
   CopyButton,
   LocalTime,
@@ -71,6 +74,16 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
   const ttlSeconds = preset === "custom" ? Math.round(Number(hours) * 3600) : preset;
   const ttlInvalid = !(ttlSeconds >= 3600 && ttlSeconds <= 604_800);
 
+  // Counts rotations, so that a link or code asked for before one is never shown after it.
+  const [rotations, setRotations] = useState(0);
+  const latestRotation = useRef(0);
+
+  function forgetLinks() {
+    latestRotation.current += 1;
+    setRotations(latestRotation.current);
+    setInvite(null);
+  }
+
   async function fetchCode(): Promise<string | null> {
     setCodeError(null);
     const result = await call<HouseCode>("/api/v1/access/house-code");
@@ -94,7 +107,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
     if (!result.ok && mayHaveApplied(result)) {
       // The shown code and link may be dead: drop them and read the current code back.
       setCode(null);
-      setInvite(null);
+      forgetLinks();
       const current = await fetchCode();
       setCode(current);
       setRotateError(
@@ -112,8 +125,8 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
     setCode(result.data.houseCode);
     setCustom("");
     setRotated(true);
-    // Links minted before the rotation no longer work.
-    setInvite(null);
+    // Links and printed codes made before the rotation no longer work.
+    forgetLinks();
   }
 
   async function mint(event: FormEvent) {
@@ -121,8 +134,11 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
     setMinting(true);
     setInviteError(null);
     setInvite(null);
+    const startedAt = latestRotation.current;
     const result = await call<Invite>("/api/v1/access/invite-links", "POST", { ttlSeconds });
     setMinting(false);
+    // The House Code rotated meanwhile, so this link may already be dead.
+    if (startedAt !== latestRotation.current) return;
     if (!result.ok) return setInviteError(describeFailure(result));
     setInvite(result.data);
   }
@@ -190,6 +206,12 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
         {inviteError && <p role="alert" className={errorTextClass}>{inviteError}</p>}
         {invite && (
           <div className="space-y-2">
+            <QrCodeSvg
+              value={invite.inviteUrl}
+              label="QR code for the new Invite Link"
+              className="mx-auto block aspect-square w-full max-w-72"
+            />
+            <p className={`text-center ${textClass.body}`}>Ask your guest to scan this code.</p>
             <p data-testid="invite-url" className="break-all font-mono text-sm">
               {invite.inviteUrl}
             </p>
@@ -203,6 +225,8 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
           Individual Invite Links cannot be revoked. Rotating the House Code revokes all of them.
         </p>
       </section>
+
+      <PrintedCodesManager call={call} rotations={rotations} latestRotation={latestRotation} />
 
       <section className={card} aria-labelledby="rotate-code">
         <h2 id="rotate-code" className="text-lg font-semibold">
@@ -249,6 +273,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
               Immediately invalidates all active Guest Passes, Invite Links, and Rolling QR Tokens. Household Co-Hosts,
               Paired Displays, and API Tokens remain active.
             </p>
+            <p>Printed QR codes will stop working too, and need to be created and printed again.</p>
           </ConfirmDialog>
         )}
       </section>

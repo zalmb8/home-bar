@@ -37,6 +37,7 @@ API Tokens MUST NOT, whatever their scope:
 1. Manage API tokens (`openapi-tokens.ts`).
 2. Use Promotion Mode, approve a display pairing or mint Rolling QR Tokens (`src/modules/promotion/openapi-promotion.ts`, `openapi-access.ts`).
 3. Author reviews (`src/modules/reviews/openapi-reviews.ts`).
+4. Manage printed guest codes (`PRINTED_CODE_POLICY`, `openapi-access.ts`).
 
 Express a ban with `hardBanReason` in the route policy. Keep the existing ones (also admin export and browser-only auth, pairing and entry routes).
 
@@ -45,6 +46,12 @@ Express a ban with `hardBanReason` in the route policy. Keep the existing ones (
 - A new custom code MUST be 12 to 64 code points (`HOUSE_CODE_LENGTH`, `house-code.ts`). Unlocking still accepts older, shorter codes.
 - The public unlock path MUST verify against the `scrypt` hash with a constant-time compare, inside the concurrency cap, and MUST NOT decrypt the stored ciphertext.
 - Guest Pass epoch MUST be read on every request so rotation takes effect at once.
+
+## Printed guest codes
+- The `pq1` token has no `exp` and its own verifier. MUST NOT loosen the other verifiers to accept tokens without one.
+- Token and entry URL MUST NOT be stored or logged, including in `idempotency_keys`.
+- Redemption MUST check signature, current epoch, then an unrevoked row with that epoch, and fail closed. A genuine dead code MUST NOT be counted against the entry bucket.
+- Writing `last_scanned_at` MUST NOT refuse a guest.
 
 ## Requests
 - Browser mutations that carry a session cookie or send an `Origin` header MUST pass the `Origin` (or `Referer`) check against `APP_ORIGIN`.

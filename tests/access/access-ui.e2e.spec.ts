@@ -1,8 +1,9 @@
 // VER-002 T25-T26: the gate and the Co-Host admin screens at 360x800.
 import { readLiveServerLog } from "../support/e2e-external-server";
-import { expect, test as base, type ConsoleMessage, type Page, type Request, type Response } from "../support/e2e-test";
+import { expect, test as base, type Browser, type ConsoleMessage, type Page, type Request, type Response } from "../support/e2e-test";
 import { v7 as uuidv7 } from "uuid";
 
+import { decodeQr } from "../promotion/support/display-helpers";
 import {
   addGuestPass,
   closeSeedDb,
@@ -25,6 +26,15 @@ const AVATAR = "0123456789abcdef";
 const COCKTAIL = "Zyxwv Sentinel Negroni";
 const REVIEW = "Qponm sentinel review text";
 const EPOCH = 987_654;
+const LABEL_FIELD = "Label (only Co-Hosts see it)";
+// The privacy headers every API response is checked for.
+const STUB_HEADERS = {
+  "cache-control": "no-store",
+  vary: "Authorization, Cookie",
+  "x-request-id": "req_stub",
+  "x-robots-tag": "noindex, nofollow",
+};
+const ENTRY_NOTICE = "That link or QR code has expired or is no longer valid.";
 
 interface Problems {
   /** A status the test provokes on purpose; Chromium logs each as a console error. */
@@ -302,6 +312,7 @@ test.describe("T26: Co-Host administration", () => {
     await expect(page.getByRole("heading", { level: 2 })).toHaveText([
       "Active House Code",
       "Invite Link",
+      "Printed QR codes",
       "Rotate House Code",
     ]);
     // The primary style is the solid accent fill; rotating is destructive and must not carry it.
@@ -361,6 +372,63 @@ test.describe("T26: Co-Host administration", () => {
     }
     await page.getByLabel("Hours (1–168)").fill("168");
     await expect(page.getByRole("button", { name: "Create Invite Link" })).toBeEnabled();
+  });
+
+  test("a new Invite Link is also a scannable QR code until the House Code rotates", async ({ page, context }) => {
+    await signInCoHost(context);
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    const qr = page.getByRole("img", { name: "QR code for the new Invite Link", exact: true });
+    await expect(qr).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Create Invite Link" }).click();
+    await expect(qr).toBeVisible();
+    const url = await page.getByTestId("invite-url").innerText();
+    expect(url).toContain("/enter/invite?t=");
+    expect(await decodeQr(qr)).toBe(url);
+    // Large enough to scan from a phone screen.
+    expect((await qr.boundingBox())!.width).toBeGreaterThanOrEqual(256);
+    await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
+    await assertLayout(page);
+
+    await page.getByRole("button", { name: "Rotate House Code" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm rotation" }).click();
+    await expect(page.getByText("House Code rotated.")).toBeVisible();
+    await expect(qr).toHaveCount(0);
+    await expect(page.getByTestId("invite-url")).toHaveCount(0);
+  });
+
+  test("an Invite Link or printed code that arrives after a rotation is ignored", async ({ page, context }) => {
+    await signInCoHost(context);
+    // Each request reaches the server before the rotation, and its answer only arrives after it.
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let held = 0;
+    await page.route(/\/api\/v1\/access\/(invite-links|printed-codes)$/, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      const response = await route.fetch();
+      held += 1;
+      await released;
+      await route.fulfill({ response });
+    });
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Create Invite Link" }).click();
+    await page.getByLabel(LABEL_FIELD).fill("Late sign");
+    const create = page.getByRole("button", { name: "Create printed code" });
+    await create.click();
+    await expect.poll(() => held).toBe(2);
+
+    // A slow create must never hold up a lockdown.
+    await page.getByRole("button", { name: "Rotate House Code" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm rotation" }).click();
+    await expect(page.getByText("House Code rotated.")).toBeVisible();
+
+    release();
+    await expect(create).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Create Invite Link" })).toBeEnabled();
+    await expect(page.getByText("No printed codes yet.")).toBeVisible();
+    await expect(page.getByTestId("invite-url")).toHaveCount(0);
+    await expect(page.getByTestId("qr-code")).toHaveCount(0);
+    await expect(page.getByText("Printed code created.")).toHaveCount(0);
   });
 
   test("copying falls back to a selectable field when the clipboard refuses", async ({ page, context }) => {
@@ -685,6 +753,7 @@ test.describe("T26: Co-Host administration", () => {
     expect(current).not.toBe(original);
     await expect(page.getByTestId("house-code")).toHaveText(current);
     await expect(page.getByTestId("invite-url")).toHaveCount(0);
+    await expect(page.getByTestId("qr-code")).toHaveCount(0);
     await assertLayout(page);
   });
 
@@ -790,5 +859,326 @@ test.describe("T26: Co-Host administration", () => {
     );
     await signInLockedGuest(context);
     expect(await location()).toBe("/");
+  });
+});
+
+test.describe("printed guest codes", () => {
+  const codes = "/api/v1/access/printed-codes";
+  const screenQr = (page: Page) => page.getByRole("img", { name: "Printed guest QR code", exact: true });
+  const view = (page: Page) => page.getByRole("button", { name: "View", exact: true });
+
+  async function createCode(page: Page, label: string) {
+    await page.getByLabel(LABEL_FIELD).fill(label);
+    await page.getByRole("button", { name: "Create printed code" }).click();
+    await expect(page.getByRole("heading", { name: label, level: 3 })).toBeVisible();
+  }
+
+  async function entryUrls(page: Page): Promise<string[]> {
+    const response = await page.request.get(codes);
+    return ((await response.json()) as { items: { entryUrl: string }[] }).items.map((item) => item.entryUrl);
+  }
+
+  /** Scans the code with a browser that has no credential of any kind. */
+  async function scanAsGuest(browser: Browser, url: string) {
+    const context = await browser.newContext();
+    try {
+      const guest = await context.newPage();
+      await guest.goto(url);
+      const names = (await context.cookies()).map((cookie) => cookie.name);
+      const notice = await guest.getByText(ENTRY_NOTICE).count();
+      return { url: guest.url(), hasPass: names.includes("hb_guest_pass"), notice };
+    } finally {
+      await context.close();
+    }
+  }
+
+  test("create, view, scan, then revoke", async ({ page, context, browser }) => {
+    await signInCoHost(context);
+    const sent = watchRequests(page);
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await expect(page.getByText("No printed codes yet.")).toBeVisible();
+    await expect(page.getByText(/Anyone with the sign, or a photo of it/)).toBeVisible();
+    const create = page.getByRole("button", { name: "Create printed code" });
+    await expect(create).toBeDisabled();
+    await expect(create).not.toHaveClass(/(^| )bg-accent( |$)/);
+
+    // Counted in code points, as the server counts them.
+    await page.getByLabel(LABEL_FIELD).fill("\u{1F378}".repeat(81));
+    await expect(page.getByText("Use 80 characters or fewer.")).toBeVisible();
+    await expect(create).toBeDisabled();
+    await page.getByLabel(LABEL_FIELD).fill("\u{1F378}".repeat(80));
+    await expect(create).toBeEnabled();
+
+    const label = "W".repeat(80);
+    await createCode(page, label);
+    await expect(page.getByText("Printed code created.")).toBeVisible();
+    await expect(page.getByLabel(LABEL_FIELD)).toHaveValue("");
+    await expect(page.getByRole("table", { name: "Printed QR codes" })).toContainText("Never scanned");
+    await assertLayout(page);
+
+    const [url] = await entryUrls(page);
+    expect(url).toContain("/enter/print?t=");
+    await view(page).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("heading", { name: label })).toBeVisible();
+    expect(await decodeQr(screenQr(page))).toBe(url);
+    await assertLayout(page);
+    await page.keyboard.press("Escape");
+    await expect(view(page)).toBeFocused();
+
+    await page.reload({ waitUntil: "networkidle" });
+    await view(page).click();
+    expect(await decodeQr(screenQr(page))).toBe(url);
+    await page.keyboard.press("Escape");
+    // The URL is shown only as a code.
+    expect(page.url()).toBe(`${ORIGIN}/admin/access`);
+    await expect(page.getByText("/enter/print")).toHaveCount(0);
+
+    expect(await scanAsGuest(browser, url!)).toEqual({ url: `${ORIGIN}/`, hasPass: true, notice: 0 });
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(page.getByRole("table", { name: "Printed QR codes" })).not.toContainText("Never scanned");
+
+    await view(page).click();
+    await dialog.getByRole("button", { name: "Revoke", exact: true }).click();
+    await expect(dialog).toContainText("Guest Passes already issued from it last up to 24 hours");
+    await expect(dialog).toContainText("Rotating the House Code ends them at once.");
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await assertLayout(page);
+    await dialog.getByRole("button", { name: "Back" }).click();
+    await expect(screenQr(page)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Print sign" })).toBeFocused();
+    await dialog.getByRole("button", { name: "Revoke", exact: true }).click();
+    expect(sent("DELETE", /^\/api\/v1\/access\/printed-codes\//)).toHaveLength(0);
+    await dialog.getByRole("button", { name: "Revoke code" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("qr-code")).toHaveCount(0);
+    await expect(page.getByTestId("print-sign")).toHaveCount(0);
+    await expect(page.getByText("No printed codes yet.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Printed QR codes", level: 2 })).toBeFocused();
+
+    expect(await scanAsGuest(browser, url!)).toEqual({
+      url: `${ORIGIN}/gate?error=entry_invalid`,
+      hasPass: false,
+      notice: 1,
+    });
+  });
+
+  test("printing outputs only the sign, on one A4 or Letter page", async ({ page, context }) => {
+    await signInCoHost(context);
+    await page.addInitScript(() => {
+      window.print = () => void ((window as { printed?: boolean }).printed = true);
+    });
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await createCode(page, "Private host label");
+    const [url] = await entryUrls(page);
+
+    // With no code open, printing is left as it was.
+    await page.emulateMedia({ media: "print" });
+    await expect(page.getByRole("heading", { name: "Printed QR codes" })).toBeVisible();
+    await page.emulateMedia({ media: "screen" });
+
+    await view(page).click();
+    await page.getByRole("button", { name: "Print sign" }).click();
+    expect(await page.evaluate(() => (window as { printed?: boolean }).printed)).toBe(true);
+    const screenPath = await screenQr(page).locator("path").getAttribute("d");
+    await expect(page.getByTestId("print-sign")).toBeHidden();
+
+    // About an A4 sheet in CSS pixels, so that none of the sign is clipped.
+    await page.setViewportSize({ width: 794, height: 1123 });
+    await page.emulateMedia({ media: "print" });
+    const shown = await page.evaluate(() =>
+      [...document.querySelectorAll("body *")]
+        .filter((element) => !element.closest(".print-sign") && element.checkVisibility())
+        .map((element) => element.tagName),
+    );
+    expect(shown).toEqual([]);
+    const sign = page.getByTestId("print-sign");
+    expect(await sign.innerText()).toBe("Scan to open the drinks menu");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(sign).toHaveCSS("color", "rgb(0, 0, 0)");
+
+    const printQr = sign.getByTestId("qr-code");
+    expect(await printQr.locator("path").getAttribute("d")).toBe(screenPath);
+    // 8 cm at 96 CSS pixels to the inch.
+    expect((await printQr.boundingBox())!.width).toBeGreaterThanOrEqual((8 / 2.54) * 96);
+    expect(await decodeQr(printQr)).toBe(url);
+
+    for (const format of ["A4", "Letter"]) {
+      // With the margins a browser adds by default.
+      const pdf = await page.pdf({ format, margin: { top: "1cm", bottom: "1cm", left: "1cm", right: "1cm" } });
+      expect(pdf.toString("latin1").match(/\/Type\s*\/Page\b/g), format).toHaveLength(1);
+    }
+  });
+
+  test("a rotation ends every code, even when its response is lost", async ({ page, context, browser, problems }) => {
+    problems.expectAbort("/api/v1/access/house-code");
+    await signInCoHost(context);
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    const rotate = page.getByRole("button", { name: "Rotate House Code" });
+    const dialog = page.getByRole("dialog");
+
+    for (const lost of [false, true]) {
+      if (lost) {
+        await page.route("**/api/v1/access/house-code", async (route) => {
+          if (route.request().method() !== "POST") return route.continue();
+          await route.fetch();
+          await route.abort();
+        });
+      }
+      await createCode(page, "Shelf sign");
+      const [url] = await entryUrls(page);
+
+      await rotate.click();
+      await expect(dialog).toContainText("Printed QR codes will stop working too, and need to be created and printed");
+      await assertLayout(page);
+      await dialog.getByRole("button", { name: "Confirm rotation" }).click();
+      await expect(page.getByText("No printed codes yet.")).toBeVisible();
+      await expect(view(page)).toHaveCount(0);
+      await expect(page.getByTestId("print-sign")).toHaveCount(0);
+      expect(await scanAsGuest(browser, url!)).toMatchObject({ url: `${ORIGIN}/gate?error=entry_invalid` });
+    }
+    await expect(page.getByText("The rotation may have gone through.")).toBeVisible();
+  });
+
+  test("a create whose response is lost still shows up in the list", async ({ page, context, problems }) => {
+    problems.expectAbort(codes);
+    await signInCoHost(context);
+    await page.route(`**${codes}`, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fetch();
+      await route.abort();
+    });
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await page.getByLabel(LABEL_FIELD).fill("Lost sign");
+    await page.getByRole("button", { name: "Create printed code" }).click();
+    await expect(page.getByText("The code may have been created.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Lost sign", level: 3 })).toBeVisible();
+  });
+
+  test("the list pages, and a failed read says so", async ({ page, context, problems }) => {
+    problems.expectHttp(503, codes);
+    await signInCoHost(context);
+    await query(
+      `INSERT INTO printed_guest_codes (id, label, access_epoch, created_by_label, created_at)
+       SELECT gen_random_uuid(), 'Sign ' || n, (SELECT access_epoch FROM guest_access_policy WHERE id = 1),
+         'Casey Host', now() - n * interval '1 minute' FROM generate_series(1, 21) AS n`,
+    );
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await expect(page.getByText("1–20 of 21")).toBeVisible();
+    await page.getByRole("button", { name: "Next" }).click();
+    await expect(page.getByRole("heading", { name: "Sign 21", level: 3 })).toBeVisible();
+    await expect(page.getByText("21–21 of 21")).toBeVisible();
+    await assertLayout(page);
+
+    await page.route(`**${codes}?*`, (route) =>
+      route.fulfill({
+        status: 503,
+        json: { error: { code: "SERVICE_UNAVAILABLE" } },
+        headers: STUB_HEADERS,
+      }),
+    );
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(page.getByRole("alert").filter({ hasText: "Something went wrong." })).toBeVisible();
+  });
+
+  const MAYBE_REVOKED = "The code may have been revoked. Check the list.";
+
+  for (const { name, lost, read } of [
+    { name: "a revoke followed by a failed list read", lost: false, read: "fails" },
+    { name: "a lost revoke response followed by a failed list read", lost: true, read: "fails" },
+    { name: "a revoke followed by a slow list read", lost: false, read: "is slow" },
+  ]) {
+    test(`${name} leaves nothing to view or print`, async ({ page, context, problems }) => {
+      await signInCoHost(context);
+      await page.goto("/admin/access", { waitUntil: "networkidle" });
+      await createCode(page, "Shelf sign");
+      const [row] = await query<{ id: string }>("SELECT id FROM printed_guest_codes");
+      const remove = `${codes}/${row!.id}`;
+      if (lost) {
+        problems.expectAbort(remove);
+        await page.route(`**${remove}`, async (route) => {
+          await route.fetch();
+          await route.abort();
+        });
+      }
+      let release = () => {};
+      const released = new Promise<void>((resolve) => (release = resolve));
+      if (read === "fails") problems.expectHttp(503, codes);
+      await page.route(`**${codes}?*`, async (route) => {
+        if (read === "fails") {
+          return route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } }, headers: STUB_HEADERS });
+        }
+        await released;
+        await route.continue();
+      });
+
+      await view(page).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Revoke", exact: true }).click();
+      await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await dialog.getByRole("button", { name: "Revoke code" }).click();
+      await expect(dialog).toHaveCount(0);
+
+      await expect(view(page)).toHaveCount(0);
+      await expect(page.getByTestId("print-sign")).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Shelf sign" })).toHaveCount(0);
+      await expect(page.getByText("Printed code created.")).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Printed QR codes", level: 2 })).toBeFocused();
+      // Once inline and once in the toast.
+      await expect(page.getByText(MAYBE_REVOKED)).toHaveCount(lost ? 2 : 0);
+      if (read === "fails") {
+        await expect(page.getByRole("alert").filter({ hasText: "Something went wrong." })).toBeVisible();
+        await expect(page.getByText("Loading printed codes…")).toHaveCount(0);
+      } else {
+        await expect(page.getByText("Loading printed codes…")).toHaveCount(1);
+        release();
+        await expect(page.getByText("No printed codes yet.")).toBeVisible();
+      }
+      await assertLayout(page);
+    });
+  }
+
+  test("a refused revocation keeps the rows", async ({ page, context, problems }) => {
+    await signInCoHost(context);
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await createCode(page, "Shelf sign");
+    const [row] = await query<{ id: string }>("SELECT id FROM printed_guest_codes");
+    const remove = `${codes}/${row!.id}`;
+    problems.expectHttp(404, remove);
+    await page.route(`**${remove}`, (route) =>
+      route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } }, headers: STUB_HEADERS }),
+    );
+    await page.getByRole("button", { name: "Revoke", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Revoke code" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(view(page)).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "revoke the printed code" })).toBeVisible();
+  });
+
+  test("a Sheet whose row left the page stays closed when the row comes back", async ({ page, context }) => {
+    await signInCoHost(context);
+    await query(
+      `INSERT INTO printed_guest_codes (id, label, access_epoch, created_by_label, created_at)
+       SELECT gen_random_uuid(), 'Sign ' || n, (SELECT access_epoch FROM guest_access_policy WHERE id = 1),
+         'Casey Host', now() - n * interval '1 minute' FROM generate_series(1, 20) AS n`,
+    );
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(`**${codes}`, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await released;
+      await route.continue();
+    });
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await page.getByLabel(LABEL_FIELD).fill("Newest sign");
+    await page.getByRole("button", { name: "Create printed code" }).click();
+    // The oldest row, which the new code pushes onto the second page.
+    await view(page).last().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    release();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByRole("button", { name: "Next" }).click();
+    await expect(page.getByRole("heading", { name: "Sign 20", level: 3 })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 });

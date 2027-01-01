@@ -45,6 +45,25 @@ export const PAIRING_APPROVE_POLICY = {
 
 export const INVITE_TTL = { default: 86_400, min: 3600, max: 604_800 } as const;
 
+/** A printed code lets guests in for as long as it lives, so its management is closed to API Tokens. */
+export const PRINTED_CODE_POLICY = {
+  allowedPrincipals: ["COHOST_BROWSER"],
+  hardBanReason: "printed_codes_require_cohost_browser",
+  isCoHostOnly: true,
+  isPromotionRoute: false,
+  failureMode: "api_json",
+} satisfies RoutePolicy;
+
+// Shared by display and printed code labels.
+const label = z
+  .string()
+  .trim()
+  // PostgreSQL text cannot hold NUL.
+  .refine(
+    (value) => value.length > 0 && Array.from(value).length <= 80 && !value.includes("\u0000"),
+    "label must be 1 to 80 characters without NUL",
+  );
+
 export const emptyBody = z.object({});
 export const logoutBody = z.object({ clearGuestPass: z.boolean().optional() });
 export const unlockBody = z.object({ houseCode: z.string().min(1).max(128) });
@@ -57,17 +76,10 @@ export const rotateBody = z.object({
 export const inviteBody = z.object({ ttlSeconds: z.int().optional() });
 export const approveBody = z.object({
   pairingCode: z.string(),
-  label: z
-    .string()
-    .trim()
-    // PostgreSQL text cannot hold NUL.
-    .refine(
-      (value) => value.length > 0 && Array.from(value).length <= 80 && !value.includes("\u0000"),
-      "label must be 1 to 80 characters without NUL",
-    )
-    .nullable()
-    .optional(),
+  label: label.nullable().optional(),
 });
+export const printedCodeBody = z.object({ label });
+export const printedCodeStatusFilter = z.enum(["active", "revoked", "ended", "all"]);
 export const displayStatusFilter = z.enum(["active", "revoked", "idle_expired", "all"]);
 
 const time = z.string();
@@ -89,6 +101,17 @@ const displayItem = z.object({
   lastCheckInAt: time.nullable(),
   revokedAt: time.nullable(),
   pairedByLabel: z.string(),
+});
+
+const printedCodeItem = z.object({
+  id,
+  label: z.string(),
+  status: z.enum(["active", "revoked", "ended"]),
+  entryUrl: z.string().nullable(),
+  createdAt: time,
+  createdByLabel: z.string(),
+  lastScannedAt: time.nullable(),
+  revokedAt: time.nullable(),
 });
 
 const bearer = { BearerAuth: [] };
@@ -202,6 +225,37 @@ const ROUTES: Route[] = [
       serverTime: time,
     }),
     idempotent: true,
+  },
+  {
+    method: "post",
+    path: "/api/v1/access/printed-codes",
+    summary: "Create a printed guest code. Co-Host only." + BROWSER_ONLY,
+    security: [coHost],
+    status: 201,
+    body: z.object({ label: z.string().min(1).max(80) }),
+    bodyRequired: true,
+    response: printedCodeItem,
+    idempotent: true,
+  },
+  {
+    method: "get",
+    path: "/api/v1/access/printed-codes",
+    summary: "List printed guest codes, newest first. Co-Host only." + BROWSER_ONLY,
+    security: [coHost],
+    query: z.object({
+      limit: z.int().min(1).max(100).default(50).optional(),
+      offset: z.int().min(0).default(0).optional(),
+      status: printedCodeStatusFilter.default("active").optional(),
+    }),
+    response: createPaginatedSchema(printedCodeItem),
+  },
+  {
+    method: "delete",
+    path: "/api/v1/access/printed-codes/{id}",
+    summary: "Revoke one printed guest code. Co-Host only." + BROWSER_ONLY,
+    security: [coHost],
+    params: z.object({ id }),
+    response: z.object({ id, status: z.literal("revoked"), alreadyRevoked: z.boolean(), revokedAt: time }),
   },
   {
     method: "post",

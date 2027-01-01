@@ -32,6 +32,11 @@ All guest and Co-Host screens share the **Apricot** token system in `src/app/glo
 - **Toast privacy:** Toasts survive client-side navigation — MUST NOT put House Codes, Invite Links, API Tokens (`hb_tok_*`), or personal emails in toast messages.
 - **`Switch`:** Always supply an accessible name (`label` or `aria-label`). In host lists (shipped in `#243` on `/admin/inventory`; `#244` is still future), tapping the row opens details while the trailing `Switch` (`stopPropagation`) toggles stock independently.
 
+## Print
+- The only print layout is the guest sign (`PrintSign` in `PrintedCodesManager.tsx`): the QR code and one guest-facing line, black on white, never a label, URL or other page content. Print from the current page with `window.print()`: no pop-up, and no route with a token in its URL.
+- Print rules in `globals.css` MUST be scoped by `body:has(> .print-sign)`, and `@page` rules rendered only while the sign is mounted, so that every other page prints as before. The sign is portalled into `<body>`, because everything beside it is hidden, open dialogs included.
+- A QR code meant for paper passes `ecc="Q"` to `QrCodeSvg`, on screen and on paper alike; screen-only codes keep the default `L`.
+
 ## Formatting, Copy & Errors
 - **Hydration-safe dates:** Always gate `formatHostDateTime(iso)` and `formatGuestDate(iso, new Date())` behind `useHydrated()`, rendering `formatUtcDateTime(iso)` (or `formatGuestDate(iso)` without `now`) until hydrated. Use `tabular-nums` on ratings, counts, and recipe amounts; ratings always show 1 decimal (`formatRatingValue`).
 - **Errors:** Use `describeActionError(action, detail)` with safe text (`describeFailure(...)` or fixed strings, never raw errors) naming what failed and the next step. Keep Gate / House Code / auth errors intentionally vague per `docs/security.md`. Keep `src/app/not-found.tsx` and `/promotion` HTML completely free of household data.

@@ -67,7 +67,7 @@ A failed smoke run leaves the new version live. Decide between rolling back and 
 
 Serve `production` from a dedicated subdomain, such as `bar.example.com`, not an apex such as `example.com`. With `APP_ENV=production`, [`src/proxy.ts`](../src/proxy.ts) sends `Strict-Transport-Security: max-age=31536000; includeSubDomains`, so a subdomain limits HSTS to itself and its own subdomains, while an apex would force HTTPS on every subdomain under it.
 
-`APP_ORIGIN` is the single canonical origin, a bare `https://` origin with no trailing slash. Cookie-authenticated changes must come from it (the CSRF `Origin`/`Referer` check), and the Google `redirect_uri`, Invite Links, display pairing URLs and Rolling QR URLs are built from it. The `hb_identity`, `hb_guest_pass` and `hb_display` cookies belong to the host that set them, so they do not follow to a new domain.
+`APP_ORIGIN` is the single canonical origin, a bare `https://` origin with no trailing slash. Cookie-authenticated changes must come from it (the CSRF `Origin`/`Referer` check), and the Google `redirect_uri`, Invite Links, display pairing URLs, Rolling QR URLs and printed guest codes are built from it. The `hb_identity`, `hb_guest_pass` and `hb_display` cookies belong to the host that set them, so they do not follow to a new domain.
 
 | Where | Setting |
 | :--- | :--- |
@@ -82,7 +82,7 @@ Serve `production` from a dedicated subdomain, such as `bar.example.com`, not an
 
 #### Cutover checklist
 
-The service keeps running, but once the new `APP_ORIGIN` is live the old origin rejects House Code unlocks, sign-ins and other browser changes, and every browser and display starts signed out on the new domain.
+The service keeps running, but once the new `APP_ORIGIN` is live the old origin rejects House Code unlocks, sign-ins and other browser changes, and every browser and display starts signed out on the new domain. Printed guest codes carry the old origin and must be reprinted.
 
 **Before the cutover**
 
@@ -108,8 +108,9 @@ The service keeps running, but once the new `APP_ORIGIN` is live the old origin 
 
 1. Point local scripts, bookmarks and API Clients at the new origin.
 2. Check `/admin/displays` for remaining old-origin displays and revoke them while the old domain still answers, so their browsers wipe the cached deck. If old-origin Invite Links are still circulating, rotate the House Code.
-3. Remove the default `*.up.railway.app` public domain from the Railway service, so only one origin serves the app.
-4. Remove the old callback URI from the Google OAuth client.
+3. Reprint every printed guest code from the new origin and replace the old signs. They stop working once the old domain is removed. If someone else could take over the old domain, create new codes and revoke the old ones instead of reprinting.
+4. Remove the default `*.up.railway.app` public domain from the Railway service, so only one origin serves the app.
+5. Remove the old callback URI from the Google OAuth client.
 
 ## Emergency Revocation CLI and Kill Switches
 Invalidate all active Co-Host sessions or API Tokens immediately from the shell:
@@ -123,6 +124,8 @@ Deployment-level kill switches are also supported via environment variables (`CO
 In a deployed container the same commands are `homebar auth signout-all-cohosts` and `homebar auth revoke-all-api-tokens` (add `--json` for machine-readable output). The CLI needs only `DATABASE_URL`. `signout-all-cohosts` revokes every Google sign-in session, guests' included.
 
 Set a generation to a value that has never been used: returning to an old value accepts that generation's credentials again, unless they were also marked revoked. See the [revocation matrix](security.md#revocation).
+
+Replacing `APP_SIGNING_SECRET` ends every printed guest code as well as the other signed tokens, so reprint the signs. Take the old signs down: after a secret change their scans count as forged tokens, and 30 in 15 minutes block that network's entry links. Changing `APP_ORIGIN` breaks them too.
 
 ## Restoring and Sharing Media Storage
 Restore the database before starting the app. Use the newest backup you have: photos added after that backup are not in the restored database, so the sweep can delete the ones older than 24 hours. If you must restore an older backup, copy the media bucket or directory first. A background sweep, first run 60 seconds after startup, deletes stored photos older than 24 hours that the database does not reference. Never share a media bucket or directory between environments.
@@ -146,7 +149,7 @@ From [`outbox.ts`](../src/modules/media/outbox.ts):
 
 ## Backups
 
-There are two formats. Both are private data (household names, Google account IDs, reviews, photos); neither contains emails or secrets.
+There are two formats. Both are private data (household names, Google account IDs, reviews, photos); neither contains emails or secrets. Neither holds credential tables such as sessions, API Tokens or printed guest codes.
 
 - **Application export:** a signed-in Co-Host downloads a `.tar.gz` from `/admin/export`. It needs the app running. It is for portability: the repository has no importer. For a restorable backup, use the raw backup.
 - **Raw backup:** [`scripts/backup-raw.sh`](../scripts/backup-raw.sh), below. It works when the app is down.
@@ -188,11 +191,11 @@ On the operator host, point `DATABASE_URL` at the database (keep it out of shell
 1. Migrate an empty database: `DATABASE_URL="$NEW_DATABASE_URL" npm run db:migrate`
 2. Extract it into an empty directory: `tar -xzf <archive>`, or for `.age`, `age -d -i <identity-file> <archive> | tar -xzf -`. Verify and load it from the extracted archive root: `shasum -a 256 -c CHECKSUMS.sha256`, then `psql "$NEW_DATABASE_URL" --set ON_ERROR_STOP=1 -f sql/restore.sql`
 3. Put `media/` back into the bucket or `LOCAL_MEDIA_DIR` **before** starting the app (see [media restore](#restoring-and-sharing-media-storage)).
-4. Start the app. It creates a new House Code and a new time-based access epoch, so old Guest Passes and entry links stay dead. Sign in, re-pair displays and mint new API Tokens.
+4. Start the app. It creates a new House Code and a new time-based access epoch, so old Guest Passes, entry links and printed guest codes stay dead. Sign in, re-pair displays, mint new API Tokens, and create and print new guest codes.
 
 ### After a full-database or provider snapshot restore
 
-A full `pg_dump` restore or a provider snapshot (such as a Railway volume or point-in-time restore) is **not** like a raw backup: it brings back the security state as it was then. The `access_epoch` and House Code are old, and revocations made since are undone, so revoked sessions, displays and API Tokens can work again.
+A full `pg_dump` restore or a provider snapshot (such as a Railway volume or point-in-time restore) is **not** like a raw backup: it brings back the security state as it was then. The `access_epoch` and House Code are old, and revocations made since are undone, so revoked sessions, displays, API Tokens and printed guest codes can work again. A printed code never expires, so it stays usable until step 2 or 4 below ends it.
 
 Before the app starts against the restored database, copy the media bucket or directory (see [media restore](#restoring-and-sharing-media-storage)): the sweep can delete photos added after the snapshot.
 
@@ -201,7 +204,7 @@ Immediately after such a restore you **MUST**:
 1. Set `COHOST_SESSION_GENERATION` and `API_TOKEN_GENERATION` to values never used before, and restart. This ends all restored sign-ins and API Tokens.
 2. Set a new `APP_SIGNING_SECRET` in the same restart if the House Code was rotated at any time since the snapshot, if you are not sure, or if every signed Guest Pass and entry token must die at once. Rotation only adds one to the restored epoch, so it can land on an epoch used after the snapshot and revive tokens from it. A new secret rules that out.
 3. Revoke all displays at `/admin/displays`, then re-pair the ones you still use.
-4. Rotate the House Code at `/admin/access`. Until then the old code still unlocks the gate, and after a new secret the stored code cannot be displayed (`503`).
+4. Rotate the House Code at `/admin/access`. This ends every printed guest code, including any revoked since the snapshot; create and print new ones. Until then the old code still unlocks the gate, and after a new secret the stored code cannot be displayed (`503`).
 5. Create new API Tokens for your scripts.
 
 ## Catalog Importer CLI
