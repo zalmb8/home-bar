@@ -108,7 +108,7 @@ The service keeps running, but once the new `APP_ORIGIN` is live the old origin 
 
 1. Point local scripts, bookmarks and API Clients at the new origin.
 2. Check `/admin/displays` for remaining old-origin displays and revoke them while the old domain still answers, so their browsers wipe the cached deck. If old-origin Invite Links are still circulating, rotate the House Code.
-3. Reprint every printed guest code from the new origin and replace the old signs. They stop working once the old domain is removed.
+3. Reprint every printed guest code from the new origin and replace the old signs. They stop working once the old domain is removed. If someone else could take over the old domain, create new codes and revoke the old ones instead of reprinting.
 4. Remove the default `*.up.railway.app` public domain from the Railway service, so only one origin serves the app.
 5. Remove the old callback URI from the Google OAuth client.
 
@@ -125,7 +125,7 @@ In a deployed container the same commands are `homebar auth signout-all-cohosts`
 
 Set a generation to a value that has never been used: returning to an old value accepts that generation's credentials again, unless they were also marked revoked. See the [revocation matrix](security.md#revocation).
 
-Replacing `APP_SIGNING_SECRET` ends every printed guest code as well as the other signed tokens, so reprint the signs. Changing `APP_ORIGIN` breaks them too.
+Replacing `APP_SIGNING_SECRET` ends every printed guest code as well as the other signed tokens, so reprint the signs. Take the old signs down: after a secret change their scans count as forged tokens, and 30 in 15 minutes block that network's entry links. Changing `APP_ORIGIN` breaks them too.
 
 ## Restoring and Sharing Media Storage
 Restore the database before starting the app. Use the newest backup you have: photos added after that backup are not in the restored database, so the sweep can delete the ones older than 24 hours. If you must restore an older backup, copy the media bucket or directory first. A background sweep, first run 60 seconds after startup, deletes stored photos older than 24 hours that the database does not reference. Never share a media bucket or directory between environments.

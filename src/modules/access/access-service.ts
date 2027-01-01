@@ -289,7 +289,10 @@ export async function redeemPrintedCode(token: string, requestId?: string): Prom
   const { id, ep } = result.payload;
   const [row] = await getDb().select().from(printedGuestCodes).where(eq(printedGuestCodes.id, id));
   if (!row || row.accessEpoch !== ep || row.revokedAt !== null) return { ok: false, genuine: true };
-  return { ok: true, accessEpoch, cocktailId: null, admitted: () => recordPrintedCodeScan(id, requestId) };
+  // Skips an UPDATE that would match nothing. Its own condition still settles concurrent scans.
+  const scanDue = row.lastScannedAt === null || Date.now() - row.lastScannedAt.getTime() > SCAN_WRITE_INTERVAL_MS;
+  const admitted = scanDue ? () => recordPrintedCodeScan(id, requestId) : undefined;
+  return { ok: true, accessEpoch, cocktailId: null, admitted };
 }
 
 /** Takes the caller's transaction: a second pool connection inside one could exhaust the pool. */

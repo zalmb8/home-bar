@@ -460,6 +460,9 @@ describe("management", () => {
         await revoke(code.id, options),
       ]) {
         expect([res.status, res.code]).toEqual([status, expected]);
+        if (expected === "API_TOKEN_ACTION_FORBIDDEN") {
+          expect(res.body.error.details).toEqual({ reason: "printed_codes_require_cohost_browser" });
+        }
       }
     }
     expect(await getDb().select().from(schema.printedGuestCodes)).toMatchObject([{ id: code.id, revokedAt: null }]);

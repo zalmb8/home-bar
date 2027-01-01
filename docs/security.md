@@ -78,7 +78,7 @@ Failed-guess limits are stored in PostgreSQL, so restarts do not reset them, and
 
 The last eight rows are in memory and reset on restart. At most three House Code checks run at once; further attempts get `503`.
 
-A printed code with a genuine signature that is revoked, from an old epoch or has no row is **not counted**: it is not a guess, and guests on one Wi-Fi share an address, so an old sign could lock out valid ones. The accepted cost is that repeat scans of such a code are not limited, and each costs two database reads. Forged and malformed tokens are counted, and an address already over the limit gets `429` first.
+A printed code with a genuine signature that is revoked, from an old epoch or has no row is **not counted**: it is not a guess, and guests on one Wi-Fi share an address, so an old sign could lock out valid ones. The accepted cost is that repeat scans of such a code are not limited, and each costs up to three indexed database reads and no write. Forged and malformed tokens are counted, and an address already over the limit gets `429` first.
 
 ### Google sign-in routes
 
