@@ -3,6 +3,7 @@ import { readLiveServerLog } from "../support/e2e-external-server";
 import { expect, test as base, type ConsoleMessage, type Page, type Request, type Response } from "../support/e2e-test";
 import { v7 as uuidv7 } from "uuid";
 
+import { decodeQr } from "../promotion/support/display-helpers";
 import {
   addGuestPass,
   closeSeedDb,
@@ -363,6 +364,29 @@ test.describe("T26: Co-Host administration", () => {
     await expect(page.getByRole("button", { name: "Create Invite Link" })).toBeEnabled();
   });
 
+  test("a new Invite Link is also a scannable QR code until the House Code rotates", async ({ page, context }) => {
+    await signInCoHost(context);
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    const qr = page.getByRole("img", { name: "QR code for the new Invite Link", exact: true });
+    await expect(qr).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Create Invite Link" }).click();
+    await expect(qr).toBeVisible();
+    const url = await page.getByTestId("invite-url").innerText();
+    expect(url).toContain("/enter/invite?t=");
+    expect(await decodeQr(qr)).toBe(url);
+    // Large enough to scan from a phone screen.
+    expect((await qr.boundingBox())!.width).toBeGreaterThanOrEqual(256);
+    await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
+    await assertLayout(page);
+
+    await page.getByRole("button", { name: "Rotate House Code" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm rotation" }).click();
+    await expect(page.getByText("House Code rotated.")).toBeVisible();
+    await expect(qr).toHaveCount(0);
+    await expect(page.getByTestId("invite-url")).toHaveCount(0);
+  });
+
   test("copying falls back to a selectable field when the clipboard refuses", async ({ page, context }) => {
     await signInCoHost(context);
     await page.addInitScript(() => {
@@ -685,6 +709,7 @@ test.describe("T26: Co-Host administration", () => {
     expect(current).not.toBe(original);
     await expect(page.getByTestId("house-code")).toHaveText(current);
     await expect(page.getByTestId("invite-url")).toHaveCount(0);
+    await expect(page.getByTestId("qr-code")).toHaveCount(0);
     await assertLayout(page);
   });
 
