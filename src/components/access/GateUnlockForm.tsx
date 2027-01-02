@@ -10,6 +10,13 @@ import { apiFetch, describeFailure, isAlreadySignedOut } from "./api";
 import { useGateTransition } from "./GateTransitionProvider";
 import { useHydrated } from "./ui";
 
+/** Rounded up, so the wait is never understated. */
+function remaining(seconds: number): string {
+  if (seconds < 60) return `${seconds} ${seconds === 1 ? "second" : "seconds"}`;
+  const minutes = Math.ceil(seconds / 60);
+  return `about ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+}
+
 export function GateUnlockForm() {
   const router = useRouter();
   const hydrated = useHydrated();
@@ -83,7 +90,7 @@ export function GateUnlockForm() {
       )}
       {wait > 0 && (
         <p role="status" className={errorTextClass}>
-          Too many attempts. Try again in {wait} seconds.
+          Too many attempts. Try again in {remaining(wait)}, or scan the bar&apos;s QR code or ask a host for an invite link.
         </p>
       )}
     </form>

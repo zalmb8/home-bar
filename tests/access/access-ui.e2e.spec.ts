@@ -249,7 +249,7 @@ test.describe("T25: locked gate", () => {
     await unlock.click();
     await expect(page.getByText("Incorrect House Code. Please try again.")).toBeVisible();
 
-    for (let attempt = 0; attempt < 9; attempt++) {
+    for (let attempt = 0; attempt < 29; attempt++) {
       const refused = await page.request.post("/api/v1/auth/house-code", {
         headers: { origin: ORIGIN },
         data: { houseCode: "WRONG-CODE" },
@@ -257,9 +257,21 @@ test.describe("T25: locked gate", () => {
       await scan.fetched("POST", refused);
     }
     await unlock.click();
-    const countdown = page.getByText(/Too many attempts\. Try again in \d+ seconds\./);
+    // The real window is 15 minutes, so the wait reads in minutes; the clock then runs down to seconds.
+    const countdown = page.getByRole("status").filter({ hasText: "Too many attempts." });
     await expect(countdown).toBeVisible();
     await expect(unlock).toBeDisabled();
+    const hint = ", or scan the bar's QR code or ask a host for an invite link.";
+    await expect(countdown).toHaveText(new RegExp(`Try again in about 1[45] minutes${hint}`));
+    await assertLayout(page);
+    // Jumps the page's clock: the countdown is computed from a deadline.
+    const shift = (ms: number) =>
+      page.evaluate((offset) => {
+        const now = Date.now.bind(Date);
+        Date.now = () => now() + offset;
+      }, ms);
+    await shift(14 * 60_000 + 30_000);
+    await expect(countdown).toHaveText(new RegExp(`Try again in \\d{1,2} seconds${hint}`));
     const first = await countdown.textContent();
     await expect(countdown).not.toHaveText(first!);
     await assertLayout(page);

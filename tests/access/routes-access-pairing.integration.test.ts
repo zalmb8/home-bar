@@ -491,11 +491,11 @@ describe("House Code unlock", () => {
     }
   });
 
-  it("validates length and blocks after 10 failures, even for parallel guesses", async () => {
+  it("validates length and blocks after 30 failures, even for parallel guesses", async () => {
     for (const bad of ["", "x".repeat(129), 7]) expect((await unlockWith(bad)).status).toBe(422);
     const ip = nextIp();
-    const burst = await Promise.all(Array.from({ length: 15 }, () => unlockWith("WRONG-CODE", { ip })));
-    expect(burst.filter((r) => r.code === "HOUSE_CODE_INVALID")).toHaveLength(10);
+    const burst = await Promise.all(Array.from({ length: 35 }, () => unlockWith("WRONG-CODE", { ip })));
+    expect(burst.filter((r) => r.code === "HOUSE_CODE_INVALID")).toHaveLength(30);
     // T16(a): a restart drops every in-process map; the lockout is in PostgreSQL.
     limits.resetRateLimitStateForTest();
     const locked = await unlockWith("NEGRONI-2026", { ip });
@@ -507,8 +507,8 @@ describe("House Code unlock", () => {
 
   it("counts guesses from one IPv6 /64 together (#38 SEC-N4)", async () => {
     const guess = (i: number) => unlockWith("WRONG-CODE", { ip: `2001:db8:38:1:${(i + 1).toString(16)}::1` });
-    const burst = await Promise.all(Array.from({ length: 15 }, (_, i) => guess(i)));
-    expect(burst.filter((r) => r.code === "HOUSE_CODE_INVALID")).toHaveLength(10);
+    const burst = await Promise.all(Array.from({ length: 35 }, (_, i) => guess(i)));
+    expect(burst.filter((r) => r.code === "HOUSE_CODE_INVALID")).toHaveLength(30);
     expect((await unlockWith("NEGRONI-2026", { ip: "2001:db8:38:1:ffff::9" })).status).toBe(429);
     expect((await unlockWith("NEGRONI-2026", { ip: "2001:db8:38:2::1" })).status).toBe(200);
   });

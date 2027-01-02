@@ -19,6 +19,7 @@ export const AUTHOR_REVIEW_MUTATION_POLICY = {
   hardBanReason: "review_authorship_requires_google_profile",
   isPromotionRoute: false,
   isCheckIn: false,
+  rateLimitBucket: "review_mutation",
   failureMode: "api_json",
 } satisfies RoutePolicy;
 

@@ -62,7 +62,7 @@ Failed-guess limits are stored in PostgreSQL, so restarts do not reset them, and
 
 | Surface | Limit |
 | :--- | :--- |
-| Wrong House Code, per IP | 10 per 15 min |
+| Wrong House Code, per IP | 30 per 15 min |
 | Wrong Pairing Code, per caller and per IP | 10 per 15 min |
 | New pairing codes, per IP | 10 per 15 min |
 | Bad Rolling QR, Invite Link or printed code, per IP | 30 per 15 min |
@@ -70,13 +70,14 @@ Failed-guess limits are stored in PostgreSQL, so restarts do not reset them, and
 | `/auth/google/start` and `/auth/google/callback`, per IP, each | 30 per minute |
 | API Token reads | 120 per minute, burst 30 |
 | API Token writes | 30 per minute, burst 10 |
+| Review writes, per signed-in user | 30 per minute, burst 10 |
 | Photo uploads, per token or Co-Host | 10 per minute |
 | Portable export, per Co-Host | 2 per 15 min |
 | Deck polls, per display | 10 per minute |
 | Pairing claim polls, per IP and per pairing browser | 30 per minute |
 | Gate preview images, per IP | 60 per minute, burst 30 |
 
-The last eight rows are in memory and reset on restart. At most three House Code checks run at once; further attempts get `503`.
+The last nine rows are in memory and reset on restart. At most three House Code checks run at once; further attempts get `503`.
 
 A printed code with a genuine signature that is revoked, from an old epoch or has no row is **not counted**: it is not a guess, and guests on one Wi-Fi share an address, so an old sign could lock out valid ones. The accepted cost is that repeat scans of such a code are not limited, and each costs up to three indexed database reads and no write. Forged and malformed tokens are counted, and an address already over the limit gets `429` first.
 

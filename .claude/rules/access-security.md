@@ -58,6 +58,7 @@ Express a ban with `hardBanReason` in the route policy. Keep the existing ones (
 - Responses MUST carry `X-Robots-Tag: noindex, nofollow`. `src/proxy.ts` sets it, but skips the photo upload path.
 - Authentication and rate limits MUST run before any side effect or outbound call.
 - Brute-force buckets (House Code, token `401`s, pairing create and approve, entry links) MUST be database-backed and fail closed (`rate-limit.ts`, `access-service.ts`). Pairing claim uses the in-process `pairing_claim` quota, and the gate preview images the in-process per-IP `gate_preview_media` quota.
+- Browser Review writes take the in-process `review_mutation` quota per `userProfileId`. A `GUEST_PASS` MUST NOT be charged; the handler answers it `GOOGLE_AUTH_REQUIRED`.
 - House Code and pairing-approve check-then-count MUST stay serialized per key (`serialized`).
 - Rate-limit addresses MUST come from `extractClientIp`.
 - `/auth/google/{start,callback}` MUST call `refuseOidcRequest` first. That quota is in-process, not in the database.
