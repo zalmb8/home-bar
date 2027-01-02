@@ -23,6 +23,8 @@ const PREFIX = "homebar_w1_migrate";
 const MIGRATION_LOCK_KEY = "7526676540175443826";
 
 let bundleDir = "";
+// Every database a test created: a test that times out may never reach its own drop.
+const databases: EphemeralDb[] = [];
 
 // A fresh build with the deploy's own flags, into a private directory: other test files read dist/.
 beforeAll(async () => {
@@ -32,12 +34,14 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  await Promise.all(databases.map((database) => database.drop()));
   if (bundleDir) await rm(bundleDir, { recursive: true, force: true });
 });
 
 /** Each test drops its own database, so the tests can run concurrently. */
 async function using(creating: Promise<EphemeralDb>, test: (database: EphemeralDb) => Promise<void>) {
   const database = await creating;
+  databases.push(database);
   try {
     await test(database);
   } finally {

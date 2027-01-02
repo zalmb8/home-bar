@@ -603,6 +603,7 @@ describe("#10: the database password never reaches argv", () => {
     expect(finished.code, finished.output).toBe(1);
     expect(finished.output).toContain("could not connect");
     expect(finished.output + finished.argv).not.toContain("wrong-password");
+    expect(await readdir(finished.staging)).toEqual([]);
   }, 60_000);
 
   it.concurrent.each([

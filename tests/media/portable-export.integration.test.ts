@@ -898,14 +898,13 @@ describe("memory flatness (ADR-001 512 MB)", () => {
       entry.on("end", next);
     });
     // The timer covers the time before the first chunk, when media could be loaded and dropped again.
-    // It stops there: each sample is two full collections.
-    const timer = setInterval(sample, 150);
+    // It keeps running: media loaded after the last photo, ahead of the manifest, shows in no chunk sample.
+    const timer = setInterval(sample, 50);
     try {
       const response = await exportAs(host.cookie);
       await pipeline(
         async function* () {
           for await (const chunk of response.body! as unknown as AsyncIterable<Uint8Array>) {
-            clearInterval(timer);
             received += chunk.byteLength;
             if (received >= nextSample) {
               sample();
