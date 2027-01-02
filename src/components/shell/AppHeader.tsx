@@ -82,8 +82,11 @@ export function useSignOut() {
   return { disabled: !hydrated || busy, error, signOut };
 }
 
-/** A slim top bar; from `md` up it holds the places, and below that they are a fixed bottom tab bar. */
-export function AppHeader() {
+/**
+ * A slim top bar. From `md` up it holds the places; below that they are a fixed bottom tab bar, and the
+ * bar shows `title` as the page's heading.
+ */
+export function AppHeader({ title }: { title?: string }) {
   const pathname = usePathname() ?? "";
   const { disabled, error, signOut } = useSignOut();
   const places = PLACES.map((place) => ({
@@ -96,7 +99,8 @@ export function AppHeader() {
       <header className="border-b border-border-subtle">
         <div className={PAGE_CONTAINER}>
           <div className="flex min-h-[48px] items-center gap-2 md:min-h-[56px]">
-            <span className="shrink-0 font-semibold">Home Bar</span>
+            <h1 className="min-w-0 truncate text-lg font-semibold md:hidden">{title ?? "Home Bar"}</h1>
+            <span className="hidden shrink-0 font-semibold md:inline">Home Bar</span>
             <nav aria-label="Co-Host" className="ml-2 hidden items-center gap-1 md:flex">
               {places.map(({ href, label, Icon, current }) => (
                 <Link
@@ -136,7 +140,7 @@ export function AppHeader() {
       <nav
         aria-label="Co-Host"
         data-host-tabbar
-        className="fixed inset-x-0 bottom-0 z-30 grid h-[calc(4rem+env(safe-area-inset-bottom))] grid-cols-5 gap-1 border-t border-border-subtle bg-bg/98 px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 grid h-[calc(4rem+env(safe-area-inset-bottom))] grid-cols-5 gap-1 border-t border-border-subtle bg-bg/98 px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:hidden print:hidden"
       >
         {places.map(({ href, label, Icon, current }) => (
           <Link

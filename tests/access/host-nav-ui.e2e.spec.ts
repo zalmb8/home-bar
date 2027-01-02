@@ -38,6 +38,9 @@ for (const width of [360, 390]) {
       await page.goto(path);
       await expect(tabbar(page).getByRole("link")).toHaveText(["Drinks", "Stock", "Guests", "TV", "Settings"]);
       await expect(nav(page).locator('[aria-current="page"]')).toHaveText(place);
+      // The one heading is in the header; the page body's own is hidden.
+      await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+      await expect(page.locator("header").getByRole("heading", { level: 1 })).toBeVisible();
       expect((await page.locator("header").boundingBox())!.height).toBeLessThanOrEqual(52);
       await expect(page.locator("header").getByRole("link", { name: "Guest menu" })).toHaveAttribute("href", "/");
       await expect(page.getByRole("button", { name: "Sign out" })).toHaveCount(path === "/admin/settings" ? 1 : 0);
@@ -57,6 +60,9 @@ test("the desktop bar holds the places and Sign out in one row", async ({ contex
     await expect(tabbar(page)).toBeHidden();
     await expect(nav(page).getByRole("link")).toHaveCount(5);
     await expect(nav(page).locator('[aria-current="page"]')).toHaveText("Settings");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+    await expect(page.locator("main").getByRole("heading", { level: 1 })).toHaveText("API Tokens");
+    await expect(page.locator("header").getByText("Home Bar")).toBeVisible();
     await expect(page.locator("header").getByRole("button", { name: "Sign out" })).toBeVisible();
     expect((await page.locator("header").boundingBox())!.height).toBeLessThanOrEqual(60);
     await noOverflow(page, width);
@@ -136,4 +142,25 @@ test("editing a recipe hides the tab bar, leaving Save flush with the bottom", a
   const save = page.locator("[data-hide-host-tabbar]");
   const box = (await save.boundingBox())!;
   expect(Math.round(box.y + box.height)).toBe(page.viewportSize()!.height);
+});
+
+test("a larger default font keeps the tab bar rules in step with md", async ({ context, page }) => {
+  await signInCoHost(context);
+  const session = await context.newCDPSession(page);
+  await session.send("Page.setFontSizes", { fontSizes: { standard: 20 } });
+  // 800px is below 48rem at a 20px root size.
+  await page.setViewportSize({ width: 800, height: 800 });
+  await page.goto("/admin/cocktails");
+  await expect(tabbar(page)).toBeVisible();
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingBottom)).not.toBe("auto");
+  await page.getByRole("button", { name: "New cocktail" }).click();
+  await expect(tabbar(page)).toBeHidden();
+});
+
+test("printing a host page leaves out the tab bar", async ({ context, page }) => {
+  await signInCoHost(context);
+  await page.goto("/admin/settings");
+  await expect(tabbar(page)).toBeVisible();
+  await page.emulateMedia({ media: "print" });
+  await expect(tabbar(page)).toBeHidden();
 });

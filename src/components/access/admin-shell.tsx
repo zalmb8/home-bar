@@ -20,7 +20,7 @@ export function AdminShell({ title, ready, children }: { title: string; ready: b
 
   return (
     <>
-      <AppHeader />
+      <AppHeader title={title} />
       {/* The bottom padding clears the mobile tab bar, which is hidden while a recipe is being edited. */}
       <main className={`${PAGE_CONTAINER} space-y-4 pt-4 pb-24 max-md:has-data-hide-host-tabbar:pb-4 md:pb-6`}>
         {guests && (
@@ -33,13 +33,14 @@ export function AdminShell({ title, ready, children }: { title: string; ready: b
           <Link
             href="/admin/settings"
             prefetch={false}
-            className="-mb-2 inline-flex min-h-[44px] items-center gap-1.5 text-sm text-ink-muted underline-offset-4 hover:text-ink hover:underline"
+            className="inline-flex md:-mb-2 min-h-[44px] items-center gap-1.5 text-sm text-ink-muted underline-offset-4 hover:text-ink hover:underline"
           >
             <ArrowLeftIcon />
             Settings
           </Link>
         )}
-        <h1 className={textClass.title}>{title}</h1>
+        {/* Below `md` the header carries the heading, so only one of the two is ever shown. */}
+        <h1 className={`hidden md:block ${textClass.title}`}>{title}</h1>
         {ready ? children : <p role="alert">The service is temporarily unavailable. Please try again shortly.</p>}
       </main>
     </>

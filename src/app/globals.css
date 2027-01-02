@@ -176,7 +176,8 @@
   bottom: 0;
 }
 
-@media (max-width: 767px) {
+/* Tailwind's `md` exactly, which is in rem, so a larger default font size moves both together. */
+@media (width < 48rem) {
   /* Scrolling something into view, on focus for one, stops short of the bar. */
   html:has([data-host-tabbar]):not(:has([data-hide-host-tabbar])) {
     scroll-padding-bottom: calc(4rem + env(safe-area-inset-bottom));

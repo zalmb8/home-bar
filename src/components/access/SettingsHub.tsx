@@ -38,8 +38,8 @@ export function SettingsHub() {
           Full Household Lockdown
         </h2>
         <p className="text-sm text-ink-muted">
-          Work in this order. If a Co-Host device is lost or stolen, first secure its Google account and sign out every
-          Google session (see the security guide).
+          Work in this order. If a Co-Host device is lost or stolen, first secure its Google account, then end every Home
+          Bar sign-in session with signout-all-cohosts (see the security guide).
         </p>
         <ol className="list-decimal pl-5">
           {LOCKDOWN.map(([href, label]) => (
