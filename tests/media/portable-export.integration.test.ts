@@ -5,10 +5,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { gunzipSync } from "node:zlib";
+import { createGunzip, gunzipSync } from "node:zlib";
 
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import pg from "pg";
@@ -884,19 +885,38 @@ describe("memory flatness (ADR-001 512 MB)", () => {
       }
     };
     let received = 0;
-    // At the first chunk, so buffering ahead of the client shows, then every 2 MiB.
+    // At the first chunk, so buffering ahead of the client shows, then every 4 MiB.
     let nextSample = 0;
+    // One pass reads the manifest too: every other entry is drained, so no media is held here.
+    const extract = tar.extract();
+    const manifest: Buffer[] = [];
+    let lastEntry = "";
+    extract.on("entry", (header, entry, next) => {
+      lastEntry = header.name;
+      if (header.name === "manifest.json") entry.on("data", (chunk) => manifest.push(chunk as Buffer));
+      else entry.resume();
+      entry.on("end", next);
+    });
     // The timer covers the time before the first chunk, when media could be loaded and dropped again.
-    const timer = setInterval(sample, 50);
+    // It stops there: each sample is two full collections.
+    const timer = setInterval(sample, 150);
     try {
       const response = await exportAs(host.cookie);
-      for await (const chunk of response.body! as unknown as AsyncIterable<Uint8Array>) {
-        received += chunk.byteLength;
-        if (received >= nextSample) {
-          sample();
-          nextSample = received + 2 * 1024 * 1024;
-        }
-      }
+      await pipeline(
+        async function* () {
+          for await (const chunk of response.body! as unknown as AsyncIterable<Uint8Array>) {
+            clearInterval(timer);
+            received += chunk.byteLength;
+            if (received >= nextSample) {
+              sample();
+              nextSample = received + 4 * 1024 * 1024;
+            }
+            yield chunk;
+          }
+        },
+        createGunzip(),
+        extract,
+      );
     } finally {
       clearInterval(timer);
     }
@@ -918,9 +938,8 @@ describe("memory flatness (ADR-001 512 MB)", () => {
     expect(deltas.arrayBuffers).toBeLessThan(20);
     expect(deltas.rss).toBeLessThan(100);
 
-    // A second, unmeasured export: reading the manifest would have held the archive in memory.
-    const entries = await untar(await bytesOf(await exportAs(host.cookie)));
-    expect(JSON.parse(entries.at(-1)!.body.toString()).counts).toMatchObject({
+    expect(lastEntry).toBe("manifest.json");
+    expect(JSON.parse(Buffer.concat(manifest).toString()).counts).toMatchObject({
       userProfiles: 1001,
       reviews: 1000,
       reviewHides: 200,

@@ -1,7 +1,4 @@
 // VER-001 T4, T5 and T13.
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -10,7 +7,7 @@ import { GET } from "@/app/api/health/route";
 import { closeDb, getDb } from "@/db";
 import { resetEnvForTest } from "@/env";
 import { resetLibheifProbeForTest, setLibheifProbeStateForTest } from "@/instrumentation";
-import { createEphemeralDb, testDatabaseUrl, type EphemeralDb } from "./helpers/pg-fixtures";
+import { createMigratedDb, testDatabaseUrl, type EphemeralDb } from "./helpers/pg-fixtures";
 
 async function useDatabase(url: string): Promise<void> {
   await closeDb();
@@ -117,11 +114,8 @@ describe("T13: media_deletion_outbox migration", () => {
   let client: pg.Client;
 
   beforeAll(async () => {
-    database = await createEphemeralDb("ver001_outbox");
-    await promisify(execFile)("npm", ["run", "db:migrate"], {
-      env: { ...process.env, DATABASE_URL: database.url },
-      timeout: 45_000,
-    });
+    // The run's ./drizzle migrations; migrate-script.integration.test.ts covers the migration CLI.
+    database = await createMigratedDb("ver001_outbox");
     client = new pg.Client({ connectionString: database.url });
     await client.connect();
   }, 60_000);
