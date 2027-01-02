@@ -2,8 +2,9 @@
  * Fits a rendered TV slide to its panel (issue #117). How text wraps depends on the fonts of the display, so this
  * measures instead of guessing: it steps the clamps down until the comment and the QR card are whole.
  *
- * Only inline styles and `hidden` flags are set, on elements where React sets neither, and every call starts by
- * clearing them. Elements are found by `data-fit`.
+ * Only inline styles and `hidden` flags are set, and every call starts by resetting them. React sets neither on
+ * these elements, except the constant `hidden` on the `+N more` item, which is managed here from then on.
+ * Elements are found by `data-fit`.
  */
 export function fitSlide(slide: HTMLElement): void {
   const find = (part: string) => slide.querySelector<HTMLElement>(`[data-fit="${part}"]`);

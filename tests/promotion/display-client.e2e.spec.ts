@@ -807,7 +807,7 @@ const longIngredients = (length: number) =>
     `${word} `.repeat(30).slice(0, length - 1).concat("x"),
   );
 
-/** 75 characters in all: under the 80 at which the slide starts to give up lines. */
+/** 73 characters in all: under the 80 at which the slide starts to give up lines. */
 const SHORT_INGREDIENTS = ["Bonded Rye Whiskey", "Mulberry Liqueur", "Sweet Vermouth", "Orange Bitters", "Cherry Bark"];
 
 interface LayoutCase {
@@ -973,7 +973,7 @@ for (const [width, height] of [
       await expect(slide.getByTestId("qr-card")).toHaveCSS("overflow", "hidden");
       if (height > width) {
         const hero = (await slide.getByRole("img", { name, exact: true }).boundingBox())!;
-        if (hero.height < height * 0.3) problems.push(`${label}: Hero Photo is ${hero.height}px high`);
+        if (hero.height < height * 0.32 - 1) problems.push(`${label}: Hero Photo is ${hero.height}px high`);
       }
       await expect(slideName(page)).toBeVisible();
       // At least one line of the comment survives in every tested case.
