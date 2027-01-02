@@ -122,7 +122,7 @@ test("after browser Back, a shelf-only save keeps the drink and note", async ({ 
   await save(page);
 
   // Client-side, so Back renders the page from the props it was first loaded with.
-  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await page.getByRole("link", { name: "Stock", exact: true }).click();
   await expect(page).toHaveURL(/\/admin\/inventory$/);
   await page.goBack();
   await expect(page).toHaveURL(/\/admin\/cocktails$/);

@@ -1929,6 +1929,9 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
     await startDraft();
     expect(await draftKeys(page)).toEqual(["hb_draft:cocktail:new"]);
     // /gate is the next document, on the same origin and tab, so it sees what sign-out left behind.
+    // On a phone, Sign out lives on Settings, and the open editor hides the tab bar.
+    await page.getByRole("button", { name: "Back to list" }).click();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page).toHaveURL(/\/gate$/);
     expect(await draftKeys(page)).toEqual([]);
@@ -2583,13 +2586,15 @@ test.describe("T29, T30 and T32 Co-Host curation and inventory", () => {
       await signInCoHost(context);
       const { release } = await startHeldSave(page, method);
       await page.getByLabel("Name").fill(name("Typed"));
+      // The open editor hides the tab bar, so leave by the desktop header.
+      await page.setViewportSize({ width: 1280, height: 800 });
       // A page with no catalog forms, so nothing there counts the wipe.
-      await page.getByRole("link", { name: "Access", exact: true }).click();
-      await page.waitForURL("**/admin/access");
+      await page.getByRole("link", { name: "Settings", exact: true }).click();
+      await page.waitForURL("**/admin/settings");
       // A 204 keeps this document, and its pending save, alive past the sign-out navigation.
       await page.route("**/gate", (route) => route.fulfill({ status: 204 }));
       const leaving = page.waitForRequest("**/gate");
-      await page.getByRole("button", { name: "Sign out" }).click();
+      await page.getByRole("banner").getByRole("button", { name: "Sign out" }).click();
       await leaving;
       expect(await draftKeys(page)).toEqual([]);
       const answered = page.waitForResponse((response) => response.request().method() === method);

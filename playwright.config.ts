@@ -30,6 +30,7 @@ const MOBILE_ONLY = [
   "**/admin-promotion-ui.e2e.spec.ts",
   "**/catalog-ui.e2e.spec.ts",
   "**/export-ui.e2e.spec.ts",
+  "**/host-nav-ui.e2e.spec.ts",
   "**/host-feature-ui.e2e.spec.ts",
   "**/reviews-ui.e2e.spec.ts",
 ];

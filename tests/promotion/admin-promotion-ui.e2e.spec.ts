@@ -104,7 +104,7 @@ test("T24 curates, reorders, saves and previews with zero tokens, as a Co-Host w
   await open(page);
   await assertLayout(page);
   await expect(page.getByRole("link", { name: "Manage Paired Displays" })).toHaveAttribute("href", "/admin/displays");
-  await expect(page.getByRole("navigation", { name: "Co-Host" }).getByRole("link", { name: "Promotion" })).toHaveAttribute(
+  await expect(page.getByRole("navigation", { name: "Co-Host" }).getByRole("link", { name: "TV" })).toHaveAttribute(
     "href",
     PATH,
   );
@@ -683,13 +683,13 @@ const hostLink = (page: Page, name: string) =>
 
 /** Leaves for another host page without saving, by the header link. */
 async function leave(page: Page) {
-  await hostLink(page, "Access").click();
+  await hostLink(page, "Guests").click();
   await page.waitForURL("**/admin/access");
   await expect(slideInput(page)).toHaveCount(0);
 }
 
 async function comeBack(page: Page) {
-  await hostLink(page, "Promotion").click();
+  await hostLink(page, "TV").click();
   await page.waitForURL(`**${PATH}`);
   await expect(slideInput(page)).toBeVisible();
 }
@@ -797,6 +797,7 @@ test("restores the draft after signing in again, and sign-out removes it", async
   await expect(slideInput(page)).toHaveValue("33");
   await expect(restoredNote(page)).toBeVisible();
 
+  await hostLink(page, "Settings").click();
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.waitForURL("**/gate");
   expect(await storedDraft(page)).toBeNull();

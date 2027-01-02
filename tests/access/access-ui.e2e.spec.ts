@@ -833,6 +833,8 @@ test.describe("T26: Co-Host administration", () => {
 
     await page.getByRole("button", { name: "Reveal" }).click();
     await expect(page.getByText("Session expired — please sign in again")).toBeVisible();
+    // The header's Sign out is a desktop control; Settings would redirect a dead session.
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page).toHaveURL(/\/gate$/);
     await expect(page.getByText("This browser is a paired display.")).toBeVisible();
@@ -944,9 +946,9 @@ test.describe("T26: Co-Host administration", () => {
     await expectBlocked("/gate"); // an ended Co-Host session
   });
 
-  test("AppHeader sign-out revokes the session, clears drafts and lands on /gate", async ({ page, context }) => {
+  test("Settings sign-out revokes the session, clears drafts and lands on /gate", async ({ page, context }) => {
     const { sessionId } = await signInCoHost(context);
-    await page.goto("/admin/tokens");
+    await page.goto("/admin/settings");
     await page.evaluate(() => {
       sessionStorage.setItem("hb_draft:test", "x");
       sessionStorage.setItem("unrelated", "y");

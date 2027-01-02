@@ -23,7 +23,7 @@ export function RecipeSaveBar({
   // One chip per control, however many things are wrong with it.
   const targets = issues.filter((issue, at) => issues.findIndex((other) => other.target === issue.target) === at);
   return (
-    <div className="sticky bottom-0 z-10 -mx-4 space-y-2 border-t border-border-subtle bg-bg px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+    <div data-hide-host-tabbar className="sticky bottom-0 z-10 -mx-4 space-y-2 border-t border-border-subtle bg-bg px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       {targets.length > 0 && (
         <nav aria-label="Fields to fix" className="flex max-h-28 flex-wrap gap-2 overflow-y-auto p-1">
           {targets.map((issue) => (

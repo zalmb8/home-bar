@@ -402,3 +402,47 @@ describe("outside a provider", () => {
     expect(shown).toHaveBeenCalledWith("");
   });
 });
+
+describe("secondary action", () => {
+  const pair = (onSecondary: () => void | Promise<void>, onPrimary: () => void | Promise<void> = () => {}) => ({
+    message: "Review hidden",
+    action: { label: "Undo", onAction: onPrimary },
+    secondaryAction: { label: "Add reason", onAction: onSecondary },
+  });
+
+  it("renders beside the action and keeps the action duration, even alone", () => {
+    show(pair(() => {}));
+    expect(buttons().map((node) => node.getAttribute("aria-label") ?? node.textContent)).toEqual([
+      "Add reason",
+      "Undo",
+      "Dismiss notification",
+    ]);
+    expect(button("Add reason").getAttribute("class")).toContain("min-h-[44px]");
+    show({ message: "m", secondaryAction: { label: "Add reason", onAction: () => {} } });
+    advance(7999);
+    expect(messages()).toEqual(["m", ""]);
+    advance(1);
+    expect(messages()).toEqual(["", ""]);
+  });
+
+  it("pauses while it runs, blocks the other action, then dismisses", async () => {
+    let finish!: () => void;
+    const primary = vi.fn();
+    const secondary = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    show(pair(secondary, primary));
+    await click(button("Add reason"));
+    await click(button("Undo"));
+    advance(60_000);
+    expect(messages()).toEqual(["Review hidden", ""]);
+    expect(primary).not.toHaveBeenCalled();
+    expect(secondary).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(messages()).toEqual(["", ""]);
+  });
+
+  it("swallows a rejection", async () => {
+    show(pair(() => Promise.reject(new Error("no"))));
+    await click(button("Add reason"));
+    expect(messages()).toEqual(["", ""]);
+  });
+});

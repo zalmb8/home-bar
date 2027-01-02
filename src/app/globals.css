@@ -167,6 +167,35 @@
 }
 
 /*
+ * The Co-Host bottom tab bar (`AppHeader`), below `md` only. It is 4rem tall plus the safe area.
+ * `[data-hide-host-tabbar]` marks a full-screen editor that takes its place. `[data-above-host-tabbar]`
+ * is a sticky bar that rests on top of it.
+ */
+[data-above-host-tabbar] {
+  position: sticky;
+  bottom: 0;
+}
+
+@media (max-width: 767px) {
+  /* Scrolling something into view, on focus for one, stops short of the bar. */
+  html:has([data-host-tabbar]):not(:has([data-hide-host-tabbar])) {
+    scroll-padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+  }
+
+  body:has([data-hide-host-tabbar]) [data-host-tabbar] {
+    display: none;
+  }
+
+  body:has([data-host-tabbar]):not(:has([data-hide-host-tabbar])) [data-toast-container] {
+    bottom: calc(4.75rem + env(safe-area-inset-bottom));
+  }
+
+  [data-above-host-tabbar] {
+    bottom: calc(4rem + env(safe-area-inset-bottom));
+  }
+}
+
+/*
  * The printed guest sign (`PrintSign`) is a direct child of <body>. While one is mounted, printing
  * outputs it alone, black on white. Every rule is scoped to it, so other pages print as before.
  */
