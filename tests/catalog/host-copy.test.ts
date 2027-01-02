@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { countPhrase } from "@/components/access/format";
-import { plainIssue } from "@/components/catalog/admin/api";
+import { describe as describeFailure, plainIssue, type Failure } from "@/components/catalog/admin/api";
 
 describe("countPhrase", () => {
   it("uses singular and plural forms", () => {
@@ -40,5 +40,24 @@ describe("plainIssue", () => {
     ]) {
       expect(plainIssue(issue)).toEqual(issue);
     }
+  });
+});
+
+describe("describe(RATE_LIMITED)", () => {
+  const limited = (retryAfterSeconds: number | null): Failure => ({
+    ok: false,
+    status: 429,
+    code: "RATE_LIMITED",
+    message: "",
+    details: {},
+    retryAfterSeconds,
+  });
+
+  it.each([
+    [1, "1 second."],
+    [60, "60 seconds."],
+    [null, "60 seconds."],
+  ])("words a wait of %s", (seconds, wait) => {
+    expect(describeFailure(limited(seconds))).toBe(`Too many requests. Try again in ${wait}`);
   });
 });

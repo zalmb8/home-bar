@@ -848,11 +848,17 @@ describe("gate preview (#385)", () => {
   });
 
   it("limits each address to a burst of 30", async () => {
-    const statuses: number[] = [];
-    for (let i = 0; i < 31; i += 1) statuses.push((await preview(eligible.photoId, { ifNoneMatch: "*" })).status);
-    expect(statuses.slice(0, 30)).toEqual(Array(30).fill(304));
-    expect(statuses[30]).toBe(429);
-    expect((await preview(uuidv7())).code).toBe("RATE_LIMITED");
+    // Frozen so the 1 token/s refill cannot tick mid-loop on a loaded runner.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      const statuses: number[] = [];
+      for (let i = 0; i < 31; i += 1) statuses.push((await preview(eligible.photoId, { ifNoneMatch: "*" })).status);
+      expect(statuses.slice(0, 30)).toEqual(Array(30).fill(304));
+      expect(statuses[30]).toBe(429);
+      expect((await preview(uuidv7())).code).toBe("RATE_LIMITED");
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 
