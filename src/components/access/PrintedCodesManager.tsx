@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { QrCodeSvg } from "@/components/promotion/QrCodeSvg";
 import {
   Button,
+  ChevronDownIcon,
   describeActionError,
   errorTextClass,
   inputFieldClass,
@@ -25,6 +26,16 @@ const MAYBE_REVOKED = "The code may have been revoked. Check the list.";
 // A sign gets smudged and scratched. Q restores up to a quarter of the code; H would restore a little
 // more, but its extra modules are smaller at the same printed size and so harder to scan.
 const SIGN_ECC = "Q";
+
+/** A card heading that opens and closes the rest of its card. */
+export const disclosureClass =
+  "flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg text-left " +
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+// Below `md` the table's rows are cards of their own: here they are ruled lines, so no box sits in a box.
+const RULED_ROWS =
+  "max-md:[&_tr]:rounded-none max-md:[&_tr]:border-x-0 max-md:[&_tr]:border-b-0 max-md:[&_tr]:bg-transparent " +
+  "max-md:[&_tr]:px-0 max-md:[&_tr]:pb-0";
 
 interface PrintedCode {
   id: string;
@@ -58,6 +69,7 @@ export function PrintedCodesManager({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [created, setCreated] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState<{ id: string; step: "view" | "revoke"; fromView: boolean } | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [revokeError, setRevokeError] = useState<string | null>(null);
@@ -122,81 +134,103 @@ export function PrintedCodesManager({
   }
 
   return (
-    <section className={`space-y-3 ${surfaceCardClass}`} aria-labelledby="printed-codes">
+    <section className={surfaceCardClass} aria-labelledby="printed-codes">
       <h2 id="printed-codes" ref={heading} tabIndex={-1} className={textClass.heading}>
-        Printed QR codes
+        <button
+          type="button"
+          disabled={!hydrated}
+          aria-expanded={expanded}
+          aria-controls="printed-panel"
+          onClick={() => setExpanded(!expanded)}
+          className={disclosureClass}
+        >
+          <span>
+            Printed QR signs
+            {list.page && (
+              <span className="ml-2 text-sm font-normal tabular-nums text-ink-muted">
+                {list.page.pagination.total} active
+              </span>
+            )}
+          </span>
+          <ChevronDownIcon className={expanded ? "rotate-180" : ""} />
+        </button>
       </h2>
-      <p className="text-sm text-ink-muted">
-        A sign your guests can scan until you revoke its code. Anyone with the sign, or a photo of it, can get in, so
-        keep it indoors.
-      </p>
-      <form method="post" onSubmit={create} className="space-y-3">
-        <label className="block text-sm">
-          Label (only Co-Hosts see it)
-          <input
-            value={label}
-            onChange={(event) => setLabel(event.target.value)}
-            disabled={!hydrated}
-            required
-            autoComplete="off"
-            placeholder="Bar shelf sign"
-            aria-invalid={length > LABEL_MAX}
-            className={inputFieldClass}
-          />
-        </label>
-        {length > LABEL_MAX && <p className={errorTextClass}>Use {LABEL_MAX} characters or fewer.</p>}
-        <Button type="submit" disabled={!hydrated || creating || length === 0 || length > LABEL_MAX}>
-          Create printed code
-        </Button>
-      </form>
-      {createError && <p role="alert" className={errorTextClass}>{createError}</p>}
-      {created === rotations && (
-        <p role="status" className="text-sm text-ready">
-          Printed code created. View it to print the sign.
+      {/* Hidden, not unmounted, so a draft label or an error outlasts closing the section. */}
+      <div id="printed-panel" hidden={!expanded} className="space-y-3 pt-3">
+        <p className="text-sm text-ink-muted">
+          A sign your guests can scan until you revoke its code. Anyone with the sign, or a photo of it, can get in, so
+          keep it indoors.
         </p>
-      )}
-
-      {list.error && <p role="alert" className={errorTextClass}>{list.error}</p>}
-      {revokeError && <p role="alert" className={errorTextClass}>{revokeError}</p>}
-      {!list.page && !list.error && (
-        <div aria-busy="true">
-          <p role="status" className="sr-only">
-            Loading printed codes…
+        <form method="post" onSubmit={create} className="space-y-3">
+          <label className="block text-sm">
+            Label (only Co-Hosts see it)
+            <input
+              value={label}
+              onChange={(event) => setLabel(event.target.value)}
+              disabled={!hydrated}
+              required
+              autoComplete="off"
+              placeholder="Bar shelf sign"
+              aria-invalid={length > LABEL_MAX}
+              className={inputFieldClass}
+            />
+          </label>
+          {length > LABEL_MAX && <p className={errorTextClass}>Use {LABEL_MAX} characters or fewer.</p>}
+          <Button type="submit" disabled={!hydrated || creating || length === 0 || length > LABEL_MAX}>
+            Create printed code
+          </Button>
+        </form>
+        {createError && <p role="alert" className={errorTextClass}>{createError}</p>}
+        {created === rotations && (
+          <p role="status" className="text-sm text-ready">
+            Printed code created. View it to print the sign.
           </p>
-          <Skeleton className="h-24" />
-        </div>
-      )}
-      {list.page?.items.length === 0 && <p className="text-sm">No printed codes yet.</p>}
-      {list.page && list.page.items.length > 0 && (
-        <ResponsiveTable
-          label="Printed QR codes"
-          items={list.page.items}
-          columns={[
-            {
-              header: "Label",
-              cell: (code) => <h3 className="wrap-anywhere text-base font-medium">{code.label}</h3>,
-            },
-            { header: "Created", labelled: true, cell: (code) => <LocalTime iso={code.createdAt} /> },
-            {
-              header: "Last scan",
-              labelled: true,
-              cell: (code) => (code.lastScannedAt ? <LocalTime iso={code.lastScannedAt} /> : "Never scanned"),
-            },
-            {
-              header: "Actions",
-              cell: (code) => (
-                <div className="flex flex-wrap gap-2 md:flex-nowrap">
-                  <Button onClick={() => show(code.id, "view")}>View</Button>
-                  <Button variant="danger" onClick={() => show(code.id, "revoke")}>
-                    Revoke
-                  </Button>
-                </div>
-              ),
-            },
-          ]}
-        />
-      )}
-      {list.page && <Pager page={list.page} move={list.move} />}
+        )}
+
+        {list.error && <p role="alert" className={errorTextClass}>{list.error}</p>}
+        {revokeError && <p role="alert" className={errorTextClass}>{revokeError}</p>}
+        {!list.page && !list.error && (
+          <div aria-busy="true">
+            <p role="status" className="sr-only">
+              Loading printed codes…
+            </p>
+            <Skeleton className="h-24" />
+          </div>
+        )}
+        {list.page?.items.length === 0 && <p className="text-sm">No printed codes yet.</p>}
+        {list.page && list.page.items.length > 0 && (
+          <div className={RULED_ROWS}>
+            <ResponsiveTable
+              label="Printed QR codes"
+              items={list.page.items}
+              columns={[
+                {
+                  header: "Label",
+                  cell: (code) => <h3 className="wrap-anywhere text-base font-medium">{code.label}</h3>,
+                },
+                { header: "Created", labelled: true, cell: (code) => <LocalTime iso={code.createdAt} /> },
+                {
+                  header: "Last scan",
+                  labelled: true,
+                  cell: (code) => (code.lastScannedAt ? <LocalTime iso={code.lastScannedAt} /> : "Never scanned"),
+                },
+                {
+                  header: "Actions",
+                  cell: (code) => (
+                    <div className="flex flex-wrap gap-2 md:flex-nowrap">
+                      <Button onClick={() => show(code.id, "view")}>View</Button>
+                      <Button variant="danger" onClick={() => show(code.id, "revoke")}>
+                        Revoke
+                      </Button>
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        )}
+        {list.page && <Pager page={list.page} move={list.move} />}
+      </div>
 
       {open && item && (
         <Sheet
