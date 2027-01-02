@@ -12,6 +12,7 @@ Browsers, unattended displays and scripts share one API. Displays must stay fres
 **Conventions**
 - API routes MUST live under `/api/v1/` with `camelCase` JSON, ISO-8601 UTC timestamps, and `{ items, pagination }` lists (`limit` 1–100, default 50; `offset`). Out-of-range values MUST be rejected with `422`, never clamped.
 - Photo uploads use `multipart/form-data`.
+- JSON request bodies MUST reject unknown keys, nested objects included, with `422 VALIDATION_ERROR`: use `z.strictObject`, and `rejectUnknownKeys` in a hand-written parser. Query parameters, responses and identity-provider payloads are not covered.
 - Every `/api/v1/` route MUST be registered in the OpenAPI 3.1 document (`GET /api/v1/openapi.json`, API Token or Co-Host only; never live data). It covers, among others, `GET /api/v1/moderation/users` and the `413 PAYLOAD_TOO_LARGE` responses.
 - Invite Link `ttlSeconds` MUST be `3600..604800`; outside it, `422 VALIDATION_ERROR` with a field entry carrying `code: "out_of_range"`, `min` and `max`.
 - Some mutating `POST` routes accept `Idempotency-Key` (`<= 128` printable ASCII, kept 24 hours); reuse with a different request is `409`. API Token creation does not.

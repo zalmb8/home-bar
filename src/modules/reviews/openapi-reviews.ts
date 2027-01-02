@@ -49,7 +49,7 @@ const listResponse = z.object({
   items: z.array(item),
   pagination: PaginationMetaSchema,
 });
-const upsertBody = z.object({
+const upsertBody = z.strictObject({
   rating,
   comment: z.string().nullable().optional().openapi({
     description:

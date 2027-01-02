@@ -919,3 +919,34 @@ describe("OpenAPI", () => {
     expect(JSON.stringify(paths["/api/v1/cocktails"])).toContain("Idempotency-Key");
   });
 });
+
+describe("unknown request body keys", () => {
+  it("names the key on every Catalog write, writing nothing", async () => {
+    const gin = await ingredient();
+    const bottleId = await bottle(await ingredient());
+    const drink = await cocktail(gin);
+    const name = unique("Rejected");
+    const nested = [item(gin, { preparationNotes: "typo" })];
+    for (const [send, field] of [
+      [() => postCocktail({ ...recipe(gin), name, tag: [] }), "tag"],
+      [() => postCocktail({ ...recipe(gin), name, recipeItems: nested }), "recipeItems[0].preparationNotes"],
+      [() => putCocktail(drink, { ...recipe(gin), name, id: drink }), "id"],
+      [() => patchCocktail(drink, { name, descripton: "typo" }), "descripton"],
+      [() => patchCocktail(drink, { recipeItems: nested }), "recipeItems[0].preparationNotes"],
+      [() => postIngredient({ name, category: "spirit", instock: true }), "instock"],
+      [() => patchIngredient(gin, { name, instock: true }), "instock"],
+      [() => call(ingredientStockRoute, "PUT", { params: { ingredientId: gin }, body: { inStock: false, x: 1 } }), "x"],
+      [() => postBottle(gin, { brandName: name, notes: "typo" }), "notes"],
+      [() => call(bottleStockRoute, "PUT", { params: { bottleId }, body: { inStock: false, x: 1 } }), "x"],
+    ] as const) {
+      const result = await send();
+      expect([result.status, result.error?.code], field).toEqual([422, "VALIDATION_ERROR"]);
+      expect(fieldsOf(result)).toContain(field);
+    }
+    expect(await countRows("cocktails", "name", name)).toBe(0);
+    expect(await countRows("canonical_ingredients", "name", name)).toBe(0);
+    expect(await countRows("stocked_bottles", "brand_name", name)).toBe(0);
+    expect((await ingredientRow(gin)).directInStock).toBe(true);
+    expect((await cocktailRow(drink))!.updatedAt).toEqual(LONG_AGO);
+  });
+});

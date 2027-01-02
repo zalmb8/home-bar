@@ -264,6 +264,20 @@ export function fromZodError(zodError: z.core.$ZodError): ValidationError {
   );
 }
 
+/** For hand-written body parsers: the `z.strictObject` rule, bounded like `fromZodError`. */
+export function rejectUnknownKeys(body: object, allowed: readonly string[]): void {
+  const unknown = Object.keys(body).filter((key) => !allowed.includes(key));
+  if (unknown.length === 0) return;
+  throw new ValidationError(
+    unknown.slice(0, MAX_VALIDATION_ISSUES).map((key) => ({
+      field: boundedMessage(key),
+      code: "unrecognized_keys",
+      message: "Unrecognized field",
+    })),
+    unknown.length > MAX_VALIDATION_ISSUES ? { truncated: true, totalIssues: unknown.length } : undefined,
+  );
+}
+
 /** SQLSTATE or errno-style codes only, so free text can never reach the log through `code`. */
 const LOGGABLE_ERROR_CODE = /^[0-9A-Z_]{2,32}$/;
 

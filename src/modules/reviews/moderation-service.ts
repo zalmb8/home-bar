@@ -12,6 +12,7 @@ import {
   conflict,
   notFound,
   payloadTooLarge,
+  rejectUnknownKeys,
   unauthorized,
   unsupportedMediaType,
   validationError,
@@ -197,6 +198,7 @@ export async function parseHideRequestBody(request: Request): Promise<ReasonActi
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw badRequest("The request body must be a JSON object.", { reason: "invalid_body" });
   }
+  rejectUnknownKeys(body, ["reason"]);
   if (!Object.hasOwn(body, "reason")) return { mode: "preserve" };
   const { reason } = body as { reason: unknown };
   if (reason !== null && typeof reason !== "string") {

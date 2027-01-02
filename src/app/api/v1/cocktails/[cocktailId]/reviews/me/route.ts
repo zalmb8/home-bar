@@ -1,4 +1,4 @@
-import { badRequest, unauthorized, validationError } from "@/lib/http/errors";
+import { badRequest, rejectUnknownKeys, unauthorized, validationError } from "@/lib/http/errors";
 import { readJsonBody } from "@/lib/http/json";
 import { accessRoute } from "@/modules/access/access-service";
 import type { AuthContext } from "@/modules/access/types";
@@ -32,6 +32,7 @@ function parseReviewBody(body: unknown) {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw badRequest("The request body must be a JSON object.", { reason: "invalid_body" });
   }
+  rejectUnknownKeys(body, ["rating", "comment"]);
   const { rating, comment } = body as { rating?: unknown; comment?: unknown };
   const ratingHalfStars = parseRatingToHalfStars(rating);
   if (comment !== undefined && comment !== null && typeof comment !== "string") {

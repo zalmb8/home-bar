@@ -65,7 +65,7 @@ const guestProfile = author.extend({
 const limit = z.int().min(1).max(100).default(50).optional();
 const offset = z.int().min(0).default(0).optional();
 
-const hideBody = z.object({
+const hideBody = z.strictObject({
   reason: z.string().nullable().optional().openapi({
     description:
       "Plain text of at most 250 code points after line endings become \\n, control characters are removed, " +

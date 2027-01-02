@@ -1133,3 +1133,30 @@ describe("restore bootstrap", () => {
     expect((await view(await pass())).body).toMatchObject({ principalType: "GUEST_PASS" });
   });
 });
+
+describe("unknown request body keys", () => {
+  it("answers 422 on every access route that takes a body, changing nothing", async () => {
+    const host = await session(hostId);
+    const cookie = [host.cookie];
+    const before = await epoch();
+    const tv = await display();
+    const pairing = await newPairing();
+    for (const [handler, path, body] of [
+      [logout, "/api/v1/auth/logout", { clearGuestpass: true }],
+      [unlock, "/api/v1/auth/house-code", { houseCode: "x".repeat(12), remember: true }],
+      [rotate, "/api/v1/access/house-code", { confirmEpochRotation: true, housecode: "x".repeat(12) }],
+      [invite, "/api/v1/access/invite-links", { ttlSecond: 3600 }],
+      [approve, "/api/v1/promotion/pairings/approve", { pairingCode: pairing.pairingCode, name: "TV" }],
+      [createPairing, "/api/v1/promotion/pairings", { extra: 1 }],
+      [claim, "/api/v1/promotion/pairings/claim", { extra: 1 }],
+      [localUnpair, "/api/v1/promotion/displays/local-unpair", { extra: 1 }],
+    ] as const) {
+      const sent = path.endsWith("/claim") ? [pairing.poll] : path.endsWith("/local-unpair") ? [tv.cookie] : cookie;
+      const res = await post(handler, path, { cookie: sent, body, ip: nextIp() });
+      expect([res.status, res.code], path).toEqual([422, "VALIDATION_ERROR"]);
+    }
+    expect(await epoch()).toBe(before);
+    expect((await pairingRow(pairing.pairingId)).status).toBe("pending");
+    expect((await send(getSession, "/api/v1/auth/session", { cookie })).body.principalType).toBe("COHOST_BROWSER");
+  });
+});

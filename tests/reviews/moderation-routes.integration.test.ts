@@ -456,6 +456,8 @@ describe("T16 soft-hide and reason", () => {
       [host, { reason: 7 }, 422, "VALIDATION_ERROR"],
       [host, { reason: ["x"] }, 422, "VALIDATION_ERROR"],
       [host, { reason: false }, 422, "VALIDATION_ERROR"],
+      [host, { reason: "x", extra: 1 }, 422, "VALIDATION_ERROR"],
+      [host, { reasons: "x" }, 422, "VALIDATION_ERROR"],
       [{ ...host, "content-type": "text/plain" }, "{}", 415, "UNSUPPORTED_MEDIA_TYPE"],
       [host, new TextEncoder().encode("{}"), 415, "UNSUPPORTED_MEDIA_TYPE"],
       [json, "{", 400, "BAD_REQUEST"],

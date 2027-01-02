@@ -22,7 +22,7 @@ export const TOKEN_TTL = { default: 7_776_000, min: 3600, max: 31_536_000 } as c
 const scope = z.enum(["read", "write", "admin"]);
 export const tokenStatusFilter = z.enum(["active", "expired", "revoked", "all"]);
 
-export const createTokenBody = z.object({
+export const createTokenBody = z.strictObject({
   label: z
     .string()
     .trim()
@@ -95,7 +95,7 @@ const ROUTES: Route[] = [
       `${TOKEN_TTL.min} to ${TOKEN_TTL.max} seconds. Idempotency-Key is not supported.`,
     security: [coHost],
     status: 201,
-    body: z.object({
+    body: z.strictObject({
       label: z.string().min(1).max(80),
       scope,
       ttlSeconds: z
