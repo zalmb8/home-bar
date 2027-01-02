@@ -76,8 +76,9 @@ async function referenceLadder(photo: Buffer) {
 
 describe("adaptive quality (T6)", () => {
   it.concurrent("steps down to meet each byte cap", async () => {
-    // Blurred, flattened noise: over the display cap at qualities 82 and 78, under it at 74.
-    const photo = await seededNoise(2048, 1536).blur(1).linear(0.66, 43.52).jpeg({ quality: 90 }).toBuffer();
+    // Wider than 2048 px, so display is resized. Blurred, flattened noise:
+    // over the display cap at qualities 82 and 78, under it at 74.
+    const photo = await seededNoise(2400, 1800).blur(1).linear(0.6, 51.2).jpeg({ quality: 90 }).toBuffer();
     const store = new MemoryStore();
     // The reference ladder is encoded while the pipeline runs, to use a second core.
     const [{ variants }, ladder] = await Promise.all([upload(photo, store), referenceLadder(photo)]);

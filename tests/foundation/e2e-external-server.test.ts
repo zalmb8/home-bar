@@ -13,8 +13,6 @@ import { readLiveServerLog } from "../support/e2e-external-server";
 describe("readLiveServerLog", () => {
   let server: Server;
   let origin: string;
-  let dir: string;
-  let logFile: string;
   /** Where the fake server writes; undefined once its output is no longer captured. */
   let captured: string | undefined;
   let requests = 0;
@@ -24,7 +22,7 @@ describe("readLiveServerLog", () => {
       const requestId = `req_${++requests}_marker`;
       // Later than the response, as through `docker logs -f`.
       const path = captured;
-      if (path) setTimeout(() => appendFileSync(path, `{"requestId":"${requestId}"}\n`), 25);
+      if (path) setTimeout(() => appendFileSync(path, `{"requestId":"${requestId}"}\n`), 100);
       response.writeHead(303, { "x-request-id": requestId, location: "/gate" }).end();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -34,36 +32,37 @@ describe("readLiveServerLog", () => {
     server.close();
   });
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "home-bar-logtest-"));
-    logFile = join(dir, "server.log");
     captured = undefined;
   });
-  afterEach(() => {
-    rmSync(dir, { recursive: true, force: true });
-  });
 
-  it("returns the log once this call's line reaches it", async () => {
-    writeFileSync(logFile, "Ready in 1ms\n");
-    captured = logFile;
-    expect(await readLiveServerLog(origin, logFile)).toContain(`req_${requests}_marker`);
-  });
+  /** A directory per test, as the refusal cases run at once. */
+  async function withLogFile(body: (logFile: string) => Promise<void>) {
+    const dir = mkdtempSync(join(tmpdir(), "home-bar-logtest-"));
+    try {
+      await body(join(dir, "server.log"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("returns the log once this call's line reaches it", () =>
+    withLogFile(async (logFile) => {
+      writeFileSync(logFile, "Ready in 1ms\n");
+      captured = logFile;
+      expect(await readLiveServerLog(origin, logFile)).toContain(`req_${requests}_marker`);
+    }));
 
   it.concurrent.each([
     ["left over from an earlier run", "Ready in 1ms\n{\"requestId\":\"req_0_marker\"}\n"],
     ["empty", ""],
     ["missing", undefined],
-  ])("refuses a log that is %s", async (_case, content) => {
-    // Its own directory: these run at once, and the shared one is replaced before each test.
-    const own = mkdtempSync(join(tmpdir(), "home-bar-logtest-"));
-    const file = join(own, "server.log");
-    try {
-      if (content !== undefined) writeFileSync(file, content);
+  ])("refuses a log that is %s", (_case, content) =>
+    withLogFile(async (logFile) => {
+      if (content !== undefined) writeFileSync(logFile, content);
       // Longer than the 50 ms between polls, so the log is read more than once.
-      await expect(readLiveServerLog(origin, file, 60)).rejects.toThrow(/no output from this run/);
-    } finally {
-      rmSync(own, { recursive: true, force: true });
-    }
-  });
+      await expect(readLiveServerLog(origin, logFile, 60)).rejects.toThrow(/no output from this run/);
+    }),
+  );
 });
 
 describe("E2E address errors", () => {
