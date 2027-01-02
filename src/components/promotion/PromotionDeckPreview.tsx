@@ -9,7 +9,7 @@ import { ReviewerAvatar } from "@/components/reviews/ReviewerAvatar";
 import { Badge, Button, errorTextClass, Skeleton, surfaceCardClass } from "@/components/ui";
 import type { getDeckPreview } from "@/modules/promotion/deck-service";
 
-import { signedOut } from "./admin-session";
+import { confirmed, removedCoHost, signedOut } from "./admin-session";
 
 type Preview = Awaited<ReturnType<typeof getDeckPreview>>;
 type Slide = Preview["slides"][number];
@@ -78,7 +78,15 @@ function SlideCard({ slide, position }: { slide: Slide; position: number }) {
   );
 }
 
-export function PromotionDeckPreview({ version, onSignedOut }: { version: number; onSignedOut: () => void }) {
+export function PromotionDeckPreview({
+  version,
+  onSignedOut,
+  onRemoved,
+}: {
+  version: number;
+  onSignedOut: () => void;
+  onRemoved: () => void;
+}) {
   const hydrated = useHydrated();
   const [refresh, setRefresh] = useState(0);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -86,13 +94,18 @@ export function PromotionDeckPreview({ version, onSignedOut }: { version: number
   const [loaded, setLoaded] = useState<string | null>(null);
   const key = `${version}.${refresh}`;
   const notifySignedOut = useRef(onSignedOut);
+  const notifyRemoved = useRef(onRemoved);
   useEffect(() => {
     notifySignedOut.current = onSignedOut;
+    notifyRemoved.current = onRemoved;
   });
 
   useEffect(() => {
     let stale = false;
-    void request<Preview>("/api/v1/promotion/preview").then((result) => {
+    void request<Preview>("/api/v1/promotion/preview").then(async (response) => {
+      const result = await confirmed(response);
+      // Even a superseded answer counts: the refusal is about this account.
+      if (!result.ok && removedCoHost(result)) return notifyRemoved.current();
       if (stale) return;
       setLoaded(key);
       if (!result.ok) {

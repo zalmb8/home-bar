@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+import { confirmRefusal } from "@/components/access/admin-refusal";
 import { signInHref } from "@/components/access/format";
+import { RemovedCoHostNotice } from "@/components/access/RemovedCoHostNotice";
 import { useHydrated } from "@/components/access/ui";
 import { Button, buttonClasses, errorTextClass, formatHostDateTime, formatUtcDateTime } from "@/components/ui";
 import { registerDraftCleanup } from "@/components/shell/AppHeader";
@@ -20,20 +22,6 @@ export type Call = <T>(
   signal?: AbortSignal,
   headers?: Record<string, string>,
 ) => Promise<Result<T>>;
-
-/**
- * A 403 alone does not say the role was removed: once a session expires and its cookie is cleared, a browser
- * that also holds a Guest Pass is refused the same way. Only the session says which it is.
- */
-async function confirmRefusal(refusal: Failure): Promise<Failure> {
-  const session = await request<{ user: { isCoHost: boolean } | null }>("/api/v1/auth/session");
-  if (session.ok && session.data.user?.isCoHost === false) return refusal;
-  if (session.ok && session.data.user === null) {
-    return { ...refusal, status: 401, code: "UNAUTHORIZED", message: "Your Co-Host session expired. Sign in again." };
-  }
-  // Unknown, or still a Co-Host: a plain retryable failure, which keeps the drafts.
-  return { ...refusal, status: 503, code: "SERVICE_UNAVAILABLE", message: "" };
-}
 
 /** API calls that track a lost session, and wipe drafts once this user is no longer a Co-Host. */
 export function useCatalogApi() {
@@ -60,18 +48,7 @@ export function useCatalogApi() {
 
 /** The forms unmount with this notice, so nothing can write a draft back. */
 export function Guarded({ expired, forbidden, children }: { expired: boolean; forbidden: boolean; children: ReactNode }) {
-  if (forbidden) {
-    return (
-      <div role="alert" className="rounded-xl border border-danger-border bg-danger/12 p-4">
-        <p>This account is no longer a Household Co-Host. Unsaved drafts were cleared.</p>
-        {/* A full navigation, so the server decides afresh what this account may see. */}
-        {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-        <a className={`${buttonClasses()} mt-2`} href="/">
-          Go to the catalog
-        </a>
-      </div>
-    );
-  }
+  if (forbidden) return <RemovedCoHostNotice />;
   return (
     <>
       {expired && (
