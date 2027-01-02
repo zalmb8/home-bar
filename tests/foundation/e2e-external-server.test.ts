@@ -24,7 +24,7 @@ describe("readLiveServerLog", () => {
       const requestId = `req_${++requests}_marker`;
       // Later than the response, as through `docker logs -f`.
       const path = captured;
-      if (path) setTimeout(() => appendFileSync(path, `{"requestId":"${requestId}"}\n`), 100);
+      if (path) setTimeout(() => appendFileSync(path, `{"requestId":"${requestId}"}\n`), 25);
       response.writeHead(303, { "x-request-id": requestId, location: "/gate" }).end();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -48,13 +48,21 @@ describe("readLiveServerLog", () => {
     expect(await readLiveServerLog(origin, logFile)).toContain(`req_${requests}_marker`);
   });
 
-  it.each([
+  it.concurrent.each([
     ["left over from an earlier run", "Ready in 1ms\n{\"requestId\":\"req_0_marker\"}\n"],
     ["empty", ""],
     ["missing", undefined],
   ])("refuses a log that is %s", async (_case, content) => {
-    if (content !== undefined) writeFileSync(logFile, content);
-    await expect(readLiveServerLog(origin, logFile, 300)).rejects.toThrow(/no output from this run/);
+    // Its own directory: these run at once, and the shared one is replaced before each test.
+    const own = mkdtempSync(join(tmpdir(), "home-bar-logtest-"));
+    const file = join(own, "server.log");
+    try {
+      if (content !== undefined) writeFileSync(file, content);
+      // Longer than the 50 ms between polls, so the log is read more than once.
+      await expect(readLiveServerLog(origin, file, 60)).rejects.toThrow(/no output from this run/);
+    } finally {
+      rmSync(own, { recursive: true, force: true });
+    }
   });
 });
 
