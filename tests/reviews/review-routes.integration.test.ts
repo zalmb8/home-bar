@@ -14,6 +14,7 @@ import { resetEnvForTest } from "@/env";
 import { buildOpenApiDocument } from "@/lib/openapi/manifest";
 import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes, signGuestPassToken } from "@/modules/access/crypto";
+import { resetRateLimitStateForTest } from "@/modules/access/rate-limit";
 import { getEligibleHighRaterComments } from "@/modules/reviews/projections";
 import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
@@ -687,7 +688,11 @@ describe("T14 CSRF and display sessions", () => {
 
 describe("review write quota (#98)", () => {
   // Frozen, so no bucket refills between two requests.
-  beforeEach(() => void vi.useFakeTimers({ toFake: ["Date"] }));
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // Earlier suites charged the same Co-Host.
+    resetRateLimitStateForTest();
+  });
   afterEach(() => void vi.useRealTimers());
 
   it("refuses a user's writes past the burst, across PUT and DELETE, without throttling another user", async () => {
@@ -721,20 +726,27 @@ describe("review write quota (#98)", () => {
       .select()
       .from(schema.userProfiles)
       .where(eq(schema.userProfiles.verifiedEmail, HOST_EMAIL));
-    const raw = generateOpaqueToken();
     const hostId = stored?.id ?? (await user(HOST_EMAIL, "Casey Host")).id;
-    await getDb()
-      .insert(schema.userSessions)
-      .values({
-        id: uuidv7(),
-        userProfileId: hostId,
-        tokenHash: sha256Bytes(raw),
-        deploymentGen: "1",
-        expiresAt: new Date(Date.now() + DAY),
-      });
-    const host = await put(id, cookieHeaders(`hb_identity=${raw}`));
-    expect(host.status).toBe(201);
-    expect(host.headers.get("x-ratelimit-remaining")).toBe("9");
+    const signIn = async () => {
+      const raw = generateOpaqueToken();
+      await getDb()
+        .insert(schema.userSessions)
+        .values({
+          id: uuidv7(),
+          userProfileId: hostId,
+          tokenHash: sha256Bytes(raw),
+          deploymentGen: "1",
+          expiresAt: new Date(Date.now() + DAY),
+        });
+      return cookieHeaders(`hb_identity=${raw}`);
+    };
+    const first = await put(id, await signIn());
+    expect(first.status).toBe(201);
+    expect(first.headers.get("x-ratelimit-remaining")).toBe("9");
+    // A second session of the same user shares the bucket.
+    const second = await put(id, await signIn());
+    expect(second.status).toBe(200);
+    expect(second.headers.get("x-ratelimit-remaining")).toBe("8");
 
     const pass = cookieHeaders(await guestPassCookie());
     for (let i = 0; i < 12; i++) {

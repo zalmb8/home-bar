@@ -679,6 +679,11 @@ let gateReadInFlight: Promise<GateRead> | null = null;
 /**
  * Anonymous visitors arriving together share one default-pool read (#315). It is forgotten as soon as it
  * settles, so nothing is cached. A caller's own executor is never shared.
+ *
+ * Next bundles the `/gate` page and the gate-preview route separately, so each has its own in-flight read:
+ * at most 2 pool connections across the two. Do NOT move the promise to `globalThis` to join them: each
+ * bundle has its own `AppError`, so a 503 from the other one would fail `instanceof` and `/gate` would
+ * stop failing soft.
  */
 function sharedGateRead(txOrDb: DbExecutor, requestId?: string): Promise<GateRead> {
   if (txOrDb !== db) return readGate(txOrDb, requestId);
