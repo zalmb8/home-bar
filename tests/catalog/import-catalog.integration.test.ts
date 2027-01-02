@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { build } from "esbuild";
 import sharp from "sharp";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -119,15 +120,21 @@ function manifest(updated = false) {
   };
 }
 
+// The CLI's current source, bundled once so that each run skips tsx's startup cost.
+let bundlePath = "";
 const manifestPath = () => path.join(importDir, "catalog.json");
 const statePath = () => path.join(importDir, ".import-state.json");
 const writeManifest = (value: unknown) => writeFile(manifestPath(), JSON.stringify(value));
 
 /** Runs the CLI as an operator would, and checks that neither stream names the token or the origin. */
 async function runCli(token: string, ...flags: string[]) {
+  return runScript([bundlePath], token, ...flags);
+}
+
+async function runScript(script: string[], token: string, ...flags: string[]) {
   const child = spawn(
     process.execPath,
-    ["--import", "tsx", "scripts/import-catalog.ts", "--file", manifestPath(), ...flags],
+    [...script, "--file", manifestPath(), ...flags],
     {
       env: { PATH: process.env.PATH, HOME_BAR_ORIGIN: origin, HOME_BAR_API_TOKEN: token } as unknown as NodeJS.ProcessEnv,
       stdio: ["ignore", "pipe", "pipe"],
@@ -185,6 +192,15 @@ beforeAll(async () => {
   for (const [file, background] of [["one.png", "#b02020"], ["two.jpg", "#2040b0"]] as const) {
     await sharp({ create: { width: 64, height: 48, channels: 3, background } }).toFile(path.join(importDir, file));
   }
+  bundlePath = path.join(importDir, "import-catalog.mjs");
+  await build({
+    entryPoints: ["scripts/import-catalog.ts"],
+    bundle: true,
+    platform: "node",
+    target: "node26",
+    format: "esm",
+    outfile: bundlePath,
+  });
   database = await createMigratedDb("homebar_imp_cli");
   await seedTokens(database.url);
 
@@ -236,7 +252,8 @@ afterAll(async () => {
 describe("catalog importer CLI against the built server", () => {
   it("plans every create in a dry run and changes nothing", async () => {
     await writeManifest(manifest());
-    const run = await runCli(tokens.write, "--dry-run");
+    // Through tsx, as `npm run cli:import-catalog` runs it: the later tests use the bundle.
+    const run = await runScript(["--import", "tsx", "scripts/import-catalog.ts"], tokens.write, "--dry-run");
 
     expect(run.code, run.stderr).toBe(0);
     for (const line of [
@@ -350,21 +367,28 @@ describe("catalog importer CLI against the built server", () => {
     expect(highball.heroPhoto?.id).toBe(second!.id);
   });
 
-  it.each([
-    ["a read-only token", "403 API_TOKEN_INSUFFICIENT_SCOPE", () => tokens.read],
-    ["a revoked token", "401 API_TOKEN_REVOKED", () => tokens.revoked],
-    ["an unknown token", "401 API_TOKEN_INVALID", () => generateApiToken().rawToken],
-  ])("stops without changing anything for %s (%s)", async (_name, refusal, token) => {
-    const changed = manifest(true);
-    changed.ingredients.push({ name: "Synthetic Tonic", category: "mixer", inStock: true });
-    await writeManifest(changed);
-    const before = await rowCounts();
+  // None of these may change anything, so they share one manifest and run concurrently.
+  describe("with a refused credential", () => {
+    let before: Awaited<ReturnType<typeof rowCounts>>;
 
-    const run = await runCli(token());
+    beforeAll(async () => {
+      const changed = manifest(true);
+      changed.ingredients.push({ name: "Synthetic Tonic", category: "mixer", inStock: true });
+      await writeManifest(changed);
+      before = await rowCounts();
+    });
 
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain("Import stopped:");
-    expect(run.stderr).toContain(refusal);
-    expect(await rowCounts()).toEqual(before);
+    it.concurrent.each([
+      ["a read-only token", "403 API_TOKEN_INSUFFICIENT_SCOPE", () => tokens.read],
+      ["a revoked token", "401 API_TOKEN_REVOKED", () => tokens.revoked],
+      ["an unknown token", "401 API_TOKEN_INVALID", () => generateApiToken().rawToken],
+    ])("stops without changing anything for %s (%s)", async (_name, refusal, token) => {
+      const run = await runCli(token());
+
+      expect(run.code).toBe(1);
+      expect(run.stderr).toContain("Import stopped:");
+      expect(run.stderr).toContain(refusal);
+      expect(await rowCounts()).toEqual(before);
+    });
   });
 });

@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
@@ -18,8 +19,8 @@ const MAX_TIMEOUT_MS = 60_000;
 const MIGRATION_LOCK_KEY = "7526676540175443826";
 
 /** An override counts only as a whole number from 1 to MAX_TIMEOUT_MS, so none can disable a timeout. */
-function timeoutMs(name: string, fallback: number): number {
-  const raw = process.env[name] ?? "";
+export function parseMigrateTimeoutMs(name: string, fallback: number, env = process.env): number {
+  const raw = env[name] ?? "";
   const value = Number(raw);
   if (/^\d+$/.test(raw) && value >= 1 && value <= MAX_TIMEOUT_MS) return value;
   // The name only: a mistyped value could be a secret.
@@ -53,12 +54,12 @@ async function main(): Promise<number> {
   let pool: pg.Pool | undefined;
   let client: pg.PoolClient | undefined;
   let locked = false;
-  const lockTimeoutMs = timeoutMs("MIGRATE_LOCK_TIMEOUT_MS", DEFAULT_LOCK_TIMEOUT_MS);
+  const lockTimeoutMs = parseMigrateTimeoutMs("MIGRATE_LOCK_TIMEOUT_MS", DEFAULT_LOCK_TIMEOUT_MS);
   try {
     pool = new pg.Pool({
       connectionString: url,
       max: 1,
-      connectionTimeoutMillis: timeoutMs("MIGRATE_CONNECTION_TIMEOUT_MS", DEFAULT_CONNECTION_TIMEOUT_MS),
+      connectionTimeoutMillis: parseMigrateTimeoutMs("MIGRATE_CONNECTION_TIMEOUT_MS", DEFAULT_CONNECTION_TIMEOUT_MS),
       lock_timeout: lockTimeoutMs,
     });
     // Without a listener, a connection dropped while idle crashes and prints the raw driver error.
@@ -92,4 +93,13 @@ async function main(): Promise<number> {
   }
 }
 
-process.exitCode = await main();
+/**
+ * True when this file is the script Node was started with, so a unit test can import the parser without
+ * migrating. Deliberately not caught: a path that cannot be resolved must fail the pre-deploy, not skip it.
+ */
+function isEntrypoint(): boolean {
+  const script = process.argv[1];
+  return script !== undefined && realpathSync(script) === realpathSync(fileURLToPath(import.meta.url));
+}
+
+if (isEntrypoint()) process.exitCode = await main();

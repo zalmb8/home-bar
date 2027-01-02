@@ -188,6 +188,9 @@ async function filesUnder(root: string): Promise<string[]> {
     .sort();
 }
 
+/** A staging parent of the caller's own, so concurrent tests can each assert theirs is left empty. */
+const stagingDir = () => mkdtemp(path.join(work, "tmp-"));
+
 interface Run {
   code: number | null;
   output: string;
@@ -535,18 +538,19 @@ describe("#10: the database password never reaches argv", () => {
   }
 
   async function run(url: string, name: string) {
+    const staging = await stagingDir();
     const log = path.join(work, `${name}.argv`);
     const finished = await backup(url, ["--skip-media", "--output-dir", path.join(work, name)], {
       PATH: `${shims}:${process.env.PATH}`,
       ARGV_LOG: log,
       // An ambient password must not win over the one in the URL.
       PGPASSWORD: "ambient-wrong-password",
-      TMPDIR: path.join(work, "tmp"),
+      TMPDIR: staging,
     });
-    return { ...finished, argv: await readFile(log, "utf8") };
+    return { ...finished, argv: await readFile(log, "utf8"), staging };
   }
 
-  it.each(["userinfo", "query"] as const)(
+  it.concurrent.each(["userinfo", "query"] as const)(
     "authenticates with a password from the URL %s",
     async (placement) => {
       const finished = await run(roleUrl(password, placement), `argv-${placement}`);
@@ -557,12 +561,12 @@ describe("#10: the database password never reaches argv", () => {
       for (const secret of [password, encodeURIComponent(password), "password="]) {
         expect(finished.argv).not.toContain(secret);
       }
-      expect(await readdir(path.join(work, "tmp"))).toEqual([]);
+      expect(await readdir(finished.staging)).toEqual([]);
     },
     60_000,
   );
 
-  it.each([
+  it.concurrent.each([
     ["an empty userinfo password", (url: string) => url.replace("@", ":@")],
     ["an empty password parameter", (url: string) => `${url}&password=`],
   ])("treats %s as no password and still writes a backup", async (name, withEmpty) => {
@@ -574,7 +578,7 @@ describe("#10: the database password never reaches argv", () => {
     expect(await readdir(outputDir)).toHaveLength(1);
   }, 60_000);
 
-  it.each([
+  it.concurrent.each([
     ["an IPv6 host", "postgresql://u:s3cret@[::1]:5433/db", "postgresql://u@[::1]:5433/db"],
     ["several hosts", "postgresql://u:s3cret@h1:5432,[::1],h2:/db", "postgresql://u@h1:5432,[::1],h2:/db"],
     ["a socket host", "postgresql://u:s3cret@%2Fnonexistent:5432/db", "postgresql://u@%2Fnonexistent:5432/db"],
@@ -594,14 +598,15 @@ describe("#10: the database password never reaches argv", () => {
     expect((await readFile(log, "utf8")).split("\n")[0]).toBe(stripped);
   });
 
-  it("fails with a wrong password, so the server does check it", async () => {
+  it.concurrent("fails with a wrong password, so the server does check it", async () => {
     const finished = await run(roleUrl("wrong-password", "userinfo"), "argv-wrong");
     expect(finished.code, finished.output).toBe(1);
     expect(finished.output).toContain("could not connect");
     expect(finished.output + finished.argv).not.toContain("wrong-password");
+    expect(await readdir(finished.staging)).toEqual([]);
   }, 60_000);
 
-  it.each([
+  it.concurrent.each([
     ["a keyword connection string", "host=127.0.0.1 password=s3cretvalue"],
     ["an unencoded @ in the password", "postgresql://u:s3cret@value@127.0.0.1/db"],
     ["an unencoded / in the password", "postgresql://u:s3cret/value@127.0.0.1/db"],
@@ -612,10 +617,11 @@ describe("#10: the database password never reaches argv", () => {
     ["a password read as a port", "postgresql://u:s3cret/db"],
     ["an @ in a password parameter", "postgresql://h?user=u&password=s3cret@KE"],
   ])("rejects %s before running any client", async (_, url) => {
-    const outputDir = path.join(work, "rejected");
-    const bin = path.join(work, "tripwire");
+    const dir = await mkdtemp(path.join(work, "rejected-"));
+    const outputDir = path.join(dir, "out");
+    const bin = path.join(dir, "tripwire");
     const invoked = path.join(bin, "invoked");
-    await mkdir(bin, { recursive: true });
+    await mkdir(bin);
     for (const tool of ["psql", "pg_dump"]) {
       // Records that a client was started.
       await writeFile(path.join(bin, tool), `#!/bin/sh\n: >'${invoked}'\nexit 1\n`);
@@ -632,14 +638,13 @@ describe("#10: the database password never reaches argv", () => {
 });
 
 describe("#11: referenced media must be in the archive", () => {
-  let runs = 0;
-
   async function expectNoArchive(env: Record<string, string>, code: number) {
-    const outputDir = path.join(work, `media-out-${runs++}`);
-    const finished = await backup(source.url, ["--output-dir", outputDir], { TMPDIR: path.join(work, "tmp"), ...env });
+    const staging = await stagingDir();
+    const outputDir = path.join(await mkdtemp(path.join(work, "media-out-")), "out");
+    const finished = await backup(source.url, ["--output-dir", outputDir], { TMPDIR: staging, ...env });
     expect(finished.code, finished.output).toBe(code);
     expect(existsSync(outputDir) ? await readdir(outputDir) : []).toEqual([]);
-    expect(await readdir(path.join(work, "tmp"))).toEqual([]);
+    expect(await readdir(staging)).toEqual([]);
     expect(finished.output).not.toContain(id.guest);
     return finished.output;
   }
@@ -669,10 +674,10 @@ describe("#11: referenced media must be in the archive", () => {
     }
   }, 60_000);
 
-  it.each(Object.keys(MEDIA).map((key) => [key.replace(/[0-9a-f-]{36}/g, "<id>"), key]))(
+  it.concurrent.each(Object.keys(MEDIA).map((key) => [key.replace(/[0-9a-f-]{36}/g, "<id>"), key]))(
     "fails when %s is missing",
     async (_, key) => {
-      const partial = path.join(work, `partial-${runs}`);
+      const partial = await mkdtemp(path.join(work, "partial-"));
       await cp(path.join(work, "media"), partial, { recursive: true });
       await rm(path.join(partial, key));
       expect(await expectNoArchive(local(partial), 1)).toContain("1 media file(s) referenced");
