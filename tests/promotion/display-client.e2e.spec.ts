@@ -1017,13 +1017,26 @@ for (const [width, height] of [
 ] as const) {
   test(`a slide without a comment leaves no void at ${width}x${height}`, async ({ browser, context, page }) => {
     await page.setViewportSize({ width, height });
-    await seedCocktail(ORDINARY.name, { description: ORDINARY.description, ingredients: ORDINARY.ingredients });
+    // Long enough to need more than five lines on every size here, so that the clamp is what ends it.
+    const description = `${WORST_DESCRIPTION} ${WORST_DESCRIPTION}`;
+    await seedCocktail(ORDINARY.name, { description, ingredients: ORDINARY.ingredients });
     await pairDisplay(browser, context);
     await openPaired(page, ORDINARY.name);
     const slide = activeSlide(page);
     await expect(slide.getByText("Scan for recipe & rating")).toBeVisible();
     await expect(slide.getByTestId("comment-card")).toHaveCount(0);
     expect(await cardFit(slide.getByTestId("qr-card"))).toEqual([]);
+
+    const text = await slide.locator('[data-fit="description"]').evaluate((element: HTMLElement) => {
+      const box = element.getBoundingClientRect();
+      const panel = element.closest('[data-fit="info"]')!.getBoundingClientRect();
+      return {
+        lines: Math.round(box.height / parseFloat(getComputedStyle(element).lineHeight)),
+        inside: box.top >= panel.top - 1 && box.bottom <= panel.bottom + 1 && box.right <= panel.right + 1,
+      };
+    });
+    expect(text).toEqual({ lines: 5, inside: true });
+    expect(await rightOverflow(slide)).toEqual([]);
 
     const space = await slide.locator('[data-fit="info"]').evaluate((info: HTMLElement) => {
       const box = (selector: string) => info.querySelector(selector)!.getBoundingClientRect();
@@ -1045,6 +1058,23 @@ for (const [width, height] of [
     }
   });
 }
+
+test("a rated drink with no high-rater comment asks to scan for the menu, not for a rating", async ({
+  browser,
+  context,
+  page,
+}) => {
+  const cocktail = await seedCocktail(ORDINARY.name);
+  // Three stars: counted in the rating, too low to be shown as a comment.
+  await seedComment(cocktail.id, "Lukewarm Reviewer", "Fine, but not for me", { halfStars: 6 });
+  await pairDisplay(browser, context);
+  await openPaired(page, ORDINARY.name);
+  const slide = activeSlide(page);
+  await expect(slide.getByText("3.0 ★ (1)")).toBeVisible();
+  await expect(slide.getByTestId("comment-card")).toHaveCount(0);
+  await expect(slide.getByText("Scan for recipe & menu")).toBeVisible();
+  await expect(slide.getByText("Scan for recipe & rating")).toHaveCount(0);
+});
 
 // ---------------------------------------------------------------------------
 // Display gaps routed to VER-006 (COR-N5), and NFR-001 storage on the display

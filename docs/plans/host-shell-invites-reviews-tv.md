@@ -58,7 +58,10 @@ Wave 1 deliverables A, B, and C have completely disjoint editable files.
 
 ## Next-Wave Notes
 
-None yet.
+- **PR E (`unified-tv-admin`, from PR #412 `RES-N1`):** `[data-above-host-tabbar]` in `src/app/globals.css` is currently unlayered (so Tailwind utilities like `lg:static` cannot override it) and `[data-toast-container]` / `scroll-padding-bottom` clear only `[data-host-tabbar]`. When wiring the TV sticky Save bar in PR E, layer `[data-above-host-tabbar]` (e.g. `@layer components`) and ensure toasts and scroll-padding also clear it while visible.
+- **Closeout (from PR #407 `COR-N3`):** Promote into `.claude/rules/ui-components.md`: never auto-mint an Invite Link on page load, and `#rotate-code` must auto-open the Rotate disclosure.
+- **Closeout (from PR #408 `COR-N2`):** Promote into `.claude/rules/promotion-display.md`: `fitSlide` owns inline clamp/font-size/`hidden` on `data-fit` elements, the observed `<article>` must never be sized by its content, and the `ResizeObserver` disconnects on unmount.
+- **Closeout (from PR #412 `COR-N1`):** Promote into `.claude/rules/ui-components.md`: `data-host-tabbar`, `data-hide-host-tabbar`, `data-above-host-tabbar`, `data-toast-container`, `Toast` `secondaryAction`, and the mobile header single-`<h1>` rule below `md`.
 
 ## Closeout
 
