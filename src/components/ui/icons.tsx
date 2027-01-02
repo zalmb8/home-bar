@@ -102,3 +102,37 @@ export const SpinnerIcon = ({ className = "", ...props }: IconProps) => (
     <path d="M21 12a9 9 0 1 1-9-9" />
   </Icon>
 );
+
+export const GlassIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M4 5h16l-8 9Zm8 9v6m-4 0h8" />
+  </Icon>
+);
+
+export const BottleIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M10 3h4v4l2 4v10H8V11l2-4ZM8 14h8" />
+  </Icon>
+);
+
+export const UsersIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <circle cx="9" cy="8" r="3.5" />
+    <path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6m1-15.5a3.5 3.5 0 0 1 0 7m2 3c1.8 1 3 3 3 5.5" />
+  </Icon>
+);
+
+export const TvIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <rect x="3" y="5" width="18" height="12" rx="2" />
+    <path d="M8 21h8" />
+  </Icon>
+);
+
+export const SettingsIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M4 7h9m4 0h3M4 17h3m4 0h9" />
+    <circle cx="15" cy="7" r="2" />
+    <circle cx="9" cy="17" r="2" />
+  </Icon>
+);

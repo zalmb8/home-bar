@@ -571,7 +571,7 @@ test("T24 Co-Host moderates, clears retained hides, hard-deletes and removes gue
   const dialog = page.getByRole("dialog");
   const spam = reviews.filter({ hasText: XSS });
   await expect(reviews).toHaveCount(3);
-  await expect(page.getByRole("link", { name: "Moderation" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Reviews" })).toBeVisible();
   await assertNoLeaks(page);
   await assertLayout(page);
 

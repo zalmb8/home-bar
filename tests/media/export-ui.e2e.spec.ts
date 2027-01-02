@@ -30,9 +30,11 @@ const noHorizontalScroll = async (page: Page) =>
 test("T26 warns, issues one POST for a double click and saves the archive", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "This backup is private" })).toBeVisible();
   await expect(page.getByText("email addresses, House Codes")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Export" })).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Co-Host" }).getByRole("link", { name: "Settings" }),
+  ).toHaveAttribute("aria-current", "page");
   await noHorizontalScroll(page);
-  for (const control of await page.locator("header a, header button, main button").all()) {
+  for (const control of await page.locator("header a:visible, header button:visible, main button").all()) {
     expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   }
 

@@ -18,6 +18,8 @@ export type ToastOptions = {
   message: string;
   tone?: ToastTone;
   action?: ToastAction;
+  /** A quieter second choice beside `action`, under the same contract. */
+  secondaryAction?: ToastAction;
   /** `null` stays until dismissed or replaced. */
   durationMs?: number | null;
 };
@@ -32,6 +34,7 @@ type ActiveToast = {
   message: string;
   tone: ToastTone;
   action?: ToastAction;
+  secondaryAction?: ToastAction;
   durationMs: number | null;
 };
 
@@ -53,16 +56,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<ActiveToast | null>(null);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [runningId, setRunningId] = useState<string | null>(null);
+  const [busy, setBusy] = useState<{ id: string; action: ToastAction } | null>(null);
   const lastId = useRef(0);
   const startedId = useRef<string | null>(null);
   const remaining = useRef<{ id: string; ms: number } | null>(null);
   const card = useRef<HTMLDivElement>(null);
 
-  const show = useCallback(({ message, tone = "status", action, durationMs }: ToastOptions) => {
+  const show = useCallback(({ message, tone = "status", action, secondaryAction, durationMs }: ToastOptions) => {
     const id = `toast-${++lastId.current}`;
-    const duration = durationMs === undefined ? defaultDuration(tone, action) : durationMs;
-    setToast({ id, message, tone, action, durationMs: duration });
+    const duration = durationMs === undefined ? defaultDuration(tone, action ?? secondaryAction) : durationMs;
+    setToast({ id, message, tone, action, secondaryAction, durationMs: duration });
     return id;
   }, []);
 
@@ -79,7 +82,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     if (activeId === null) setHovered(false);
   }, [activeId]);
 
-  const running = toast !== null && runningId === toast.id;
+  const running = toast !== null && busy?.id === toast.id;
   const paused = hovered || focused || running;
 
   useEffect(() => {
@@ -94,11 +97,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     };
   }, [toast, paused, dismiss]);
 
-  async function runAction({ id, action }: ActiveToast) {
+  async function runAction(id: string, action: ToastAction) {
     // The ref stops a second click that lands before the button re-renders as disabled.
-    if (!action || startedId.current === id) return;
+    if (startedId.current === id) return;
     startedId.current = id;
-    setRunningId(id);
+    setBusy({ id, action });
     try {
       await action.onAction();
     } catch {
@@ -119,8 +122,23 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       </div>
     );
 
+  const actionButton = (id: string, action: ToastAction, look: string) => (
+    <button
+      // A new node per toast, so focus on the old action cannot activate the new one.
+      key={`${id}-${look}`}
+      type="button"
+      className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-lg px-3 font-medium hover:bg-surface-pressed disabled:opacity-50 ${look} ${focusRing}`}
+      disabled={running}
+      aria-busy={(running && busy?.action === action) || undefined}
+      onClick={() => void runAction(id, action)}
+    >
+      {running && busy?.action === action && <SpinnerIcon />}
+      {action.label}
+    </button>
+  );
+
   const surface = toast
-    ? `pointer-events-auto flex items-center gap-2 rounded-xl border bg-surface-raised px-4 py-3 text-sm text-ink shadow-xl ${
+    ? `pointer-events-auto flex items-center gap-2 ${toast.secondaryAction ? "flex-wrap justify-end" : ""} rounded-xl border bg-surface-raised px-4 py-3 text-sm text-ink shadow-xl ${
         toast.tone === "error" ? "border-danger-border" : "border-border-control"
       }`
     : "";
@@ -128,7 +146,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={api}>
       {children}
-      <div className="pointer-events-none fixed inset-x-0 bottom-4 z-50 px-4">
+      <div data-toast-container className="pointer-events-none fixed inset-x-0 bottom-4 z-50 px-4">
         <div
           ref={card}
           className={`mx-auto max-w-md ${surface}`.trim()}
@@ -139,7 +157,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
           }}
         >
-          <div className="min-w-0 flex-1 break-words">
+          {/* With two actions, a narrow screen puts the message on its own line above them. */}
+          <div className={`min-w-0 flex-1 break-words ${toast?.secondaryAction ? "basis-full sm:basis-40" : ""}`.trim()}>
             <div aria-live="polite" aria-atomic="true">
               {message("status")}
             </div>
@@ -147,20 +166,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               {message("error")}
             </div>
           </div>
-          {toast?.action && (
-            <button
-              // A new node per toast, so focus on the old action cannot activate the new one.
-              key={toast.id}
-              type="button"
-              className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-lg px-3 font-medium text-accent hover:bg-surface-pressed disabled:opacity-50 ${focusRing}`}
-              disabled={running}
-              aria-busy={running || undefined}
-              onClick={() => void runAction(toast)}
-            >
-              {running && <SpinnerIcon />}
-              {toast.action.label}
-            </button>
-          )}
+          {toast?.secondaryAction && actionButton(toast.id, toast.secondaryAction, "text-ink-muted hover:text-ink")}
+          {toast?.action && actionButton(toast.id, toast.action, "text-accent")}
           {toast && (
             <button
               type="button"
