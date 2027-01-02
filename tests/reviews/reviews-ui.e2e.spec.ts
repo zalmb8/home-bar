@@ -948,3 +948,76 @@ test("#238 a Review draft stays with its Cocktail and is removed by sign-out", a
   expect(await storedDraft(page, negroni)).toBeNull();
   expect(problems).toEqual([]);
 });
+
+const HOST_DRAFTS = ["hb_draft:cocktail:new", "hb_draft:promotion:settings", "hb_draft:review:unsaved"];
+const storedKeys = (page: Page) => page.evaluate(() => Object.keys(sessionStorage).sort());
+
+async function openModerationWithDrafts(context: BrowserContext, page: Page) {
+  await signInCoHost(context);
+  await page.goto("/admin/moderation");
+  await expect(page.getByRole("combobox").first()).toBeEnabled();
+  await page.evaluate((keys) => keys.forEach((key) => sessionStorage.setItem(key, "unsaved")), HOST_DRAFTS);
+}
+
+/** Switching tabs reads a list this page has not loaded yet. */
+const readHides = (page: Page) => page.getByRole("tab", { name: "Hidden reviews" }).click();
+
+const refuseHides = (page: Page, status: number, code: string) =>
+  page.route("**/api/v1/moderation/hides?*", (route) => route.fulfill({ status, json: { error: { code } } }));
+
+test("#315 moderation clears drafts once the Co-Host role is confirmed removed", async ({ context, page }) => {
+  await openModerationWithDrafts(context, page);
+  await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { user: { isCoHost: false } } }));
+  await refuseHides(page, 403, "FORBIDDEN_COHOST_REQUIRED");
+  // The server still sees a Co-Host here, so "/" is stubbed: only where the page goes matters.
+  await page.route(`${ORIGIN}/`, (route) => route.fulfill({ contentType: "text/html", body: "<p>Catalog</p>" }));
+
+  await readHides(page);
+  await expect(page).toHaveURL(`${ORIGIN}/`);
+  expect(await storedKeys(page)).toEqual([]);
+});
+
+for (const [status, code] of [
+  [401, "COHOST_SESSION_EXPIRED"],
+  [403, "FORBIDDEN_SCOPE"],
+  [403, "FORBIDDEN_COHOST_REQUIRED"],
+] as const) {
+  test(`#315 moderation keeps drafts when a ${status} ${code} means the session ended`, async ({ context, page }) => {
+    await openModerationWithDrafts(context, page);
+    await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { user: null } }));
+    await refuseHides(page, status, code);
+    await page.route(`${ORIGIN}/gate`, (route) => route.fulfill({ contentType: "text/html", body: "<p>Gate</p>" }));
+
+    await readHides(page);
+    await expect(page).toHaveURL(`${ORIGIN}/gate`);
+    expect(await storedKeys(page)).toEqual(HOST_DRAFTS);
+  });
+}
+
+test("#315 moderation keeps drafts after a real expiry in a browser with a Guest Pass", async ({ context, page }) => {
+  await addGuestPass(context);
+  await openModerationWithDrafts(context, page);
+  await query("UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 minute'");
+  await page.route(`${ORIGIN}/gate`, (route) => route.fulfill({ contentType: "text/html", body: "<p>Gate</p>" }));
+  // A guest-readable call drops the dead cookie, so the next refusal is a 403 rather than a 401.
+  await page.evaluate(() => fetch("/api/v1/auth/session"));
+
+  const refused = page.waitForResponse((response) => response.url().includes("/api/v1/moderation/hides"));
+  await readHides(page);
+  expect((await refused).status()).toBe(403);
+  await expect(page).toHaveURL(`${ORIGIN}/gate`);
+  expect(await storedKeys(page)).toEqual(HOST_DRAFTS);
+});
+
+test("#315 moderation stays put and keeps drafts when a refusal cannot be checked", async ({ context, page }) => {
+  await openModerationWithDrafts(context, page);
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } } }),
+  );
+  await refuseHides(page, 403, "FORBIDDEN_COHOST_REQUIRED");
+
+  await readHides(page);
+  await expect(page.getByText("Something went wrong. Please try again.")).toBeVisible();
+  await expect(page).toHaveURL(`${ORIGIN}/admin/moderation`);
+  expect(await storedKeys(page)).toEqual(HOST_DRAFTS);
+});

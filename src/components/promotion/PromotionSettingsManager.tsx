@@ -4,9 +4,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 
 import { signInHref } from "@/components/access/format";
+import { RemovedCoHostNotice } from "@/components/access/RemovedCoHostNotice";
 import { LocalTime, useHydrated } from "@/components/access/ui";
 import { describe, request, type Failure } from "@/components/catalog/admin/api";
-import { registerDraftCleanup } from "@/components/shell/AppHeader";
+import { clearDrafts, registerDraftCleanup } from "@/components/shell/AppHeader";
 import {
   Badge,
   Button,
@@ -39,7 +40,7 @@ import {
   type Override,
   type Range,
 } from "./admin-draft";
-import { signedOut } from "./admin-session";
+import { confirmed, removedCoHost, signedOut } from "./admin-session";
 import { PromotionDeckPreview } from "./PromotionDeckPreview";
 
 const SETTINGS = "/api/v1/promotion/settings";
@@ -85,6 +86,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [expired, setExpired] = useState(false);
+  const [forbidden, setForbidden] = useState(false);
   const [busy, setBusy] = useState<"save" | "reload" | null>(null);
   const [conflictAt, setConflictAt] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -99,15 +101,26 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
   const settingsSequence = useRef(0);
   const catalogSequence = useRef(0);
 
-  const onFailure = useCallback((failure: Failure) => {
-    if (signedOut(failure)) setExpired(true);
-    return describe(failure);
+  /** The role is confirmed removed: drafts go, and the form unmounts for good. */
+  const onRemoved = useCallback(() => {
+    // Set first, so that no effect or late answer writes the draft back.
+    signingOut.current = true;
+    clearDrafts();
+    setForbidden(true);
   }, []);
+
+  const onFailure = useCallback((failure: Failure) => {
+    if (removedCoHost(failure)) onRemoved();
+    else if (signedOut(failure)) setExpired(true);
+    return describe(failure);
+  }, [onRemoved]);
 
   /** Replaces the draft with the server's settings, or with the unsaved one kept in this tab. */
   const readSettings = useCallback(async (restore = true) => {
     const sequence = ++settingsSequence.current;
-    const result = await request<PromotionSettings>(SETTINGS);
+    const result = await confirmed(await request<PromotionSettings>(SETTINGS));
+    // Acted on even when a newer read or write has started: the refusal is about this account.
+    if (!result.ok && removedCoHost(result)) onRemoved();
     if (sequence !== settingsSequence.current) return false;
     if (!result.ok) {
       setLoadError(onFailure(result));
@@ -124,16 +137,17 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
     setLoadError(null);
     setExpired(false);
     return true;
-  }, [onFailure]);
+  }, [onFailure, onRemoved]);
 
   const readCatalog = useCallback(async () => {
     const sequence = ++catalogSequence.current;
-    const result = await loadCatalog();
+    const result = await confirmed(await loadCatalog());
+    if (!result.ok && removedCoHost(result)) onRemoved();
     if (sequence !== catalogSequence.current) return;
     if (!result.ok) return setCatalogError(onFailure(result));
     setCatalog(result.data);
     setCatalogError(null);
-  }, [onFailure]);
+  }, [onFailure, onRemoved]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- state is set only after the fetch resolves
@@ -184,8 +198,11 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
     setSaveError(null);
     setNotice(null);
     setFieldErrors({});
-    const result = await request<PromotionSettings>(SETTINGS, "PUT", bodyOf(submitted, overwrite ? undefined : baseUpdatedAt));
+    const result = await confirmed(
+      await request<PromotionSettings>(SETTINGS, "PUT", bodyOf(submitted, overwrite ? undefined : baseUpdatedAt)),
+    );
     setBusy(null);
+    if (!result.ok && removedCoHost(result)) return onRemoved();
     if (sequence !== settingsSequence.current) return;
 
     if (result.ok) {
@@ -261,6 +278,8 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
       Discard draft
     </Button>
   );
+
+  if (forbidden) return <RemovedCoHostNotice />;
 
   return (
     <div className="space-y-4">
@@ -446,7 +465,7 @@ export function PromotionSettingsManager({ bounds }: { bounds: Bounds }) {
             </form>
           )}
         </div>
-        <PromotionDeckPreview version={previewVersion} onSignedOut={() => setExpired(true)} />
+        <PromotionDeckPreview version={previewVersion} onSignedOut={() => setExpired(true)} onRemoved={onRemoved} />
       </div>
     </div>
   );

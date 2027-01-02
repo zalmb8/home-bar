@@ -844,3 +844,77 @@ test("treats a restored draft with no starting version as out of date", async ({
   await saveButton(page).click();
   await expect(page.getByRole("alert").filter({ hasText: "Another host just changed these settings" })).toBeVisible();
 });
+
+const DRAFT = "hb_draft:promotion:settings";
+const OTHER_DRAFT = "hb_draft:cocktail:new";
+const NOTICE = "This account is no longer a Household Co-Host. Unsaved drafts were cleared.";
+const storedKeys = (page: Page) => page.evaluate(() => Object.keys(sessionStorage).sort());
+
+async function startDrafts(page: Page) {
+  await open(page);
+  await slideInput(page).fill("22");
+  await page.evaluate((key) => sessionStorage.setItem(key, "unsaved"), OTHER_DRAFT);
+  await expect.poll(() => storedKeys(page)).toEqual([OTHER_DRAFT, DRAFT]);
+}
+
+test("#315 a confirmed removal clears the drafts and unmounts the form", async ({ context, page }) => {
+  await signInCoHost(context);
+  await seedCocktail("Negroni");
+  await startDrafts(page);
+  await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { user: { isCoHost: false } } }));
+  await page.route(`**${SETTINGS}`, (route) => fail(route, 403, "FORBIDDEN_COHOST_REQUIRED"));
+
+  await saveButton(page).click();
+  await expect(page.getByRole("alert").filter({ hasText: NOTICE })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Go to the catalog" })).toHaveAttribute("href", "/");
+  await expect(slideInput(page)).toHaveCount(0);
+  await assertLayout(page);
+  expect(await storedKeys(page)).toEqual([]);
+});
+
+test("#315 a removal found by the Deck Preview clears the drafts too", async ({ context, page }) => {
+  await signInCoHost(context);
+  await startDrafts(page);
+  await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { user: { isCoHost: false } } }));
+  await page.route("**/api/v1/promotion/preview", (route) => fail(route, 403, "FORBIDDEN_COHOST_REQUIRED"));
+
+  await page.getByRole("button", { name: "Refresh preview" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: NOTICE })).toBeVisible();
+  expect(await storedKeys(page)).toEqual([]);
+});
+
+test("#315 an expired session with a Guest Pass keeps the drafts and prompts sign-in", async ({ context, page }) => {
+  await addGuestPass(context);
+  await signInCoHost(context);
+  await startDrafts(page);
+  await query("UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 minute'");
+  const expired = page.getByRole("alert").filter({ hasText: "Session expired — please sign in again." });
+
+  const attempt = async (status: number) => {
+    const answered = page.waitForResponse((response) => response.request().method() === "PUT");
+    await saveButton(page).click();
+    expect((await answered).status()).toBe(status);
+    await expect(expired).toBeVisible();
+    await expect(page.getByText("Your edits are kept.")).toBeVisible();
+    await expect(page.getByText(NOTICE)).toHaveCount(0);
+    await expect(slideInput(page)).toHaveValue("22");
+    expect(await storedKeys(page)).toEqual([OTHER_DRAFT, DRAFT]);
+  };
+
+  // The first refusal clears the identity cookie, so the next one is refused as a guest.
+  await attempt(401);
+  await attempt(403);
+});
+
+test("#315 a refusal that cannot be checked is retryable and keeps the drafts", async ({ context, page }) => {
+  await signInCoHost(context);
+  await startDrafts(page);
+  await page.route("**/api/v1/auth/session", (route) => fail(route, 503, "SERVICE_UNAVAILABLE"));
+  await page.route(`**${SETTINGS}`, (route) => fail(route, 403, "FORBIDDEN_COHOST_REQUIRED"));
+
+  await saveButton(page).click();
+  await expect(page.getByText("Not saved. Something went wrong. Please try again. Your edits are kept.")).toBeVisible();
+  await expect(page.getByText(NOTICE)).toHaveCount(0);
+  await expect(page.getByText("Session expired — please sign in again.")).toHaveCount(0);
+  expect(await storedKeys(page)).toEqual([OTHER_DRAFT, DRAFT]);
+});

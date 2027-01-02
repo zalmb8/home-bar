@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { confirmRefusal } from "@/components/access/admin-refusal";
 import { LocalTime, Pager, useHydrated } from "@/components/access/ui";
 import { countPhrase } from "@/components/access/format";
 import {
@@ -65,12 +66,14 @@ const cardActions = "grid grid-cols-2 gap-2 md:flex md:flex-wrap";
 /** Calls the API, leaving the page as soon as this browser may no longer moderate. */
 function useModerationApi() {
   return useCallback(async <T,>(path: string, method?: string, body?: unknown): Promise<Result<T>> => {
-    const result = await request<T>(path, method, body);
+    let result = await request<T>(path, method, body);
+    if (!result.ok && result.code === "FORBIDDEN_COHOST_REQUIRED") result = await confirmRefusal(result);
     if (!result.ok) {
-      const notCoHost = result.code === "FORBIDDEN_COHOST_REQUIRED";
-      if (notCoHost || result.status === 401 || result.code === "FORBIDDEN_SCOPE") {
-        clearDrafts();
-        location.assign(notCoHost ? "/" : "/gate");
+      // Drafts go only when the role is confirmed removed: an expired session signs back in to them.
+      const removed = result.code === "FORBIDDEN_COHOST_REQUIRED";
+      if (removed || result.status === 401 || result.code === "FORBIDDEN_SCOPE") {
+        if (removed) clearDrafts();
+        location.assign(removed ? "/" : "/gate");
         // Never settles: the page is going away, so nothing should react to this answer.
         return new Promise<never>(() => {});
       }
