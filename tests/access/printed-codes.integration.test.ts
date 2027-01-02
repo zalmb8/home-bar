@@ -493,3 +493,12 @@ describe("management", () => {
     }
   });
 });
+
+describe("unknown request body keys", () => {
+  it("answers 422 and creates no code", async () => {
+    const before = await getDb().select().from(schema.printedGuestCodes);
+    const res = await create("Bar sign", await session(), { body: { label: "Bar sign", expiresAt: "never" } });
+    expect([res.status, res.body.error.code]).toEqual([422, "VALIDATION_ERROR"]);
+    expect(await getDb().select().from(schema.printedGuestCodes)).toHaveLength(before.length);
+  });
+});

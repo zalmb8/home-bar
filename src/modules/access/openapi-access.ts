@@ -64,21 +64,21 @@ const label = z
     "label must be 1 to 80 characters without NUL",
   );
 
-export const emptyBody = z.object({});
-export const logoutBody = z.object({ clearGuestPass: z.boolean().optional() });
-export const unlockBody = z.object({ houseCode: z.string().min(1).max(128) });
-export const rotateBody = z.object({
+export const emptyBody = z.strictObject({});
+export const logoutBody = z.strictObject({ clearGuestPass: z.boolean().optional() });
+export const unlockBody = z.strictObject({ houseCode: z.string().min(1).max(128) });
+export const rotateBody = z.strictObject({
   houseCode: z.string().nullable().optional(),
   // Anything but `true` is a 409, not a 422.
   confirmEpochRotation: z.unknown().optional(),
 });
 // The range is checked by the handler, which reports it as `out_of_range`.
-export const inviteBody = z.object({ ttlSeconds: z.int().optional() });
-export const approveBody = z.object({
+export const inviteBody = z.strictObject({ ttlSeconds: z.int().optional() });
+export const approveBody = z.strictObject({
   pairingCode: z.string(),
   label: label.nullable().optional(),
 });
-export const printedCodeBody = z.object({ label });
+export const printedCodeBody = z.strictObject({ label });
 export const printedCodeStatusFilter = z.enum(["active", "revoked", "ended", "all"]);
 export const displayStatusFilter = z.enum(["active", "revoked", "idle_expired", "all"]);
 
@@ -200,7 +200,7 @@ const ROUTES: Route[] = [
     path: "/api/v1/access/house-code",
     summary: "Rotate the House Code. Co-Host or admin scope. houseCode is null on idempotent replay.",
     security: ADMIN,
-    body: z.object({
+    body: z.strictObject({
       houseCode: z.string().min(HOUSE_CODE_LENGTH.min).max(HOUSE_CODE_LENGTH.max).nullable().optional(),
       confirmEpochRotation: z.literal(true),
     }),
@@ -214,7 +214,7 @@ const ROUTES: Route[] = [
     summary: "Mint an expiring Invite Link. Co-Host or write scope.",
     security: ADMIN,
     status: 201,
-    body: z.object({
+    body: z.strictObject({
       ttlSeconds: z.int().min(INVITE_TTL.min).max(INVITE_TTL.max).default(INVITE_TTL.default).optional(),
     }),
     response: z.object({
@@ -232,7 +232,7 @@ const ROUTES: Route[] = [
     summary: "Create a printed guest code. Co-Host only." + BROWSER_ONLY,
     security: [coHost],
     status: 201,
-    body: z.object({ label: z.string().min(1).max(80) }),
+    body: z.strictObject({ label: z.string().min(1).max(80) }),
     bodyRequired: true,
     response: printedCodeItem,
     idempotent: true,
@@ -286,7 +286,7 @@ const ROUTES: Route[] = [
     summary: "Approve a Pairing Code. Co-Host only." + BROWSER_ONLY,
     security: [coHost],
     status: 201,
-    body: z.object({ pairingCode: z.string(), label: z.string().min(1).max(80).nullable().optional() }),
+    body: z.strictObject({ pairingCode: z.string(), label: z.string().min(1).max(80).nullable().optional() }),
     bodyRequired: true,
     response: z.object({
       displaySessionId: id,

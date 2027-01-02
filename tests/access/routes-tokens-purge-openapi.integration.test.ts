@@ -229,6 +229,14 @@ describe("T21 API Token management", () => {
     }
   });
 
+  it("rejects a misspelled key instead of defaulting the lifetime", async () => {
+    const host = await session(hostId);
+    const res = await create(host, { label: "x", scope: "read", ttlSecond: 3600 });
+    expect([res.status, res.code]).toEqual([422, "VALIDATION_ERROR"]);
+    expect(res.body.error.details.fields).toMatchObject([{ code: "unrecognized_keys" }]);
+    expect(await getDb().select().from(schema.apiTokens)).toHaveLength(0);
+  });
+
   it("returns the secret once, defaults to 90 days and caches nothing", async () => {
     const host = await session(hostId);
     const res = await create(host, { label: "  Home sync  ", scope: "write" }, { "idempotency-key": "same-key" });

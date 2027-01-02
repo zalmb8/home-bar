@@ -58,7 +58,7 @@ const quantity = z
   .openapi({ description: "At most 3 decimal places. A finer amount is refused, not rounded." });
 
 const recipeItem = z
-  .object({
+  .strictObject({
     ingredientId: uuid,
     pinnedBottleId: uuid.nullable().default(null),
     quantity: quantity.nullable().default(null),
@@ -93,21 +93,21 @@ const cocktailFields = {
 const atLeastOne = (body: object) => Object.values(body).some((value) => value !== undefined);
 const EMPTY_PATCH = "at least one field is required";
 
-export const cocktailBody = z.object(cocktailFields);
-export const cocktailPatchBody = z.object(cocktailFields).partial().refine(atLeastOne, EMPTY_PATCH);
+export const cocktailBody = z.strictObject(cocktailFields);
+export const cocktailPatchBody = z.strictObject(cocktailFields).partial().refine(atLeastOne, EMPTY_PATCH);
 
 const ingredientName = text(1, 100);
 const category = z.enum(INGREDIENT_CATEGORIES);
-export const ingredientBody = z.object({ name: ingredientName, category, inStock: z.boolean().default(false) });
+export const ingredientBody = z.strictObject({ name: ingredientName, category, inStock: z.boolean().default(false) });
 export const ingredientPatchBody = z
-  .object({ name: ingredientName.optional(), category: category.optional(), inStock: z.boolean().optional() })
+  .strictObject({ name: ingredientName.optional(), category: category.optional(), inStock: z.boolean().optional() })
   .refine(atLeastOne, EMPTY_PATCH);
-export const stockBody = z.object({ inStock: z.boolean() });
+export const stockBody = z.strictObject({ inStock: z.boolean() });
 
 const brandName = text(1, 120);
 const note = optionalText(200);
-export const bottleBody = z.object({ brandName, inStock: z.boolean().default(true), note });
-/** Strict: `ingredientId` is immutable, so supplying it must fail rather than be dropped. */
+export const bottleBody = z.strictObject({ brandName, inStock: z.boolean().default(true), note });
+/** `ingredientId` is immutable, so supplying it fails like any other unknown key. */
 export const bottlePatchBody = z
   .strictObject({ brandName: brandName.optional(), note, inStock: z.boolean().optional() })
   .refine(atLeastOne, EMPTY_PATCH);

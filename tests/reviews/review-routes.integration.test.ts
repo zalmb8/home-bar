@@ -353,6 +353,19 @@ describe("T9 validation", () => {
     expect(result.body.review.comment).toBeNull();
   });
 
+  it("refuses unknown keys, bounding what it echoes", async () => {
+    const id = await cocktail();
+    const { headers } = await barGuest();
+    const typo = await put(id, headers, { rating: 4, coment: "typo" });
+    expect([typo.status, typo.error.code]).toEqual([422, "VALIDATION_ERROR"]);
+    expect(typo.error.details.fields).toMatchObject([{ field: "coment", code: "unrecognized_keys" }]);
+    const many = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`${index}${"k".repeat(900)}`, 1]));
+    const flood = await put(id, headers, { rating: 4, ...many });
+    expect(flood.error.details).toMatchObject({ truncated: true, totalIssues: 200 });
+    expect(JSON.stringify(flood.error).length).toBeLessThan(40_000);
+    expect(await reviewRows(id)).toHaveLength(0);
+  });
+
   it("refuses a bad content type, bad JSON, a non-object body and unknown or malformed ids", async () => {
     const id = await cocktail();
     const { headers } = await barGuest();
