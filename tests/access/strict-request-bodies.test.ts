@@ -1,4 +1,4 @@
-// ADR-0004: JSON request bodies reject unknown keys. A new body schema that strips them fails here.
+// ADR-0004: JSON request bodies reject unknown keys. A documented body schema that admits them fails here; runtime parsers are covered by the route tests.
 import { describe, expect, it } from "vitest";
 
 import { buildOpenApiDocument } from "@/lib/openapi/manifest";
