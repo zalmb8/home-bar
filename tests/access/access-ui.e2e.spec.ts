@@ -107,6 +107,19 @@ test.afterAll(async () => {
   await closeSeedDb();
 });
 
+// Each disclosure is a heading that holds its own trigger.
+const printedToggle = (page: Page) => page.getByRole("button", { name: /^Printed QR signs/ });
+const rotateToggle = (page: Page) => page.getByRole("button", { name: "Rotate House Code", exact: true });
+const rotateButton = (page: Page) => page.getByRole("button", { name: "Rotate code", exact: true });
+const doorQr = (page: Page) => page.getByRole("button", { name: "Show door QR" });
+
+/** Mints a link and opens its text, which is hidden until asked for. */
+async function showLinkText(page: Page): Promise<string> {
+  await doorQr(page).click();
+  await page.getByRole("button", { name: "Show link text" }).click();
+  return page.getByTestId("invite-url").innerText();
+}
+
 /** No horizontal overflow, and every visible control is a 44px touch target. */
 async function assertLayout(page: Page) {
   const report = await page.evaluate(() => {
@@ -310,20 +323,24 @@ test.describe("T26: Co-Host administration", () => {
     expect(sent("GET", "/api/v1/access/house-code")).toHaveLength(0);
     await assertLayout(page);
     await expect(page.getByRole("heading", { level: 2 })).toHaveText([
-      "Active House Code",
-      "Invite Link",
-      "Printed QR codes",
+      "Let a guest in",
+      "House Code",
+      /^Printed QR signs/,
       "Rotate House Code",
     ]);
+    const custom = page.getByLabel("Custom House Code (optional)");
+    const rotate = rotateButton(page);
+    await expect(custom).toBeHidden();
+    await expect(rotate).toBeHidden();
+    await rotateToggle(page).click();
+    await expect(rotateToggle(page)).toHaveAttribute("aria-expanded", "true");
     // The primary style is the solid accent fill; rotating is destructive and must not carry it.
-    await expect(page.getByRole("button", { name: "Rotate House Code" })).toHaveClass(/border-danger-border/);
-    await expect(page.getByRole("button", { name: "Rotate House Code" })).not.toHaveClass(/(^| )bg-accent( |$)/);
+    await expect(rotate).toHaveClass(/border-danger-border/);
+    await expect(rotate).not.toHaveClass(/(^| )bg-accent( |$)/);
 
     await page.getByRole("button", { name: "Reveal" }).click();
     await expect(page.getByTestId("house-code")).toHaveText(original);
 
-    const custom = page.getByLabel("Custom House Code (optional)");
-    const rotate = page.getByRole("button", { name: "Rotate House Code" });
     await custom.fill("        ");
     await expect(page.getByText("Leave blank to auto-generate, or enter 12–64 characters")).toBeVisible();
     await expect(rotate).toBeDisabled();
@@ -360,18 +377,18 @@ test.describe("T26: Co-Host administration", () => {
     await expect(dialog).toHaveCount(0);
     await expect(rotate).toBeFocused();
 
-    await page.getByRole("button", { name: "Create Invite Link" }).click();
-    await expect(page.getByTestId("invite-url")).toContainText("/enter/invite?t=");
+    expect(sent("POST", "/api/v1/access/invite-links")).toHaveLength(0);
+    expect(await showLinkText(page)).toContain("/enter/invite?t=");
     expect(sent("POST", "/api/v1/access/invite-links")[0]!.postDataJSON()).toEqual({ ttlSeconds: 86_400 });
     await assertLayout(page);
 
     await page.getByRole("button", { name: "Custom" }).click();
     for (const hours of ["0.5", "169"]) {
       await page.getByLabel("Hours (1–168)").fill(hours);
-      await expect(page.getByRole("button", { name: "Create Invite Link" })).toBeDisabled();
+      await expect(doorQr(page)).toBeDisabled();
     }
     await page.getByLabel("Hours (1–168)").fill("168");
-    await expect(page.getByRole("button", { name: "Create Invite Link" })).toBeEnabled();
+    await expect(doorQr(page)).toBeEnabled();
   });
 
   test("a new Invite Link is also a scannable QR code until the House Code rotates", async ({ page, context }) => {
@@ -380,8 +397,10 @@ test.describe("T26: Co-Host administration", () => {
     const qr = page.getByRole("img", { name: "QR code for the new Invite Link", exact: true });
     await expect(qr).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Create Invite Link" }).click();
+    await doorQr(page).click();
     await expect(qr).toBeVisible();
+    await expect(page.getByTestId("invite-url")).toHaveCount(0);
+    await page.getByRole("button", { name: "Show link text" }).click();
     const url = await page.getByTestId("invite-url").innerText();
     expect(url).toContain("/enter/invite?t=");
     expect(await decodeQr(qr)).toBe(url);
@@ -390,7 +409,16 @@ test.describe("T26: Co-Host administration", () => {
     await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
     await assertLayout(page);
 
-    await page.getByRole("button", { name: "Rotate House Code" }).click();
+    await page.getByRole("button", { name: "Hide QR" }).click();
+    await expect(qr).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Let a guest in" })).toBeFocused();
+    await doorQr(page).click();
+    await expect(qr).toBeVisible();
+    // Each new code starts with its link text hidden.
+    await expect(page.getByTestId("invite-url")).toHaveCount(0);
+
+    await rotateToggle(page).click();
+    await rotateButton(page).click();
     await page.getByRole("dialog").getByRole("button", { name: "Confirm rotation" }).click();
     await expect(page.getByText("House Code rotated.")).toBeVisible();
     await expect(qr).toHaveCount(0);
@@ -411,24 +439,112 @@ test.describe("T26: Co-Host administration", () => {
       await route.fulfill({ response });
     });
     await page.goto("/admin/access", { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: "Create Invite Link" }).click();
+    await doorQr(page).click();
+    await printedToggle(page).click();
     await page.getByLabel(LABEL_FIELD).fill("Late sign");
     const create = page.getByRole("button", { name: "Create printed code" });
     await create.click();
     await expect.poll(() => held).toBe(2);
 
     // A slow create must never hold up a lockdown.
-    await page.getByRole("button", { name: "Rotate House Code" }).click();
+    await rotateToggle(page).click();
+    await rotateButton(page).click();
     await page.getByRole("dialog").getByRole("button", { name: "Confirm rotation" }).click();
     await expect(page.getByText("House Code rotated.")).toBeVisible();
 
     release();
     await expect(create).toBeEnabled();
-    await expect(page.getByRole("button", { name: "Create Invite Link" })).toBeEnabled();
+    await expect(doorQr(page)).toBeEnabled();
     await expect(page.getByText("No printed codes yet.")).toBeVisible();
     await expect(page.getByTestId("invite-url")).toHaveCount(0);
     await expect(page.getByTestId("qr-code")).toHaveCount(0);
     await expect(page.getByText("Printed code created.")).toHaveCount(0);
+  });
+
+  test("loading the door screen mints nothing", async ({ page, context }) => {
+    await signInCoHost(context);
+    const sent = watchRequests(page);
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "1h", exact: true }).click();
+    await page.reload({ waitUntil: "networkidle" });
+    expect(sent("POST", "/api/v1/access/invite-links")).toHaveLength(0);
+    await doorQr(page).click();
+    await expect(page.getByTestId("qr-code")).toBeVisible();
+    expect(sent("POST", "/api/v1/access/invite-links")).toHaveLength(1);
+  });
+
+  test("Share hands the link to the share sheet and reports only real failures", async ({ page, context }) => {
+    await signInCoHost(context);
+    await page.addInitScript(() => {
+      const target = window as { shared?: ShareData[]; shareFailure?: string };
+      target.shared = [];
+      Object.defineProperty(navigator, "share", {
+        configurable: true,
+        value: (data: ShareData) => {
+          target.shared!.push(data);
+          return target.shareFailure
+            ? Promise.reject(new DOMException("stubbed", target.shareFailure))
+            : Promise.resolve();
+        },
+      });
+    });
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    const url = await showLinkText(page);
+    const share = page.getByRole("button", { name: "Share", exact: true });
+    const alert = page.getByRole("alert").filter({ hasText: "share the link" });
+    const fail = (name: string) =>
+      page.evaluate((value) => void ((window as { shareFailure?: string }).shareFailure = value), name);
+
+    await share.click();
+    expect(await page.evaluate(() => (window as { shared?: ShareData[] }).shared)).toEqual([
+      { title: "Home Bar", url },
+    ]);
+    await assertLayout(page);
+
+    for (const name of ["AbortError", "InvalidStateError"]) {
+      await fail(name);
+      await share.click();
+      await expect(alert).toHaveCount(0);
+    }
+
+    await fail("NotAllowedError");
+    await share.click();
+    await expect(alert).toBeVisible();
+    await expect(alert).not.toContainText("/enter/invite");
+
+    await fail("AbortError");
+    await share.click();
+    await expect(alert).toHaveCount(0);
+  });
+
+  test("without a share sheet there is no Share button", async ({ page, context }) => {
+    await signInCoHost(context);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "share", { configurable: true, value: undefined });
+    });
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await doorQr(page).click();
+    await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Share", exact: true })).toHaveCount(0);
+  });
+
+  test("a link to #rotate-code lands on the open Rotate section", async ({ page, context }) => {
+    await signInCoHost(context);
+    const field = page.getByLabel("Custom House Code (optional)");
+
+    await page.goto("/admin/access#rotate-code", { waitUntil: "networkidle" });
+    await expect(rotateToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(field).toBeInViewport();
+
+    // Already on the page, and by client-side navigation from another one.
+    await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await expect(field).toBeHidden();
+    await page.evaluate(() => void (location.hash = "rotate-code"));
+    await expect(field).toBeInViewport();
+
+    await page.goto("/admin/displays", { waitUntil: "networkidle" });
+    await page.locator('a[href="/admin/access#rotate-code"]').click();
+    await expect(field).toBeInViewport();
   });
 
   test("copying falls back to a selectable field when the clipboard refuses", async ({ page, context }) => {
@@ -472,8 +588,7 @@ test.describe("T26: Co-Host administration", () => {
       Object.defineProperty(navigator, "clipboard", { value: undefined });
     });
     await page.goto("/admin/access");
-    await page.getByRole("button", { name: "Create Invite Link" }).click();
-    const url = await page.getByTestId("invite-url").innerText();
+    const url = await showLinkText(page);
     const fallback = page.getByLabel("Select & copy");
     await expect(fallback).toHaveValue(url);
     await assertLayout(page);
@@ -736,8 +851,7 @@ test.describe("T26: Co-Host administration", () => {
     await page.getByRole("button", { name: "Reveal" }).click();
     const original = await houseCode();
     await expect(page.getByTestId("house-code")).toHaveText(original);
-    await page.getByRole("button", { name: "Create Invite Link" }).click();
-    await expect(page.getByTestId("invite-url")).toBeVisible();
+    await showLinkText(page);
 
     // The server commits the rotation, then the response never arrives.
     await page.route("**/api/v1/access/house-code", async (route) => {
@@ -745,7 +859,8 @@ test.describe("T26: Co-Host administration", () => {
       await scan.fetched("POST", await route.fetch());
       await route.abort();
     });
-    await page.getByRole("button", { name: "Rotate House Code" }).click();
+    await rotateToggle(page).click();
+    await rotateButton(page).click();
     await page.getByRole("dialog").getByRole("button", { name: "Confirm rotation" }).click();
 
     await expect(page.getByText("The rotation may have gone through.")).toBeVisible();
@@ -867,6 +982,12 @@ test.describe("printed guest codes", () => {
   const screenQr = (page: Page) => page.getByRole("img", { name: "Printed guest QR code", exact: true });
   const view = (page: Page) => page.getByRole("button", { name: "View", exact: true });
 
+  async function openPrinted(page: Page) {
+    const toggle = printedToggle(page);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+  }
+
   async function createCode(page: Page, label: string) {
     await page.getByLabel(LABEL_FIELD).fill(label);
     await page.getByRole("button", { name: "Create printed code" }).click();
@@ -896,6 +1017,10 @@ test.describe("printed guest codes", () => {
     await signInCoHost(context);
     const sent = watchRequests(page);
     await page.goto("/admin/access", { waitUntil: "networkidle" });
+    // The count shows while the section is closed.
+    await expect(printedToggle(page)).toContainText("0 active");
+    await expect(page.getByLabel(LABEL_FIELD)).toBeHidden();
+    await openPrinted(page);
     await expect(page.getByText("No printed codes yet.")).toBeVisible();
     await expect(page.getByText(/Anyone with the sign, or a photo of it/)).toBeVisible();
     const create = page.getByRole("button", { name: "Create printed code" });
@@ -927,6 +1052,7 @@ test.describe("printed guest codes", () => {
     await expect(view(page)).toBeFocused();
 
     await page.reload({ waitUntil: "networkidle" });
+    await openPrinted(page);
     await view(page).click();
     expect(await decodeQr(screenQr(page))).toBe(url);
     await page.keyboard.press("Escape");
@@ -936,6 +1062,7 @@ test.describe("printed guest codes", () => {
 
     expect(await scanAsGuest(browser, url!)).toEqual({ url: `${ORIGIN}/`, hasPass: true, notice: 0 });
     await page.reload({ waitUntil: "networkidle" });
+    await openPrinted(page);
     await expect(page.getByRole("table", { name: "Printed QR codes" })).not.toContainText("Never scanned");
 
     await view(page).click();
@@ -954,7 +1081,7 @@ test.describe("printed guest codes", () => {
     await expect(page.getByTestId("qr-code")).toHaveCount(0);
     await expect(page.getByTestId("print-sign")).toHaveCount(0);
     await expect(page.getByText("No printed codes yet.")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Printed QR codes", level: 2 })).toBeFocused();
+    await expect(page.getByRole("heading", { name: /^Printed QR signs/, level: 2 })).toBeFocused();
 
     expect(await scanAsGuest(browser, url!)).toEqual({
       url: `${ORIGIN}/gate?error=entry_invalid`,
@@ -969,12 +1096,13 @@ test.describe("printed guest codes", () => {
       window.print = () => void ((window as { printed?: boolean }).printed = true);
     });
     await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await openPrinted(page);
     await createCode(page, "Private host label");
     const [url] = await entryUrls(page);
 
     // With no code open, printing is left as it was.
     await page.emulateMedia({ media: "print" });
-    await expect(page.getByRole("heading", { name: "Printed QR codes" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /^Printed QR signs/ })).toBeVisible();
     await page.emulateMedia({ media: "screen" });
 
     await view(page).click();
@@ -1014,7 +1142,9 @@ test.describe("printed guest codes", () => {
     problems.expectAbort("/api/v1/access/house-code");
     await signInCoHost(context);
     await page.goto("/admin/access", { waitUntil: "networkidle" });
-    const rotate = page.getByRole("button", { name: "Rotate House Code" });
+    await openPrinted(page);
+    await rotateToggle(page).click();
+    const rotate = rotateButton(page);
     const dialog = page.getByRole("dialog");
 
     for (const lost of [false, true]) {
@@ -1049,6 +1179,7 @@ test.describe("printed guest codes", () => {
       await route.abort();
     });
     await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await openPrinted(page);
     await page.getByLabel(LABEL_FIELD).fill("Lost sign");
     await page.getByRole("button", { name: "Create printed code" }).click();
     await expect(page.getByText("The code may have been created.")).toBeVisible();
@@ -1064,6 +1195,7 @@ test.describe("printed guest codes", () => {
          'Casey Host', now() - n * interval '1 minute' FROM generate_series(1, 21) AS n`,
     );
     await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await openPrinted(page);
     await expect(page.getByText("1–20 of 21")).toBeVisible();
     await page.getByRole("button", { name: "Next" }).click();
     await expect(page.getByRole("heading", { name: "Sign 21", level: 3 })).toBeVisible();
@@ -1078,6 +1210,7 @@ test.describe("printed guest codes", () => {
       }),
     );
     await page.reload({ waitUntil: "networkidle" });
+    await openPrinted(page);
     await expect(page.getByRole("alert").filter({ hasText: "Something went wrong." })).toBeVisible();
   });
 
@@ -1091,6 +1224,7 @@ test.describe("printed guest codes", () => {
     test(`${name} leaves nothing to view or print`, async ({ page, context, problems }) => {
       await signInCoHost(context);
       await page.goto("/admin/access", { waitUntil: "networkidle" });
+      await openPrinted(page);
       await createCode(page, "Shelf sign");
       const [row] = await query<{ id: string }>("SELECT id FROM printed_guest_codes");
       const remove = `${codes}/${row!.id}`;
@@ -1123,7 +1257,7 @@ test.describe("printed guest codes", () => {
       await expect(page.getByTestId("print-sign")).toHaveCount(0);
       await expect(page.getByRole("heading", { name: "Shelf sign" })).toHaveCount(0);
       await expect(page.getByText("Printed code created.")).toHaveCount(0);
-      await expect(page.getByRole("heading", { name: "Printed QR codes", level: 2 })).toBeFocused();
+      await expect(page.getByRole("heading", { name: /^Printed QR signs/, level: 2 })).toBeFocused();
       // Once inline and once in the toast.
       await expect(page.getByText(MAYBE_REVOKED)).toHaveCount(lost ? 2 : 0);
       if (read === "fails") {
@@ -1141,6 +1275,7 @@ test.describe("printed guest codes", () => {
   test("a refused revocation keeps the rows", async ({ page, context, problems }) => {
     await signInCoHost(context);
     await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await openPrinted(page);
     await createCode(page, "Shelf sign");
     const [row] = await query<{ id: string }>("SELECT id FROM printed_guest_codes");
     const remove = `${codes}/${row!.id}`;
@@ -1170,6 +1305,7 @@ test.describe("printed guest codes", () => {
       await route.continue();
     });
     await page.goto("/admin/access", { waitUntil: "networkidle" });
+    await openPrinted(page);
     await page.getByLabel(LABEL_FIELD).fill("Newest sign");
     await page.getByRole("button", { name: "Create printed code" }).click();
     // The oldest row, which the new code pushes onto the second page.
