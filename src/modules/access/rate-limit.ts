@@ -183,6 +183,8 @@ export const LRU_MAX_KEYS = 10_000;
 const QUOTAS = {
   api_read: { limit: 120, windowSeconds: 60, burst: 30 },
   api_mutation: { limit: 30, windowSeconds: 60, burst: 10 },
+  // Browser Review writes, per signed-in user.
+  review_mutation: { limit: 30, windowSeconds: 60, burst: 10 },
   photo_upload: { limit: 10, windowSeconds: 60, burst: 10 },
   promotion_checkin: { limit: 10, windowSeconds: 60, burst: 10 },
   pairing_claim: { limit: 30, windowSeconds: 60, burst: 30 },

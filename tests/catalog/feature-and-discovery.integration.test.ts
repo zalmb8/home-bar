@@ -11,7 +11,12 @@ import { bootstrapGuestAccessPolicy } from "@/modules/access/bootstrap";
 import { generateApiToken, generateOpaqueToken, sha256Bytes } from "@/modules/access/crypto";
 import { getCatalogFeatureSettings, updateCatalogFeatureSettings } from "@/modules/catalog/feature-service";
 import { getCatalogExportProjection } from "@/modules/catalog/projections";
-import { getCatalogDiscovery, setReviewProjectionsForTest } from "@/modules/catalog/read-service";
+import {
+  getCatalogDiscovery,
+  getGatePreviewMediaEligibility,
+  getGateTeaser,
+  setReviewProjectionsForTest,
+} from "@/modules/catalog/read-service";
 import { createMigratedDb, type EphemeralDb } from "../foundation/helpers/pg-fixtures";
 
 const ORIGIN = "https://bar.example.test";
@@ -391,5 +396,34 @@ describe("getCatalogDiscovery", () => {
       getAggregateRatings: () => Promise.reject(Object.assign(new Error("boom"), { code: "XX000" })),
     });
     await expect(getCatalogDiscovery()).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+describe("coalesced gate reads (#315)", () => {
+  it("resolves a teaser hero's thumb from the shared read, and nothing else", async () => {
+    const featured = await cocktail({ hero: true });
+    const other = await cocktail({ hero: true });
+    await updateCatalogFeatureSettings("req_test", update({ featuredCocktailId: featured }));
+    const photos = await getDb().select().from(schema.cocktailPhotos);
+    const photoOf = (id: string) => photos.find((photo) => photo.cocktailId === id)!.id;
+
+    const [teaser, eligible, hidden] = await Promise.all([
+      getGateTeaser(),
+      getGatePreviewMediaEligibility(photoOf(featured)),
+      getGatePreviewMediaEligibility(photoOf(other)),
+    ]);
+    expect(teaser.cards.map((card) => card.heroPhoto?.id)).toEqual([photoOf(featured)]);
+    expect(eligible).toEqual({
+      photoId: photoOf(featured),
+      cocktailId: featured,
+      key: expect.any(String),
+      byteSize: 10,
+    });
+    expect(hidden).toBeNull();
+    expect(JSON.stringify(teaser)).not.toMatch(/byteSize|"key"/);
+
+    // Nothing outlives the read.
+    await updateCatalogFeatureSettings("req_test", update({ featuredCocktailId: other }));
+    await expect(getGatePreviewMediaEligibility(photoOf(featured))).resolves.toBeNull();
   });
 });

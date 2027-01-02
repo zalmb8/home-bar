@@ -650,10 +650,48 @@ export function projectGateTeaser(discovery: CatalogDiscovery): GateTeaser {
   };
 }
 
+type GatePreviewPhoto = { photoId: string; cocktailId: string; key: string; byteSize: number };
+
+interface GateRead {
+  teaser: GateTeaser;
+  /** The teaser's servable hero thumbs by photo id. Server-only: `key` never joins `GateTeaser`. */
+  photos: Map<string, GatePreviewPhoto>;
+}
+
+/** The teaser and its photos from one snapshot, so the two cannot disagree. */
+function readGate(txOrDb: DbExecutor, requestId?: string): Promise<GateRead> {
+  return onSnapshot(txOrDb, async (tx) => {
+    const teaser = projectGateTeaser(await getCatalogDiscovery(tx, requestId));
+    const photos = new Map<string, GatePreviewPhoto>();
+    for (const { heroPhoto } of teaser.cards) {
+      if (!heroPhoto) continue;
+      const photo = await getMediaEligibility(heroPhoto.id, tx);
+      if (!photo || !photo.isHero || !photo.isMakeable) continue;
+      const { key, byteSize } = photo.variants.thumb;
+      photos.set(photo.photoId, { photoId: photo.photoId, cocktailId: photo.cocktailId, key, byteSize });
+    }
+    return { teaser, photos };
+  });
+}
+
+let gateReadInFlight: Promise<GateRead> | null = null;
+
+/**
+ * Anonymous visitors arriving together share one default-pool read (#315). It is forgotten as soon as it
+ * settles, so nothing is cached. A caller's own executor is never shared.
+ */
+function sharedGateRead(txOrDb: DbExecutor, requestId?: string): Promise<GateRead> {
+  if (txOrDb !== db) return readGate(txOrDb, requestId);
+  gateReadInFlight ??= readGate(db, requestId).finally(() => {
+    gateReadInFlight = null;
+  });
+  return gateReadInFlight;
+}
+
 /** Fails soft: a catalog or review read failure hides the teaser and never blocks unlocking. */
 export async function getGateTeaser(txOrDb: DbExecutor = db, requestId?: string): Promise<GateTeaser> {
   try {
-    return projectGateTeaser(await getCatalogDiscovery(txOrDb, requestId));
+    return (await sharedGateRead(txOrDb, requestId)).teaser;
   } catch (error) {
     if (!(error instanceof AppError && error.status === 503) && !isDatabaseFailure(error)) throw error;
     logDbWarning("gate_teaser_unavailable", error, requestId);
@@ -661,23 +699,13 @@ export async function getGateTeaser(txOrDb: DbExecutor = db, requestId?: string)
   }
 }
 
-/**
- * The `thumb` of a photo now shown in the teaser, else null. Fails closed: a read error propagates.
- * One snapshot, so the teaser set and the photo cannot disagree.
- */
+/** The `thumb` of a photo now shown in the teaser, else null. Fails closed: a read error propagates. */
 export async function getGatePreviewMediaEligibility(
   photoId: string,
   txOrDb: DbExecutor = db,
   requestId?: string,
-): Promise<{ photoId: string; cocktailId: string; key: string; byteSize: number } | null> {
-  return onSnapshot(txOrDb, async (tx) => {
-    const teaser = projectGateTeaser(await getCatalogDiscovery(tx, requestId));
-    if (!teaser.cards.some((card) => card.heroPhoto?.id === photoId)) return null;
-    const photo = await getMediaEligibility(photoId, tx);
-    if (!photo || !photo.isHero || !photo.isMakeable) return null;
-    const { key, byteSize } = photo.variants.thumb;
-    return { photoId: photo.photoId, cocktailId: photo.cocktailId, key, byteSize };
-  });
+): Promise<GatePreviewPhoto | null> {
+  return (await sharedGateRead(txOrDb, requestId)).photos.get(photoId) ?? null;
 }
 
 // ---------------------------------------------------------------------------

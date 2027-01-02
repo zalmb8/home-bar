@@ -77,7 +77,7 @@ import type { AuthContext, RoutePolicy } from "./types";
 const PAIRING_TTL_MS = 600_000;
 const PAIRING_RETENTION_MS = 86_400_000;
 const WINDOW_SECONDS = 900;
-const HC_LIMIT = 10;
+const HC_LIMIT = 30;
 const PAIR_APPROVE_LIMIT = 10;
 const PAIR_CREATE_LIMIT = 10;
 const MAX_BODY_BYTES = 4096;

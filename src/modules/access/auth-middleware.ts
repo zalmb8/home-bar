@@ -104,6 +104,13 @@ function browserQuota(attempt: Attempt, auth: AuthContext): AuthContext {
   const bucket = attempt.policy.rateLimitBucket;
   if (bucket === "photo_upload" && auth.principalType === "COHOST_BROWSER") {
     auth.rateLimitHeaders = enforceQuota(bucket, [auth.userProfileId!]);
+  } else if (
+    bucket === "review_mutation" &&
+    // Not GUEST_PASS: the handler refuses it, and it has no user to charge.
+    (auth.principalType === "COHOST_BROWSER" || auth.principalType === "BAR_GUEST_AUTH_UNLOCKED") &&
+    auth.userProfileId
+  ) {
+    auth.rateLimitHeaders = enforceQuota(bucket, [auth.userProfileId]);
   } else if (bucket === "promotion_checkin" && auth.principalType === "DISPLAY_SESSION") {
     auth.rateLimitHeaders = enforceQuota(bucket, [auth.displaySessionId!]);
   } else if (bucket === "pairing_claim") {
