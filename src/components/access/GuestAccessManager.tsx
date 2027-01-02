@@ -53,6 +53,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
   const hydrated = useHydrated();
   const toast = useToast();
   const codeHeading = useRef<HTMLHeadingElement>(null);
+  const inviteHeading = useRef<HTMLHeadingElement>(null);
   // Set after a rotation, so that closing the dialog scrolls to the new code.
   const afterRotate = useRef<HTMLElement | null>(null);
   const [meta, setMeta] = useState(initial);
@@ -179,8 +180,8 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
     try {
       await navigator.share({ title: "Home Bar", url });
     } catch (error) {
-      // Closing the share sheet is not a failure.
-      if (error instanceof Error && error.name === "AbortError") return;
+      // Closing the share sheet is not a failure, nor is a second tap while it is still open.
+      if (error instanceof Error && (error.name === "AbortError" || error.name === "InvalidStateError")) return;
       setShareError("Couldn\u2019t share the link. Use Copy link instead.");
     }
   }
@@ -190,7 +191,7 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
       <SessionExpiredBanner expired={expired} />
 
       <section className={card} aria-labelledby="invite-link">
-        <h2 id="invite-link" className={textClass.heading}>
+        <h2 id="invite-link" ref={inviteHeading} tabIndex={-1} className={textClass.heading}>
           Let a guest in
         </h2>
         <form method="post" onSubmit={mint} className="space-y-3">
@@ -248,7 +249,14 @@ export function GuestAccessManager({ initial }: { initial: { accessEpoch: number
               <Button variant="ghost" aria-expanded={showLink} onClick={() => setShowLink(!showLink)}>
                 {showLink ? "Hide link text" : "Show link text"}
               </Button>
-              <Button variant="ghost" onClick={clearInvite}>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  clearInvite();
+                  // This button leaves with the code, so focus stays in the card.
+                  inviteHeading.current?.focus();
+                }}
+              >
                 Hide QR
               </Button>
             </div>

@@ -411,6 +411,7 @@ test.describe("T26: Co-Host administration", () => {
 
     await page.getByRole("button", { name: "Hide QR" }).click();
     await expect(qr).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Let a guest in" })).toBeFocused();
     await doorQr(page).click();
     await expect(qr).toBeVisible();
     // Each new code starts with its link text hidden.
@@ -500,9 +501,11 @@ test.describe("T26: Co-Host administration", () => {
     ]);
     await assertLayout(page);
 
-    await fail("AbortError");
-    await share.click();
-    await expect(alert).toHaveCount(0);
+    for (const name of ["AbortError", "InvalidStateError"]) {
+      await fail(name);
+      await share.click();
+      await expect(alert).toHaveCount(0);
+    }
 
     await fail("NotAllowedError");
     await share.click();
