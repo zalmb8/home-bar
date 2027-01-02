@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 
 import sharp from "sharp";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { InvalidMediaKeyError, type MediaBlobPutInput, type MediaBlobStore } from "@/lib/media/blob-store";
 import {
@@ -541,18 +541,26 @@ describe("large memory-heavy input (#22)", () => {
     return beside;
   }
 
-  it.each([
+  const cases = [
     ["progressive JPEG", () => canvas(4000, 3100).jpeg({ progressive: true }).toBuffer(), false],
     ["interlaced PNG", () => canvas(4000, 3100).png({ progressive: true }).toBuffer(), false],
     ["small progressive JPEG", () => canvas(4000, 3000).jpeg({ progressive: true }).toBuffer(), true],
     ["large baseline JPEG", () => canvas(4000, 3100).jpeg().toBuffer(), true],
     ["large lossless WebP", () => canvas(4000, 3100).webp({ lossless: true }).toBuffer(), false],
     ["large lossless WebP with alpha", () => canvas(4000, 3100, 4).webp({ lossless: true }).toBuffer(), false],
-    ["large lossy WebP with alpha", () => translucent(4000, 3100).webp().toBuffer(), false],
-    ["large opaque lossy WebP", () => canvas(4000, 3100).webp().toBuffer(), true],
+    ["large lossy WebP with alpha", () => translucent(4000, 3100).webp({ effort: 0 }).toBuffer(), false],
+    ["large opaque lossy WebP", () => canvas(4000, 3100).webp({ effort: 0 }).toBuffer(), true],
     ["small lossless WebP with alpha", () => canvas(4000, 3000, 4).webp({ lossless: true }).toBuffer(), true],
-  ])("%s", async (_name, make, beside) => {
-    expect(await runsBesideAnotherJob(await make())).toBe(beside);
+  ] as const;
+
+  // Made together, outside the slots, so the encoders use more than one core.
+  const inputs = new Map<string, Buffer>();
+  beforeAll(async () => {
+    await Promise.all(cases.map(async ([name, make]) => inputs.set(name, await make())));
+  }, 60_000);
+
+  it.each(cases)("%s", async (name, _make, beside) => {
+    expect(await runsBesideAnotherJob(inputs.get(name)!)).toBe(beside);
   });
 });
 
