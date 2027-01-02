@@ -99,7 +99,8 @@ export async function request<T>(
 export function describe(failure: Failure): string {
   if (failure.status === 0) return "Could not reach the server. Check your connection and try again.";
   if (failure.code === "RATE_LIMITED") {
-    return `Too many requests. Try again in ${failure.retryAfterSeconds ?? 60} seconds.`;
+    const seconds = failure.retryAfterSeconds ?? 60;
+    return `Too many requests. Try again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
   }
   if (failure.details.fields?.length) return failure.details.fields.map((field) => field.message).join(". ");
   if (failure.status < 500 && failure.message) return failure.message;
