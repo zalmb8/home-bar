@@ -807,6 +807,9 @@ const longIngredients = (length: number) =>
     `${word} `.repeat(30).slice(0, length - 1).concat("x"),
   );
 
+/** 75 characters in all: under the 80 at which the slide starts to give up lines. */
+const SHORT_INGREDIENTS = ["Bonded Rye Whiskey", "Mulberry Liqueur", "Sweet Vermouth", "Orange Bitters", "Cherry Bark"];
+
 interface LayoutCase {
   name: string;
   description: string;
@@ -838,6 +841,10 @@ const LAYOUT_CASES: LayoutCase[] = [
   worst("Forty Character Ingredients", longIngredients(40)),
   worst("Hundred Character Ingredients", longIngredients(100)),
   { name: "One Long Word", description: UNBROKEN, ingredients: [UNBROKEN.slice(0, 100)], comment: UNBROKEN },
+  // Issue #117: short enough for the larger type, but two lines of name and two rows of badges.
+  worst("Wild Mountain Mulberry Manhattan", SHORT_INGREDIENTS),
+  // Issue #117: 40 characters of wide words, three lines in DejaVu Sans.
+  worst("Mmm Wow Wham Mamma Mmm Womp Mambo Mimosa", SHORT_INGREDIENTS),
 ];
 /** Their codes are also read back from a screenshot. */
 const DECODED = [ORDINARY.name, WORST_NAMES[2]!];
@@ -858,6 +865,21 @@ const cardFit = (card: Locator) =>
     if (box.bottom > innerHeight + 1 || box.right > innerWidth + 1 || box.top < -1) cut.push("outside the screen");
     return cut;
   });
+
+/** Badges cut off by their list, more than three rows of them, or a `+N more` that does not add up. */
+const badgeFit = (slide: Locator, total: number) =>
+  slide.locator("ul").evaluate((list: HTMLElement, count) => {
+    const shown = [...list.querySelectorAll("li")].filter((item) => !item.hidden);
+    const bottom = list.getBoundingClientRect().bottom;
+    const found = shown
+      .filter((item) => item.getBoundingClientRect().bottom > bottom + 1)
+      .map((item) => `cut off: ${item.textContent}`);
+    if (new Set(shown.map((item) => item.offsetTop)).size > 3) found.push("more than three rows");
+    const more = shown.find((item) => item.dataset.testid === "ingredients-more");
+    const counted = more ? shown.length - 1 + Number(/^\+(\d+) more$/.exec(more.textContent ?? "")?.[1]) : shown.length;
+    if (counted !== count) found.push(`account for ${counted} of ${count}`);
+    return found;
+  }, total);
 
 /** Boxes past the right edge, and text wider than its box that no ellipsis accounts for. */
 const rightOverflow = (slide: Locator) =>
@@ -944,6 +966,15 @@ for (const [width, height] of [
       await report("name", await cardFit(slideName(page)));
       await report("comment", await cardFit(slide.getByTestId("comment-card")));
       await report("right edge", await rightOverflow(slide));
+      const layout = LAYOUT_CASES.find((entry) => entry.name === name)!;
+      await report("badges", await badgeFit(slide, layout.ingredients.length));
+      // Six 40-character names never fit in three rows.
+      if (name === "Forty Character Ingredients") await expect(slide.getByTestId("ingredients-more")).toBeVisible();
+      await expect(slide.getByTestId("qr-card")).toHaveCSS("overflow", "hidden");
+      if (height > width) {
+        const hero = (await slide.getByRole("img", { name, exact: true }).boundingBox())!;
+        if (hero.height < height * 0.3) problems.push(`${label}: Hero Photo is ${hero.height}px high`);
+      }
       await expect(slideName(page)).toBeVisible();
       // At least one line of the comment survives in every tested case.
       await expect(slide.locator("blockquote"), label).toBeVisible();
@@ -974,6 +1005,44 @@ for (const [width, height] of [
       await page.clock.runFor(600);
     }
     expect(problems).toEqual([]);
+  });
+}
+
+for (const [width, height] of [
+  [1920, 1080],
+  [1280, 720],
+  [960, 540],
+  [1024, 768],
+  [768, 1024],
+] as const) {
+  test(`a slide without a comment leaves no void at ${width}x${height}`, async ({ browser, context, page }) => {
+    await page.setViewportSize({ width, height });
+    await seedCocktail(ORDINARY.name, { description: ORDINARY.description, ingredients: ORDINARY.ingredients });
+    await pairDisplay(browser, context);
+    await openPaired(page, ORDINARY.name);
+    const slide = activeSlide(page);
+    await expect(slide.getByText("Scan for recipe & rating")).toBeVisible();
+    await expect(slide.getByTestId("comment-card")).toHaveCount(0);
+    expect(await cardFit(slide.getByTestId("qr-card"))).toEqual([]);
+
+    const space = await slide.locator('[data-fit="info"]').evaluate((info: HTMLElement) => {
+      const box = (selector: string) => info.querySelector(selector)!.getBoundingClientRect();
+      const identity = info.firstElementChild!.getBoundingClientRect();
+      return {
+        above: identity.top - info.getBoundingClientRect().top - parseFloat(getComputedStyle(info).paddingTop),
+        below: box('[data-testid="qr-card"]').top - identity.bottom,
+      };
+    });
+    // Landscape centres the identity block over the QR card; in portrait the Hero Photo takes the spare room.
+    expect(Math.abs(space.above - space.below)).toBeLessThanOrEqual(height * 0.03);
+    if (height > width) expect(space.below).toBeLessThanOrEqual(height * 0.03);
+
+    const qr = slide.getByTestId("qr-code");
+    expect((await qr.boundingBox())!.height).toBeGreaterThanOrEqual(height * 0.28 - 1);
+    expect(await decodePage(page)).toBe(await qr.getAttribute("data-qr-value"));
+    if (process.env.SHOT_DIR) {
+      await page.screenshot({ path: `${process.env.SHOT_DIR}/no-comment-${width}x${height}.png` });
+    }
   });
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { defaultOfflineStore } from "@/modules/promotion/client/offline-store";
 import {
@@ -13,6 +13,7 @@ import { registerDisplayShell } from "./display-shell-cache";
 import { createSlideshow, INITIAL_VIEW, type SlideshowView, type SlotView } from "./display-slideshow";
 import { PairingScreen } from "./PairingScreen";
 import { QrCodeSvg } from "./QrCodeSvg";
+import { fitSlide } from "./slide-layout";
 
 const INITIAL_RUNTIME: DisplayClientRuntimeState = {
   runtimeStatus: "Unpaired",
@@ -177,64 +178,94 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
   const manyBadges = slide.keyIngredients.slice(0, 6).join("").length > 80;
   // Past 30 characters such a name can itself take three lines there, so it steps down too.
   const crowdedName = !longName && manyBadges && slide.name.length > 30;
-  const descriptionClamp = longName
-    ? "line-clamp-2"
-    : manyBadges
-      ? "landscape:line-clamp-2 portrait:line-clamp-3"
-      : "line-clamp-3";
+  // Without a comment the description has the room for five lines; `fitSlide` takes back what does not fit.
+  const descriptionClamp = !comment
+    ? "line-clamp-5"
+    : longName
+      ? "line-clamp-2"
+      : manyBadges
+        ? "landscape:line-clamp-2 portrait:line-clamp-3"
+        : "line-clamp-3";
   const commentClamp = longName
     ? `${manyBadges ? "landscape:line-clamp-1" : "landscape:line-clamp-2"} portrait:line-clamp-4`
     : manyBadges
       ? "landscape:line-clamp-2 portrait:line-clamp-3"
       : "line-clamp-3";
 
-  // In landscape every text size, the avatar and the fixed gaps follow the screen: `--u` is 1/1080 of a 16:9
-  // screen's height, or less where the panel is narrower (4:3), so 720p and 540p lay out like 1080p.
+  const slideRef = useRef<HTMLElement>(null);
+  // Before paint, after every change of content. The inactive slot is laid out too, so it is fitted before it fades in.
+  useLayoutEffect(() => {
+    if (slideRef.current) fitSlide(slideRef.current);
+  });
+  // The article's size is the slot's, never its content's, so fitting cannot set the observer off again.
+  useLayoutEffect(() => {
+    const element = slideRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => fitSlide(element));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // In landscape every text size, the avatar and the fixed gaps follow the screen: `--u` is `min(1vh, 0.5625vw)`,
+  // 1/100 of a 16:9 screen's height, or less where the panel is narrower (4:3), so 720p and 540p lay out like 1080p.
   return (
-    <article className="flex h-full w-full flex-col landscape:flex-row landscape:[--spacing:calc(var(--u)*0.37037)] landscape:[--u:min(1vh,0.5625vw)]">
-      <div className="min-h-0 w-full flex-1 landscape:h-full landscape:w-1/2 landscape:flex-none">
+    <article ref={slideRef} className="flex h-full w-full flex-col landscape:flex-row landscape:[--spacing:calc(var(--u)*0.37037)] landscape:[--u:min(1vh,0.5625vw)]">
+      <div className="min-h-0 w-full flex-1 portrait:min-h-[32vh] landscape:h-full landscape:w-1/2 landscape:flex-none">
         {/* eslint-disable-next-line @next/next/no-img-element -- a local ObjectURL of the gated derivative */}
         <img src={slot.heroUrl} alt={slide.name} className="h-full w-full object-cover" />
       </div>
-      <div className="flex min-w-0 shrink-0 flex-col gap-[1.5vh] p-[4vmin] landscape:min-h-0 landscape:flex-1 landscape:shrink">
-        <h2
-          className={`line-clamp-3 shrink-0 leading-tight font-semibold break-words ${
-            hugeName
-              ? "portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3)]"
-              : longName
-                ? "portrait:text-3xl portrait:lg:text-5xl landscape:text-[length:calc(var(--u)*4.2)]"
-                : crowdedName
-                  ? "portrait:text-4xl portrait:lg:text-6xl landscape:text-[length:calc(var(--u)*4.2)]"
-                  : "portrait:text-4xl portrait:lg:text-6xl landscape:text-[length:calc(var(--u)*5.556)]"
+      <div data-fit="info" className="flex min-h-0 min-w-0 flex-col gap-[1.5vh] p-[4vmin] landscape:flex-1">
+        {/* Without a comment, the identity block sits midway between the top and the QR card. */}
+        <div className={`flex shrink-0 flex-col gap-[1.5vh] ${comment ? "" : "my-auto"}`}>
+          <h2
+            data-fit="name"
+            className={`line-clamp-3 shrink-0 leading-tight font-semibold break-words ${
+              hugeName
+                ? "portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3)]"
+                : longName
+                  ? "portrait:text-3xl portrait:lg:text-5xl landscape:text-[length:calc(var(--u)*4.2)]"
+                  : crowdedName
+                    ? "portrait:text-4xl portrait:lg:text-6xl landscape:text-[length:calc(var(--u)*4.2)]"
+                    : "portrait:text-4xl portrait:lg:text-6xl landscape:text-[length:calc(var(--u)*5.556)]"
+            }`}
+          >
+            {slide.name}
+          </h2>
+          {slide.description && (
+            <p
+              data-fit="description"
+              className={`shrink-0 break-words text-ink-muted portrait:text-xl portrait:lg:text-3xl landscape:text-[length:calc(var(--u)*2.778)] landscape:leading-[1.2] ${descriptionClamp}`}
+            >
+              {slide.description}
+            </p>
+          )}
+          {/* At most three rows of badges, each no wider than the panel. */}
+          <ul data-fit="badges" data-total={slide.keyIngredients.length} className="flex max-h-[calc(3lh+10*var(--spacing))] shrink-0 flex-wrap gap-2 overflow-hidden portrait:text-lg portrait:lg:text-2xl landscape:text-[length:calc(var(--u)*2.222)] landscape:leading-[1.333]">
+            {slide.keyIngredients.slice(0, 6).map((ingredient) => (
+              <li key={ingredient} className="max-w-full truncate rounded-full bg-surface-raised px-4 py-1">
+                {ingredient}
+              </li>
+            ))}
+            {/* Filled and shown by `fitSlide` when the badges need more than three rows. */}
+            <li data-fit="more" data-testid="ingredients-more" hidden className="rounded-full bg-surface-raised px-4 py-1" />
+          </ul>
+          <p className="shrink-0 font-semibold text-accent-2 tabular-nums portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3.333)] landscape:leading-[1.111]">
+            {reviewCount > 0 && averageRating !== null
+              ? `${averageRating.toFixed(1)} ★ (${reviewCount})`
+              : "Be the first to rate!"}
+          </p>
+        </div>
+        <div
+          className={`flex flex-col gap-[1.5vh] ${
+            comment
+              ? "portrait:shrink-0 portrait:md:flex-row portrait:md:items-start landscape:min-h-0 landscape:flex-1"
+              : "shrink-0"
           }`}
         >
-          {slide.name}
-        </h2>
-        {slide.description && (
-          <p
-            className={`shrink-0 break-words text-ink-muted portrait:text-xl portrait:lg:text-3xl landscape:text-[length:calc(var(--u)*2.778)] landscape:leading-[1.2] ${descriptionClamp}`}
-          >
-            {slide.description}
-          </p>
-        )}
-        {/* At most three rows of badges, each no wider than the panel. */}
-        <ul className="flex max-h-[calc(3lh+10*var(--spacing))] shrink-0 flex-wrap gap-2 overflow-hidden portrait:text-lg portrait:lg:text-2xl landscape:text-[length:calc(var(--u)*2.222)] landscape:leading-[1.333]">
-          {slide.keyIngredients.slice(0, 6).map((ingredient) => (
-            <li key={ingredient} className="max-w-full truncate rounded-full bg-surface-raised px-4 py-1">
-              {ingredient}
-            </li>
-          ))}
-        </ul>
-        <p className="shrink-0 font-semibold text-accent-2 tabular-nums portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3.333)] landscape:leading-[1.111]">
-          {reviewCount > 0 && averageRating !== null
-            ? `${averageRating.toFixed(1)} ★ (${reviewCount})`
-            : "Be the first to rate!"}
-        </p>
-        <div className="flex flex-col gap-[1.5vh] portrait:md:flex-row portrait:md:items-start landscape:min-h-0 landscape:flex-1">
           {/* When space runs out the comment gives way, never the QR card below it. */}
-          <div className="min-w-0 portrait:md:flex-1 landscape:min-h-0 landscape:flex-1 landscape:overflow-hidden">
-            {comment && (
-              <figure data-testid="comment-card" className="rounded-2xl bg-surface p-[2vmin] ring-1 ring-border-subtle ring-inset">
+          {comment && (
+            <div className="min-w-0 portrait:md:flex-1 landscape:min-h-0 landscape:flex-1 landscape:overflow-hidden">
+              <figure data-fit="comment" data-testid="comment-card" className="rounded-2xl bg-surface p-[2vmin] ring-1 ring-border-subtle ring-inset">
                 <figcaption className="flex items-center gap-4 portrait:text-xl portrait:lg:text-2xl landscape:text-[length:calc(var(--u)*2.222)] landscape:leading-[1.333]">
                   {avatar ? (
                     // eslint-disable-next-line @next/next/no-img-element -- a local ObjectURL of the gated avatar
@@ -254,16 +285,18 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
                   <span className="ml-auto shrink-0 text-accent-2 tabular-nums">{comment.rating.toFixed(1)} ★</span>
                 </figcaption>
                 <blockquote
+                  data-fit="quote"
                   className={`mt-3 break-words text-ink portrait:text-xl portrait:lg:text-3xl landscape:text-[length:calc(var(--u)*2.778)] landscape:leading-[1.2] ${commentClamp}`}
                 >
                   {comment.comment}
                 </blockquote>
               </figure>
-            )}
-          </div>
+            </div>
+          )}
           <div
+            data-fit="qr"
             data-testid="qr-card"
-            className={`flex shrink-0 items-center gap-6 rounded-3xl bg-white p-3 text-bg ${
+            className={`flex shrink-0 items-center gap-6 overflow-hidden rounded-3xl bg-white p-3 text-bg ${
               comment ? "portrait:md:w-[calc(28vh+1.5rem)] portrait:md:flex-col portrait:md:gap-2 portrait:md:text-center" : ""
             }`}
           >
@@ -272,7 +305,9 @@ function Slide({ slot, qrExpired }: { slot: SlotView; qrExpired: boolean }) {
             ) : (
               <>
                 <QrCodeSvg value={slide.qrUrl} label="Recipe and menu QR code" className="h-[28vh] w-[28vh] shrink-0" />
-                <p className="font-semibold portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3.333)] landscape:leading-[1.111]">Scan for recipe &amp; menu</p>
+                <p className="font-semibold portrait:text-2xl portrait:lg:text-4xl landscape:text-[length:calc(var(--u)*3.333)] landscape:leading-[1.111]">
+                  {!comment && reviewCount === 0 ? "Scan for recipe & rating" : "Scan for recipe & menu"}
+                </p>
               </>
             )}
           </div>
